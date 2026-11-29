@@ -9,6 +9,7 @@ system rows and the "Send to Twitch only" offer banner.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import datetime as dt
 import functools
 import json
@@ -24,7 +25,6 @@ from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QInputDialog,
-    QLabel,
     QMainWindow,
     QMessageBox,
     QStackedWidget,
@@ -71,7 +71,7 @@ from ..services.youtube.service import (
     YouTubeService,
     YoutubeState,
 )
-from . import theme, twitch_commands, usercard_controller
+from . import pin_controller, theme, twitch_commands, usercard_controller
 from .emote_picker import EmotePickerPopup
 from .empty_tab_page import EmptyTabPage
 from .fake_feed import FakeFeed
@@ -140,6 +140,7 @@ class MainWindow(QMainWindow):
         self._overlay_bridge: OverlayBridge | None = None
         self._overlay_status = "Off."
         self._overlay_lock = asyncio.Lock()  # one start/stop/restyle at a time
+        self._pin_task: asyncio.Task | None = None  # the 30-second Twitch pin check
         self._feeds: list[FakeFeed] = []
         self._twitch: TwitchService | None = None
         self._youtube: YouTubeService | None = None
@@ -171,7 +172,7 @@ class MainWindow(QMainWindow):
         # account row until chat next connects signed in.
         self._twitch_auth_problem = ""
 
-        self.setWindowTitle("ChatterSyn")
+        self.setWindowTitle(f"ChatterSyn {version()}")
         self.resize(1080, 720)
 
         self._secrets = SecretsStore(config_dir(), on_fallback=self._warn_secrets_fallback)
@@ -224,9 +225,6 @@ class MainWindow(QMainWindow):
             if demo
             else "Connecting to Twitch…"
         )
-        version_label = QLabel(f"v{version()}", self)
-        version_label.setStyleSheet("color: #6a6a6a; padding: 0 8px;")
-        self.statusBar().addPermanentWidget(version_label)
 
         if not demo:
             bridge.message.connect(self._on_bridge_message)
@@ -611,6 +609,7 @@ class MainWindow(QMainWindow):
         # client is missing (no app credentials yet), so a late create via
         # the settings dialog is picked up automatically.
         asyncio.ensure_future(self._poll_twitch_live())
+        self._start_pin_checks()
 
     async def _poll_twitch_live(self) -> None:
         """Helix streams poll per joined channel (~60 s): drives the header
@@ -680,6 +679,7 @@ class MainWindow(QMainWindow):
         return " · ".join(parts) or "live"
 
     async def shutdown(self) -> None:
+        await self._stop_pin_checks()
         async with self._overlay_lock:  # an apply still running must not restart it
             await self._stop_overlay()
         if self._send is not None:
@@ -1086,8 +1086,22 @@ class MainWindow(QMainWindow):
         if msg.id:
             self._run_command(tab, f"/delete {msg.id}")
 
-    def _on_pin_requested(self, tab: Tab, msg: Message) -> None:
-        tab.show_pin(msg)
+    def _on_pin_requested(self, tab: Tab, msg: Message, duration=None) -> None:
+        asyncio.ensure_future(pin_controller.pin(self, tab, msg, duration))
+
+    def _on_twitch_unpin_requested(self, tab: Tab, message_id: str) -> None:
+        asyncio.ensure_future(pin_controller.unpin(self, tab, message_id))
+
+    def _start_pin_checks(self) -> None:
+        if self._pin_task is None:
+            self._pin_task = asyncio.ensure_future(pin_controller.check_loop(self))
+
+    async def _stop_pin_checks(self) -> None:
+        task, self._pin_task = self._pin_task, None
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
 
     def _on_connection_state(self, info: dict) -> None:
         """Twitch reachability (bridge.connection_state). "unreachable" repeats
@@ -1308,6 +1322,8 @@ class MainWindow(QMainWindow):
             asyncio.ensure_future(self._twitch_mod(tab, outcome.twitch_mod))
         if outcome.twitch_helix is not None:
             asyncio.ensure_future(self._twitch_helix_command(tab, outcome.twitch_helix))
+        if outcome.twitch_unpin:
+            asyncio.ensure_future(pin_controller.unpin_current(self, tab))
 
     async def _twitch_mod(self, tab: Tab, action: ModAction) -> None:
         """Ban/timeout/unban through Helix (Twitch removed the IRC forms in
@@ -1637,6 +1653,8 @@ class MainWindow(QMainWindow):
             functools.partial(self._on_side_by_side_toggled, tab))
         tab.delete_requested.connect(functools.partial(self._on_delete_requested, tab))
         tab.pin_requested.connect(functools.partial(self._on_pin_requested, tab))
+        tab.twitch_unpin_requested.connect(functools.partial(self._on_twitch_unpin_requested, tab))
+        tab.set_chat_pin_mode(functools.partial(pin_controller.pin_mode, self, tab))
         tab.set_side_by_side(side_by_side)
         # Replay the cached chat-mode label: an already-joined channel gets
         # no fresh ROOMSTATE (the join is a no-op), but the header must

@@ -147,11 +147,13 @@ async def test_delete_requested_twitch_runs_delete_command(win, monkeypatch):
 
 
 async def test_pin_requested_shows_banner(win):
+    """Signed out (demo): the pin is local, shown once the pin task runs."""
     tab = win._tabs[0]
     win._on_pin_requested(tab, _tw_msg())
-    assert not tab._pin_banner.isHidden()
-    tab.unpin()
-    assert tab._pin_banner.isHidden()
+    await asyncio.sleep(0)
+    assert not tab.pin_banner.isHidden()
+    tab.show_local_pin(None)
+    assert tab.pin_banner.isHidden()
 
 
 class _FakeYtApi:

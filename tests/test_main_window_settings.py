@@ -266,3 +266,14 @@ async def test_no_load_problem_no_row(qapp, qsettings):
                     if m.is_system and "settings file" in m.plain]
     finally:
         w.close()
+
+
+async def test_version_in_the_title_bar_not_the_status_bar(win):
+    """User request: the app version sits at the top, next to "ChatterSyn"."""
+    from PySide6.QtWidgets import QLabel
+
+    from chattersyn import version
+
+    assert win.windowTitle() == f"ChatterSyn {version()}"
+    labels = [w.text() for w in win.statusBar().findChildren(QLabel)]
+    assert f"v{version()}" not in labels

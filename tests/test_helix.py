@@ -477,3 +477,53 @@ async def test_helix_error_carries_twitch_message(http, path, invoke):
             await invoke(helix)
         finally:
             await helix.close()
+
+
+# -- pinned chat (pinned-messages) ----------------------------------------------------------
+
+
+@respx.mock
+async def test_get_chat_pin_returns_first_entry_or_none():
+    _, helix = make_helix(["tok"])
+    route = respx.get(f"{BASE}/chat/pins").mock(side_effect=[
+        httpx.Response(200, json={"data": [{"message_id": "m1"}]}),
+        httpx.Response(200, json={"data": []}),
+    ])
+    try:
+        assert await helix.get_chat_pin("b1", "u1") == {"message_id": "m1"}
+        assert await helix.get_chat_pin("b1", "u1") is None
+    finally:
+        await helix.close()
+    assert dict(route.calls[0].request.url.params) == {"broadcaster_id": "b1", "moderator_id": "u1"}
+
+
+@respx.mock
+async def test_pin_chat_message_with_and_without_duration():
+    _, helix = make_helix(["tok"])
+    route = respx.put(f"{BASE}/chat/pins").mock(return_value=httpx.Response(204))
+    try:
+        await helix.pin_chat_message("b1", "u1", "m1", None)
+        await helix.pin_chat_message("b1", "u1", "m1", 300)
+    finally:
+        await helix.close()
+    assert dict(route.calls[0].request.url.params) == {
+        "broadcaster_id": "b1", "moderator_id": "u1", "message_id": "m1"}
+    assert route.calls[1].request.url.params["duration_seconds"] == "300"
+
+
+@respx.mock
+async def test_unpin_and_error_status():
+    _, helix = make_helix(["tok"])
+    respx.delete(f"{BASE}/chat/pins").mock(return_value=httpx.Response(204))
+    respx.put(f"{BASE}/chat/pins").mock(
+        return_value=httpx.Response(409, json={"message": "already pinned"}))
+    try:
+        await helix.unpin_chat_message("b1", "u1", "m1")
+        try:
+            await helix.pin_chat_message("b1", "u1", "m1", None)
+        except HelixError as exc:
+            assert exc.status == 409
+        else:
+            raise AssertionError("no HelixError")
+    finally:
+        await helix.close()

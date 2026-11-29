@@ -72,7 +72,7 @@ _MOD_STUB_COMMANDS = (
     "monitor", "restrict", "unmonitor", "unrestrict",
     "clip", "poll", "cancelpoll", "endpoll",
     "prediction", "lockprediction", "cancelprediction", "completeprediction",
-    "pin", "unpin", "streamlink",
+    "streamlink",
     "requests", "lowtrust", "raw",
 )
 
@@ -286,6 +286,7 @@ class CommandOutcome:
     reply_parent_login: str = ""
     twitch_mod: ModAction | None = None     # Helix moderation call to run
     twitch_helix: HelixCommand | None = None  # Helix mod/broadcaster command to run
+    twitch_unpin: bool = False              # /unpin: remove the channel's Twitch pin
 
 
 class CommandController:
@@ -393,6 +394,17 @@ class CommandController:
             self._builtins[name] = self._cmd_stub
         for name in ("host", "unhost"):
             self._builtins[name] = self._cmd_hosting
+        self._builtins["pin"] = self._cmd_pin
+        self._builtins["unpin"] = self._cmd_unpin
+
+    def _cmd_pin(self, ctx: CommandContext, args: list[str], raw: str) -> CommandOutcome:
+        # Pinning needs a specific message: the hover pin icon does that.
+        return CommandOutcome(True, system="To pin a message, click the pin icon on it.")
+
+    def _cmd_unpin(self, ctx: CommandContext, args: list[str], raw: str) -> CommandOutcome:
+        if not ctx.twitch_channel:
+            return self._twitch_only("unpin")
+        return CommandOutcome(True, twitch_unpin=True)
 
     def _cmd_reply(self, ctx: CommandContext, args: list[str], raw: str) -> CommandOutcome:
         if not ctx.twitch_channel:
