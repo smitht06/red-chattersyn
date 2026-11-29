@@ -15,7 +15,9 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QByteArray, QEvent, QObject, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QIcon, QPainter, QPixmap
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
 from ..config.settings import Settings
@@ -104,7 +106,8 @@ class InputWidget(QWidget):
         self._edit.cursorPositionChanged.connect(self._on_cursor_moved)
         self._edit.installEventFilter(self)
 
-        self._emote_button = QPushButton("🙂", self)
+        self._emote_button = QPushButton(self)
+        self._emote_button.setIcon(_smiley_icon())  # plain grey, not a colour emoji
         self._emote_button.setToolTip("Emote picker (Ctrl+E)")
         self._emote_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self._emote_button.clicked.connect(self.emote_picker_requested)
@@ -333,3 +336,27 @@ class InputWidget(QWidget):
                 self._edit.setCursorPosition(len(text))
                 return True
         return False
+
+
+# A plain outline smiley in mid grey, readable on the dark and light themes.
+_SMILEY_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+    'stroke="#9a9a9a" stroke-width="1.8" stroke-linecap="round">'
+    '<circle cx="12" cy="12" r="9.5"/>'
+    '<path d="M8 14.5c1 1.4 2.4 2.1 4 2.1s3-.7 4-2.1"/>'
+    '<circle cx="9" cy="9.8" r="0.6" fill="#9a9a9a"/>'
+    '<circle cx="15" cy="9.8" r="0.6" fill="#9a9a9a"/></svg>'
+)
+
+
+def _smiley_icon() -> QIcon:
+    icon = QIcon()
+    renderer = QSvgRenderer(QByteArray(_SMILEY_SVG.encode("ascii")))
+    for side in (16, 20, 32, 48):
+        pixmap = QPixmap(side, side)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        renderer.render(painter, QRectF(0, 0, side, side))
+        painter.end()
+        icon.addPixmap(pixmap)
+    return icon

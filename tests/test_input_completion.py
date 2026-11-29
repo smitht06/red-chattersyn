@@ -69,6 +69,21 @@ def test_emote_button_emits_signal(qapp):
     assert requests == [True]
 
 
+def test_emote_button_is_a_colourless_icon(qapp):
+    """User request: no colour emoji on the emote button, just a plain icon."""
+    from PySide6.QtGui import QColor
+
+    widget = InputWidget(Settings())
+    button = widget._emote_button
+    assert button.text() == "" and not button.icon().isNull()
+    image = button.icon().pixmap(32, 32).toImage()
+    for x in range(image.width()):
+        for y in range(image.height()):
+            colour = QColor(image.pixel(x, y))
+            if image.pixelColor(x, y).alpha():
+                assert colour.red() == colour.green() == colour.blue(), (x, y)
+
+
 def test_insert_text_at_cursor(qapp):
     widget = InputWidget(Settings())
     widget.set_text("ab")

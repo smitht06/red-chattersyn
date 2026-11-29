@@ -23,6 +23,7 @@ from ..models.message import Message, Platform
 from .chat_view import ChatView
 from .input_widget import InputWidget
 from .message_model import MessageModel, PlatformProxyModel
+from .pin_banner import PinBanner
 from .tab_header import TabHeader
 
 
@@ -34,7 +35,8 @@ class Tab(QWidget):
     offer_accept = Signal()  # user clicked "Send to X only"
     offer_edit = Signal()    # user clicked "Edit" on a blocked send
     delete_requested = Signal(object)           # Message
-    pin_requested = Signal(object)              # Message
+    pin_requested = Signal(object, object)      # Message, duration (see ChatView)
+    twitch_unpin_requested = Signal(str)        # pinned message id (banner ×)
 
     def __init__(self, settings: Settings, twitch_channel: str = "", youtube_title: str = "", parent=None):
         super().__init__(parent)
@@ -120,26 +122,13 @@ class Tab(QWidget):
         self._reply_parent: tuple[str, str] | None = None  # (msg id, lowercase login)
         self._reply_prefix = ""  # "@Name " currently in the input, if any
 
-        self._pin_banner = QFrame(self)
-        self._pin_banner.setStyleSheet(
-            "QFrame { background: #3a3420; border-top: 1px solid #5a5030; }"
-            "QLabel { color: #e0d090; font-size: 9pt; }")
-        pin_layout = QHBoxLayout(self._pin_banner)
-        pin_layout.setContentsMargins(10, 4, 10, 4)
-        self._pin_label = QLabel("", self._pin_banner)
-        unpin = QPushButton("✕", self._pin_banner)
-        unpin.setToolTip("Unpin")
-        unpin.setStyleSheet(
-            "QPushButton { background: transparent; color: #e0d090; border: none;"
-            " font-size: 9pt; }")
-        unpin.clicked.connect(self.unpin)
-        pin_layout.addWidget(self._pin_label, 1)
-        pin_layout.addWidget(unpin)
-        self._pin_banner.hide()
+        # Pins above the chat: the channel's Twitch pin, then a local pin.
+        self.pin_banner = PinBanner(self)
+        self.pin_banner.twitch_unpin_requested.connect(self.twitch_unpin_requested)
 
         layout.addWidget(self.header)
+        layout.addWidget(self.pin_banner)
         layout.addWidget(self._stack, 1)
-        layout.addWidget(self._pin_banner)
         layout.addWidget(self._offer_banner)
         layout.addWidget(self._reply_banner)
         layout.addWidget(self.input)
@@ -179,14 +168,9 @@ class Tab(QWidget):
         self.youtube_title = title
         self.header.set_youtube(title, live)
 
-    def show_pin(self, msg: Message) -> None:
-        """Local pin banner ('Moderate' context menu)."""
-        author = msg.author.name if msg.author is not None else "?"
-        self._pin_label.setText(f"📌 {author}: {msg.plain}")
-        self._pin_banner.show()
-
-    def unpin(self) -> None:
-        self._pin_banner.hide()
+    def show_local_pin(self, msg: Message | None) -> None:
+        """A pin only this user sees (None removes it)."""
+        self.pin_banner.set_local_pin(msg)
 
     def set_twitch_status(self, text: str) -> None:
         """Live-poll status ("Title · 1,234 viewers · up 1:02:03" / offline)."""
@@ -212,6 +196,11 @@ class Tab(QWidget):
             view.scroll_to_message(msg_id)
 
     # -- internal ------------------------------------------------------------------
+
+    def set_chat_pin_mode(self, fn) -> None:
+        """`fn(msg)` -> "real" / "local" / None, for every pane's pin button."""
+        for view in self._all_views():
+            view.set_chat_pin_mode(fn)
 
     def _all_views(self) -> list[ChatView]:
         return [self.view, self._twitch_view, self._youtube_view]

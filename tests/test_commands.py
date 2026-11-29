@@ -244,7 +244,7 @@ def test_user_opens_profile():
     assert opened == ["https://www.twitch.tv/bob"]
 
 
-@pytest.mark.parametrize("name", ["poll", "prediction", "pin"])
+@pytest.mark.parametrize("name", ["poll", "prediction", "clip"])
 def test_mod_stubs(name):
     ctrl = _controller()
     outcome = ctrl.dispatch(f"/{name} somebody", _ctx())
@@ -599,3 +599,30 @@ def test_followers_and_commercial_usage_texts():
     assert _helix("/followers a b").system == (
         "Usage: /followers [duration, e.g. 10m / 1h]")
     assert _helix("/commercial a b").system == "Usage: /commercial [seconds]"
+
+
+# -- /pin and /unpin (pinned-messages) -------------------------------------------------------
+
+
+def test_pin_points_to_the_button():
+    """PIN-14."""
+    outcome = _controller().dispatch("/pin hello", _ctx())
+    assert outcome.handled and outcome.send_text == "" and not outcome.twitch_unpin
+    assert outcome.system == "To pin a message, click the pin icon on it."
+
+
+def test_unpin_asks_the_window_to_unpin():
+    """PIN-13 (command side)."""
+    outcome = _controller().dispatch("/unpin", _ctx())
+    assert outcome.handled and outcome.twitch_unpin and outcome.system == ""
+
+
+def test_unpin_needs_a_twitch_channel():
+    outcome = _controller().dispatch("/unpin", _ctx(twitch_channel=""))
+    assert not outcome.twitch_unpin
+    assert outcome.system == "The /unpin command only works in Twitch channels."
+
+
+def test_settitle_usage_unchanged():
+    """THM-26."""
+    assert _helix("/settitle").system == "Usage: /settitle <title>"

@@ -17,7 +17,9 @@ TokenProvider = Callable[[], Awaitable[str | None]]
 
 
 class HelixError(Exception):
-    pass
+    def __init__(self, message: str = "", status: int | None = None):
+        super().__init__(message)
+        self.status = status  # the HTTP status, when Twitch answered
 
 
 class Helix:
@@ -70,7 +72,8 @@ class Helix:
                 message = response.json().get("message", "")
             except (ValueError, AttributeError):
                 message = ""
-            raise HelixError(message or f"HTTP {response.status_code}")
+            raise HelixError(message or f"HTTP {response.status_code}",
+                             status=response.status_code)
         try:
             data = response.json()
         except ValueError:
@@ -249,6 +252,30 @@ class Helix:
         if message_id:
             params["message_id"] = message_id
         await self._write("DELETE", "/moderation/chat", params)
+
+    # -- pinned chat ----------------------------------------------------------------------
+
+    async def get_chat_pin(self, broadcaster_id: str, moderator_id: str) -> dict | None:
+        """The channel's current mod pin (broadcaster/moderator only), or None."""
+        data = await self._send("GET", "/chat/pins",
+                                {"broadcaster_id": broadcaster_id, "moderator_id": moderator_id})
+        entries = data.get("data") or []
+        return entries[0] if entries and isinstance(entries[0], dict) else None
+
+    async def pin_chat_message(self, broadcaster_id: str, moderator_id: str, message_id: str,
+                               duration_seconds: int | None) -> None:
+        """Pin for 30-1800 s, or until the stream ends when no duration is given."""
+        params = {"broadcaster_id": broadcaster_id, "moderator_id": moderator_id,
+                  "message_id": message_id}
+        if duration_seconds is not None:
+            params["duration_seconds"] = str(duration_seconds)
+        await self._write("PUT", "/chat/pins", params)
+
+    async def unpin_chat_message(self, broadcaster_id: str, moderator_id: str,
+                                 message_id: str) -> None:
+        await self._write("DELETE", "/chat/pins", {
+            "broadcaster_id": broadcaster_id, "moderator_id": moderator_id,
+            "message_id": message_id})
 
     # -- broadcaster commands ----------------------------------------------------------
 

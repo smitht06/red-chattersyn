@@ -19,6 +19,10 @@ both.
 - **Moderation commands.** `/ban`, `/timeout`, `/slow`, `/vip`, `/mod`,
   `/announce`, `/raid`, `/shoutout`, `/mods`, `/vips` and more, with
   suggestions as you type `/`.
+- **Pinned messages.** Hover a message and click the pin icon: where you're the
+  broadcaster or a mod, it's pinned on Twitch for everyone (right-click for 1–30
+  minutes); elsewhere it's pinned just for you. The channel's current Twitch pin
+  shows above the chat, with who pinned it and the time left; × unpins it.
 - **Chat on stream.** Show your Stream tab's chat in OBS as a browser source, with
   your own font, colours and fade-out; deleted messages disappear from it at once.
 - **Also:** highlights and mentions, Ctrl+F search, live status and uptime,
@@ -109,10 +113,16 @@ uv run ruff check src/ tests/ && uv run pytest -q
 Releasing: [docs/releasing.md](docs/releasing.md).
 
 <!-- release-notes:start -->
-## Latest release: v0.10.11 (2026-11-13)
+## Latest release: v0.10.12 (2026-11-29)
 
-### Fixed
-- **Autocomplete dropdown froze typing:** once the dropdown opened (`/` and `.` commands, `@` names, `:` emotes), the keyboard stopped working. Typing, the arrow keys, Tab and Enter all did nothing until you clicked elsewhere. Now you can keep typing, move with Up/Down, pick an entry with Enter or Tab, and send a fully typed command such as `/slowoff` with Enter.
+### New
+- **Pin a message on Twitch.** Hover any message and click the pin icon. In channels where you're the broadcaster or a mod, it's pinned on Twitch for every viewer until the stream ends. Right-click → Moderate pins it for 1, 5, 10 or 30 minutes instead.
+- **Pinned message banner.** The channel's current Twitch pin shows above the chat with who pinned it and the time left, including pins made on twitch.tv, which appear within 30 seconds. The × on it unpins the message, and so does `/unpin`.
+
+### Improved
+- **Pins just for you.** On YouTube and in Twitch channels you don't moderate, the pin icon pins the message only for you. It now shows above the chat with the author's colour and emotes, not as plain text below the chat. The icon's tooltip says which kind of pin you're about to make.
+- **Grey emote button.** The emote button beside the message box is a plain grey smiley instead of a colour emoji.
+- **Version in the title bar.** The window title shows the version (for example "ChatterSyn 0.10.12"), instead of the bottom corner of the window.
 
 Older releases and downloads: [GitHub Releases](https://github.com/smitht06/red-chattersyn/releases).
 <!-- release-notes:end -->

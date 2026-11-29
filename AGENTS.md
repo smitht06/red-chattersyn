@@ -14,4 +14,5 @@ This repository uses grillspec phases (grill → spec → plan → execute); run
 - [gotcha] Helix lists of moderators (/moderation/moderators) and VIPs (/channels/vips) answer only the broadcaster's token; mods get a refusal (twitch-helix-mod-commands)
 - [gotcha] Own-message ids: one USERSTATE id or msg_* NOTICE per sent chat line, per connection; never queue server commands (/help), clear waiting sends on disconnect (twitch-own-message-ids)
 - [constraint] SecretsStore: a keyring write must drop that key from secrets.json, or a later file-to-keyring migration restores a stale single-use token (audit-low-and-housekeeping)
+- [gotcha] Twitch pins: Helix /chat/pins needs broadcaster/mod even to read; no IRC or EventSub event, so poll; YouTube's API can't pin or read pins (pinned-messages)
 <!-- grillspec:memory:end -->
