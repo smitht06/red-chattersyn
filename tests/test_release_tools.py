@@ -195,14 +195,16 @@ def test_add_metainfo_release_puts_it_first(tmp_path):
     """PRF-55: the release script adds the version with its date as the newest entry."""
     from release_tools import add_metainfo_release
 
+    # The input is the live file, so the versions must be ones no real release will
+    # ever add to it (0.10.13 broke this test the moment v0.10.13 was released).
     copy = tmp_path / "meta.xml"
     copy.write_text(METAINFO.read_text())
-    add_metainfo_release(copy, "0.10.13", "2026-12-01")
-    assert _newest_release(copy.read_text()) == ("0.10.13", "2026-12-01")
-    add_metainfo_release(copy, "0.10.13", "2026-12-02")  # already listed: unchanged
-    assert copy.read_text().count('version="0.10.13"') == 1
-    add_metainfo_release(copy, "0.10.14rc1", "2026-12-03")
-    assert 'version="0.10.14rc1" date="2026-12-03" type="development"' in copy.read_text()
+    add_metainfo_release(copy, "99.0.0", "2026-12-01")
+    assert _newest_release(copy.read_text()) == ("99.0.0", "2026-12-01")
+    add_metainfo_release(copy, "99.0.0", "2026-12-02")  # already listed: unchanged
+    assert copy.read_text().count('version="99.0.0"') == 1
+    add_metainfo_release(copy, "99.0.1rc1", "2026-12-03")
+    assert 'version="99.0.1rc1" date="2026-12-03" type="development"' in copy.read_text()
 
 
 def test_set_version_updates_the_metainfo(tmp_path, monkeypatch):
@@ -213,9 +215,9 @@ def test_set_version_updates_the_metainfo(tmp_path, monkeypatch):
     meta.parent.mkdir(parents=True)
     meta.write_text(METAINFO.read_text())
     monkeypatch.setattr(release_tools, "ROOT", tmp_path)
-    assert release_tools.main(["set-version", "0.10.13"]) == 0
+    assert release_tools.main(["set-version", "99.0.0"]) == 0
     version, date = _newest_release(meta.read_text())
-    assert version == "0.10.13" and len(date) == 10
+    assert version == "99.0.0" and len(date) == 10
 
 
 def test_repo_metainfo_names_the_current_version():
