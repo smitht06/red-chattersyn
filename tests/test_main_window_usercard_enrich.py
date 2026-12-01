@@ -291,3 +291,18 @@ async def test_show_usercard_passes_tab_channel_and_mod_rights(win, monkeypatch)
     await asyncio.sleep(0)
     assert seen == {"channel": "alice", "self_is_mod": True}
     win._usercard_popup.close()
+
+
+@respx.mock
+async def test_chat_level_login_has_no_follow_row_or_prompt(win):
+    """PRF-16: a Chat-level login sees no follow row and nothing asks for the permission."""
+    from chattersyn.services.twitch import auth
+    _users_route()
+    _total_route()
+    follow = _follow_route()
+    popup = await _open(win, scopes=auth.LEVELS["chat"])
+    assert follow.call_count == 0
+    assert not _shown(popup._followage_row)
+    for tab in win._tabs:
+        tab.message_model.flush()
+        assert not any("permission" in m.plain for m in tab.message_model.all_messages())

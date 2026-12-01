@@ -10,7 +10,6 @@ import os
 import platform
 import shutil
 import sys
-import traceback
 from pathlib import Path
 
 import qasync
@@ -21,9 +20,12 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from . import version
 from .config.paths import cache_dir, config_dir, diagnostics_dir
 from .config.settings import Settings
+from .core import tasks as background_jobs
 from .core.applog import setup_logging
 from .core.disk_cache import DiskCache
+from .core.errors import ErrorReporter
 from .core.image_cache import image_cache
+from .core.single_instance import SingleInstance, raise_window
 from .ui import theme
 from .ui.main_window import MainWindow
 
@@ -63,22 +65,15 @@ def _migrate_legacy_config(old_dir: Path, new_dir: Path) -> None:
             log.info("migrated %s from %s", name, old_dir)
 
 
-def _install_excepthook() -> None:
-    def hook(exc_type, exc, tb):
-        text = "".join(traceback.format_exception(exc_type, exc, tb))
-        log.error("Unhandled exception:\n%s", text)
-        try:
-            crash = config_dir() / "crash.log"
-            crash.parent.mkdir(parents=True, exist_ok=True)
-            with crash.open("a", encoding="utf-8") as handle:
-                handle.write(text + "\n")
-        except OSError:
-            pass
+def _install_excepthook() -> ErrorReporter:
+    """Unhandled errors: one dialog per session, everything in crash.log (redacted)."""
+    def dialog(text: str) -> None:
         with contextlib.suppress(Exception):  # pragma: no cover - dialog unavailable
-            QMessageBox.critical(None, "ChatterSyn",
-                                 f"Unhandled error:\n{exc}\n\nDetails written to crash.log")
+            QMessageBox.critical(None, "ChatterSyn", text)
 
-    sys.excepthook = hook
+    reporter = ErrorReporter(config_dir() / "crash.log", show_dialog=dialog)
+    sys.excepthook = reporter.report
+    return reporter
 
 
 def _loop_exception_handler(loop: asyncio.AbstractEventLoop, context: dict) -> None:
@@ -96,7 +91,9 @@ def _prune_disk_cache(disk: DiskCache) -> None:
         logging.getLogger(__name__).debug("image disk cache prune failed: %s", exc)
 
 
-async def _main(app: QApplication, settings: Settings, demo: bool) -> None:
+async def _main(app: QApplication, settings: Settings, demo: bool,
+                guard: SingleInstance | None = None,
+                reporter: ErrorReporter | None = None) -> None:
     loop = asyncio.get_running_loop()
     loop.set_exception_handler(_loop_exception_handler)
     image_cache.setParent(app)  # keep it owned by the application
@@ -107,6 +104,10 @@ async def _main(app: QApplication, settings: Settings, demo: bool) -> None:
 
     window = MainWindow(settings, demo=demo)
     window.show()
+    if guard is not None:  # a second launch brings this window forward
+        guard.activation_requested.connect(lambda: raise_window(window))
+    if reporter is not None:  # errors after the first: a status-bar note
+        reporter.status_callback = lambda text: window.statusBar().showMessage(text)
 
     # The default quitOnLastWindowClosed stops the Qt event loop the moment
     # the last window closes, before the async shutdown below can run — qasync's
@@ -121,6 +122,7 @@ async def _main(app: QApplication, settings: Settings, demo: bool) -> None:
 
     # Stop network services before the loop closes (they need a running loop).
     await window.shutdown()
+    await background_jobs.cancel_all()  # background jobs still waiting (revokes, checks …)
 
     tasks = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
     for task in tasks:
@@ -139,11 +141,8 @@ def run(argv: list[str] | None = None) -> int:
 
     app = QApplication.instance() or QApplication(sys.argv[:1] if argv else sys.argv)
     QApplication.setDesktopFileName(_desktop_file_name())
-    # After QApplication: the log directory comes from QStandardPaths.
-    log_file = setup_logging(diagnostics_dir())
-    log.info("ChatterSyn %s on %s (Python %s, Qt %s); diagnostic log: %s", version(),
-             platform.platform(), platform.python_version(), qVersion(), log_file)
-    _apply_window_icon(app)
+    # v0.1.x settings move over while the new config folder doesn't exist yet:
+    # before the lock below, which creates that folder. Copying is idempotent.
     new_dir = Path(QStandardPaths.writableLocation(
         QStandardPaths.StandardLocation.AppConfigLocation))
     QCoreApplication.setOrganizationName(_LEGACY_ORG)  # resolve the old dir…
@@ -152,9 +151,23 @@ def run(argv: list[str] | None = None) -> int:
         new_dir,
     )
     QCoreApplication.setOrganizationName("ChatterSyn")  # …then switch back
+    # One running copy: before logging, settings or the window touch anything.
+    guard = SingleInstance(config_dir() / "chattersyn.lock")
+    if not guard.acquire():
+        guard.notify_running()
+        return 0
+    # After QApplication: the log directory comes from QStandardPaths.
+    log_file = setup_logging(diagnostics_dir())
+    log.info("ChatterSyn %s on %s (Python %s, Qt %s); diagnostic log: %s", version(),
+             platform.platform(), platform.python_version(), qVersion(), log_file)
+    _apply_window_icon(app)
     settings = Settings.load(config_dir())
     theme.apply(app, settings.get("theme", "dark"), settings.get("ui_scale", 1.0))
-    _install_excepthook()
+    reporter = _install_excepthook()
 
-    asyncio.run(_main(app, settings, demo=args.demo), loop_factory=qasync.QEventLoop)
+    try:
+        asyncio.run(_main(app, settings, demo=args.demo, guard=guard, reporter=reporter),
+                    loop_factory=qasync.QEventLoop)
+    finally:
+        guard.release()
     return 0

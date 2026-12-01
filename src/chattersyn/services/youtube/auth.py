@@ -25,6 +25,7 @@ import json
 import logging
 import urllib.parse
 
+import httpx
 from google.auth.exceptions import RefreshError
 from google.oauth2.credentials import Credentials
 
@@ -48,6 +49,8 @@ BUILTIN_CLIENT_ID = "449926753228-i28f73kahf4hv37vg3th7oep7fsn7l02.apps.googleus
 RELAY_TOKEN_URI = "https://chattersyn.redcyberdragon.net/api/google/token"
 # The relay replaces this; google-auth won't refresh without some secret.
 RELAY_CLIENT_SECRET = "added-by-relay"
+# Google's revoke ends ChatterSyn's access to the account on every computer.
+REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 
 
 def builtin_client_config() -> dict | None:
@@ -162,6 +165,26 @@ class YouTubeAuth:
     def clear_token(self) -> None:
         self._creds = None
         self._secrets.delete(TOKEN_KEY)
+
+    def revocable_token(self) -> str | None:
+        """The stored grant's refresh token (else its access token), for revoke."""
+        if not self._load_token() or self._creds is None:
+            return None
+        return self._creds.refresh_token or self._creds.token or None
+
+    async def revoke(self, token: str) -> bool:
+        """Ask Google to revoke `token` (Disconnect). True when Google accepted;
+        failures are logged and reported as False, never raised."""
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                response = await client.post(REVOKE_URL, data={"token": token})
+        except Exception as exc:
+            log.warning("Google revoke failed: %r", exc)
+            return False
+        if response.status_code != 200:
+            log.warning("Google revoke answered %s", response.status_code)
+            return False
+        return True
 
     async def ensure_valid(self) -> Credentials | None:
         """Load -> refresh if expired -> re-validate. None + auth_state on failure."""

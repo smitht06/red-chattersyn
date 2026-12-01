@@ -71,3 +71,13 @@ ChatterSyn SHALL not decode or show a downloaded image larger than 8 MB (8 × 10
 #### Scenario: LD-8 normal image
 - **WHEN** an emote URL returns a 200 KB image
 - **THEN** the emote is shown as before
+
+### Requirement: Crash details are redacted
+crash.log and the unhandled-error dialog SHALL apply the same redaction as the
+diagnostic log, so sign-in tokens, sign-in codes, API keys and client secrets never
+appear in them.
+
+#### Scenario: PRF-17 token in an error message
+- **WHEN** an unhandled error's message contains "refresh_token=abc123def456"
+- **THEN** crash.log and the error dialog show "refresh_token=<redacted>" and never
+  "abc123def456"

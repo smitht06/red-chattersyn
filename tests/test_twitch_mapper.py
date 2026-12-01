@@ -369,3 +369,12 @@ def test_build_runs_astral_url_token():
     runs = build_runs("😀 https://x.y/z", [])
     assert isinstance(runs[0], TextRun) and runs[0].text == "😀"
     assert runs[2].link == "https://x.y/z"
+
+
+def test_www_link_and_trailing_punctuation():
+    """PRF-43 / PRF-44 in Twitch messages."""
+    msg = _map("@badge-info=;color=;display-name=Bob;emotes=;id=w1;user-id=1 "
+               ":bob!bob@bob.tmi.twitch.tv PRIVMSG #forsen :see www.example.com, ok")
+    links = [(run.text, run.link) for run in msg.runs if getattr(run, "link", None)]
+    assert links == [("www.example.com", "https://www.example.com")]
+    assert "".join(getattr(run, "text", "") for run in msg.runs) == "see www.example.com, ok"

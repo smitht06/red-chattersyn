@@ -295,7 +295,22 @@ class MessageDelegate(QStyledItemDelegate):
         if msg.author is None or centered:
             gray = QTextCharFormat(base)
             gray.setForeground(QColor("#8a8a8a"))
-            cursor.insertText(msg.plain, gray)
+            linked = [run for run in msg.runs if isinstance(run, TextRun) and run.link]
+            if not linked:
+                cursor.insertText(msg.plain, gray)
+            else:
+                # A system row with a link (e.g. "Grant permission"): grey text,
+                # the link drawn and clickable like a chat link.
+                for run in msg.runs:
+                    if not isinstance(run, TextRun):
+                        continue
+                    fmt = QTextCharFormat(gray)
+                    if run.link:
+                        fmt.setAnchor(True)
+                        fmt.setAnchorHref(run.link)
+                        fmt.setUnderlineStyle(QTextCharFormat.UnderlineStyle.SingleUnderline)
+                        fmt.setForeground(palette.color(palette.ColorRole.Link))
+                    cursor.insertText(run.text, fmt)
         else:
             author = msg.author
             if self._settings.get("badges.enabled", True):

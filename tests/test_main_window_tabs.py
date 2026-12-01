@@ -78,10 +78,12 @@ async def test_new_twitch_tab_dialog_creates_twitch_only(win, monkeypatch):
     assert win._notebook.tabText(win._notebook.indexOf(tab)) == "xqc"
 
 
-async def test_new_twitch_tab_dialog_empty_falls_back_to_default_channel(win, monkeypatch):
+async def test_new_twitch_tab_dialog_empty_opens_nothing(win, monkeypatch):
+    """PRF-65: an empty name opens no tab (it used to open redcyberdragon29)."""
     monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("", True))
+    before = len(win._tabs)
     win._new_twitch_tab()
-    assert win._tabs[-1].twitch_channel == "redcyberdragon29"
+    assert len(win._tabs) == before
 
 
 async def test_new_youtube_tab_dialog_creates_youtube_only(win, monkeypatch):

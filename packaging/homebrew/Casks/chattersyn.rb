@@ -22,6 +22,8 @@ cask "chattersyn" do
 
   zap quit:  "com.chattersyn.app",
       trash: [
+        "~/Library/Application Support/ChatterSyn",
+        "~/Library/Caches/ChatterSyn",
         "~/Library/Preferences/ChatterSyn",
         "~/Library/Preferences/com.chattersyn.chattersyn.plist",
       ]

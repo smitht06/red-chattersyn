@@ -14,13 +14,16 @@ import datetime as dt
 import functools
 import json
 import logging
+import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
 
+import httpx
 from PySide6.QtCore import QEvent, QSettings, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QAbstractButton,
     QApplication,
     QDialog,
     QFileDialog,
@@ -36,8 +39,10 @@ from ..config.paths import config_dir
 from ..config.secrets import SecretsStore
 from ..config.settings import Settings
 from ..core.bus import bridge
-from ..core.text import TWITCH_MESSAGE_LIMIT, YOUTUBE_MESSAGE_LIMIT
-from ..models.message import Author, ImageRun, Message, MessageFlags, Platform, TextRun
+from ..core.tasks import spawn
+from ..core.text import TWITCH_MESSAGE_LIMIT, YOUTUBE_MESSAGE_LIMIT, link_runs
+from ..models.message import Author, Message, MessageFlags, Platform, TextRun
+from ..services import updates
 from ..services.autocomplete import build_candidates
 from ..services.chat_index import ChatIndex
 from ..services.commands import (
@@ -54,8 +59,10 @@ from ..services.logger import ChatLogger
 from ..services.moderation import STACK_MAX_MESSAGES, STACK_WINDOW, ModerationState
 from ..services.overlay_server import OverlayServer, load_page
 from ..services.send import SendCoordinator, SendResult, SendTargets
+from ..services.twitch import auth as twitch_auth
 from ..services.twitch.auth import (
     DEFAULT_TWITCH_CLIENT_ID,
+    LEVELS,
     MODERATION_SCOPE,
     TwitchAuthError,
 )
@@ -66,12 +73,13 @@ from ..services.youtube.auth import YouTubeAuthError
 from ..services.youtube.quota import Pool
 from ..services.youtube.resolver import MINE_TARGET
 from ..services.youtube.service import (
+    NO_ACCOUNT_HINT,
     QuotaPoolState,
     WatchState,
     YouTubeService,
     YoutubeState,
 )
-from . import pin_controller, theme, twitch_commands, usercard_controller
+from . import pin_controller, theme, twitch_commands, twitch_permissions, usercard_controller
 from .emote_picker import EmotePickerPopup
 from .empty_tab_page import EmptyTabPage
 from .fake_feed import FakeFeed
@@ -81,6 +89,7 @@ from .overlay_bridge import OverlayBridge
 from .search_popup import SearchPopup
 from .settings_dialog import SettingsDialog
 from .tab import Tab
+from .update_notice import UpdateNotice
 from .user_list_popup import UserListPopup
 from .usercard import UsercardPopup, UsercardTarget, recent_messages_for
 
@@ -141,6 +150,15 @@ class MainWindow(QMainWindow):
         self._overlay_status = "Off."
         self._overlay_lock = asyncio.Lock()  # one start/stop/restyle at a time
         self._pin_task: asyncio.Task | None = None  # the 30-second Twitch pin check
+        # The welcome panel waits for the services' first sign-in check, so a
+        # returning user never sees it flash while saved logins load.
+        self._services_started = False
+        # Daily update check (services/updates.py); clock, fetch and sleep are
+        # attributes so tests can drive the loop without waiting or a network.
+        self._update_task: asyncio.Future | None = None
+        self._update_clock = time.time
+        self._update_fetch = self._fetch_releases
+        self._update_sleep = asyncio.sleep
         self._feeds: list[FakeFeed] = []
         self._twitch: TwitchService | None = None
         self._youtube: YouTubeService | None = None
@@ -217,6 +235,9 @@ class MainWindow(QMainWindow):
         self._sync_empty_state()
 
         self._build_menus()
+        overflow = self.menuBar().findChild(QAbstractButton, "qt_menubar_ext_button")
+        if overflow is not None:  # Qt's "more menus" arrow on a narrow window
+            overflow.setAccessibleName("More menus")
         self._setup_hotkeys()
         QApplication.instance().installEventFilter(self)
         self._restore_geometry()
@@ -225,6 +246,9 @@ class MainWindow(QMainWindow):
             if demo
             else "Connecting to Twitch…"
         )
+        self._update_notice = UpdateNotice(self)
+        self._update_notice.dismissed.connect(self._on_update_dismissed)
+        self.statusBar().addPermanentWidget(self._update_notice)
 
         if not demo:
             bridge.message.connect(self._on_bridge_message)
@@ -233,7 +257,8 @@ class MainWindow(QMainWindow):
             bridge.auth_state.connect(self._on_auth_state)
             bridge.connection_state.connect(self._on_connection_state)
             bridge.send_result.connect(self._on_send_result)
-            asyncio.ensure_future(self._start_services())
+            spawn(self._start_services())
+            self._update_task = spawn(self._update_loop())
 
         saved_tabs = self._settings.get("tabs") or []
         if saved_tabs and self._settings.get("general.restore_tabs", True):
@@ -256,7 +281,7 @@ class MainWindow(QMainWindow):
 
         theme.theme_notifier.changed.connect(self._on_theme_changed)
         self._announce_settings_problem()
-        asyncio.ensure_future(self._apply_overlay())
+        spawn(self._apply_overlay())
 
     # -- OBS browser source ----------------------------------------------------------
 
@@ -518,7 +543,7 @@ class MainWindow(QMainWindow):
 
     def _apply_settings(self) -> None:
         """Push the just-accepted settings snapshot into the live UI."""
-        asyncio.ensure_future(self._apply_overlay())
+        spawn(self._apply_overlay())
         theme.apply(QApplication.instance(), self._settings.get("theme", "dark"),
                     self._settings.get("ui_scale", 1.0))
         scrollback = int(self._settings.get("scrollback", 1000) or 1000)
@@ -527,6 +552,8 @@ class MainWindow(QMainWindow):
             # tabs read the setting at construction.
             tab.view.message_model.max_messages = scrollback
         self._rebind_hotkeys()
+        if not self._settings.get("updates.check", True):
+            self._update_notice.clear()
         if self._demo:
             return
         if self._twitch is not None:
@@ -536,7 +563,7 @@ class MainWindow(QMainWindow):
             self._twitch.auth.client_id = (
                 self._settings.get("twitch.client_id") or DEFAULT_TWITCH_CLIENT_ID
             )
-            asyncio.ensure_future(self._twitch.rebuild_helix())
+            spawn(self._twitch.rebuild_helix())
         if self._youtube is not None:
             # The API key was snapshotted at service construction — refresh it
             # from the keyring so a changed key applies without a restart.
@@ -546,7 +573,7 @@ class MainWindow(QMainWindow):
 
     def _disconnect_twitch_account(self) -> None:
         if self._twitch is not None:
-            asyncio.ensure_future(self._disconnect_twitch())
+            spawn(self._disconnect_twitch())
 
     async def _disconnect_twitch(self) -> None:
         assert self._twitch is not None
@@ -556,7 +583,13 @@ class MainWindow(QMainWindow):
     def _disconnect_youtube_account(self) -> None:
         if self._youtube is None:
             return
+        token = self._youtube.auth.revocable_token()
         self._youtube.auth.clear_token()
+        # Signed out now, before the emit: MainWindow's auth handler runs ahead of
+        # the service's own, and the welcome panel checks the tokens.
+        self._youtube.tokens = None
+        if token:  # revoke in the background; the stored sign-in is already gone
+            spawn(self._youtube.auth.revoke(token))
         # The service and MainWindow auth_state handlers drop the identity
         # and moderation ownership in response to the failure emit.
         bridge.auth_state.emit("youtube", False, "signed out")
@@ -608,8 +641,63 @@ class MainWindow(QMainWindow):
         # Live-status poller: the loop body skips ticks while the Helix
         # client is missing (no app credentials yet), so a late create via
         # the settings dialog is picked up automatically.
-        asyncio.ensure_future(self._poll_twitch_live())
+        spawn(self._poll_twitch_live())
         self._start_pin_checks()
+        self._mark_services_started()
+
+    def _mark_services_started(self) -> None:
+        self._services_started = True
+        self._update_welcome()
+
+    # -- update notice ----------------------------------------------------------------
+
+    async def _update_loop(self) -> None:
+        """Wait a moment after start-up, then check once a day (counted across
+        restarts through updates.last_check)."""
+        await self._update_sleep(updates.START_DELAY)
+        while True:
+            await self._check_for_update()
+            last = float(self._settings.get("updates.last_check", 0.0) or 0.0)
+            wait = last + updates.CHECK_INTERVAL - self._update_clock()
+            await self._update_sleep(max(60.0, wait))
+
+    async def _check_for_update(self) -> None:
+        if not self._settings.get("updates.check", True):
+            return
+        now = self._update_clock()
+        if not updates.due(float(self._settings.get("updates.last_check", 0.0) or 0.0), now):
+            return
+        self._settings.set_batch({"updates.last_check": now})
+        try:
+            answer = await self._update_fetch()
+        except Exception as exc:  # a failed check changes nothing visible
+            log.info("update check failed: %r", exc)
+            return
+        release = updates.pick_release(answer, version())
+        if release is None or release.version == self._settings.get("updates.dismissed", ""):
+            return
+        method = updates.install_method(executable=Path(sys.executable),
+                                        is_macos=sys.platform == "darwin")
+        self._update_notice.show_release(
+            updates.notice_text(release.version, method), release.url, release.version)
+
+    async def _fetch_releases(self) -> object:
+        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+            return await updates.fetch_releases(client)
+
+    def _on_update_dismissed(self, dismissed_version: str) -> None:
+        self._settings.set_batch({"updates.dismissed": dismissed_version})
+
+    def _any_account(self) -> bool:
+        return (getattr(self._twitch, "tokens", None) is not None
+                or getattr(self._youtube, "tokens", None) is not None)
+
+    def _update_welcome(self) -> None:
+        """Welcome panel in every chat-less tab while no account is connected.
+        Never in demo mode: it has sample chat and can't connect accounts."""
+        visible = not self._demo and self._services_started and not self._any_account()
+        for tab in self._tabs:
+            tab.set_welcome(visible)
 
     async def _poll_twitch_live(self) -> None:
         """Helix streams poll per joined channel (~60 s): drives the header
@@ -679,6 +767,8 @@ class MainWindow(QMainWindow):
         return " · ".join(parts) or "live"
 
     async def shutdown(self) -> None:
+        if self._update_task is not None:
+            self._update_task.cancel()
         await self._stop_pin_checks()
         async with self._overlay_lock:  # an apply still running must not restart it
             await self._stop_overlay()
@@ -731,13 +821,19 @@ class MainWindow(QMainWindow):
         """Show known emote names in a YouTube chat row as images (ChatterSyn
         only — youtube.com shows the text). Plain chat rows only: system
         rows and already-structured runs are left as they are."""
-        if self._twitch is None:
-            return
         if msg.is_system or msg.runs != [TextRun(msg.plain)]:
             return
-        runs = emote_runs(msg.plain, self._twitch.registry, twitch_channel or None)
-        if any(isinstance(run, ImageRun) for run in runs):
-            msg.runs = runs
+        registry = self._twitch.registry if self._twitch is not None else None
+        runs = emote_runs(msg.plain, registry, twitch_channel or None)
+        # Then links (chat-display): plain text pieces get http(s)/www. links.
+        linked: list = []
+        for run in runs:
+            if isinstance(run, TextRun) and not run.link:
+                linked.extend(link_runs(run.text))
+            else:
+                linked.append(run)
+        if linked != [TextRun(msg.plain)]:
+            msg.runs = linked
 
     def _on_bridge_event(self, event) -> None:
         if isinstance(event, ClearChat):
@@ -1087,10 +1183,10 @@ class MainWindow(QMainWindow):
             self._run_command(tab, f"/delete {msg.id}")
 
     def _on_pin_requested(self, tab: Tab, msg: Message, duration=None) -> None:
-        asyncio.ensure_future(pin_controller.pin(self, tab, msg, duration))
+        spawn(pin_controller.pin(self, tab, msg, duration))
 
     def _on_twitch_unpin_requested(self, tab: Tab, message_id: str) -> None:
-        asyncio.ensure_future(pin_controller.unpin(self, tab, message_id))
+        spawn(pin_controller.unpin(self, tab, message_id))
 
     def _start_pin_checks(self) -> None:
         if self._pin_task is None:
@@ -1108,6 +1204,7 @@ class MainWindow(QMainWindow):
         on every failed attempt, so it only re-shows the one status text."""
         if info.get("platform") != "twitch":
             return
+        self._update_welcome()
         state, detail = info.get("state"), info.get("detail")
         if state == "unreachable":
             self._twitch_retrying = True
@@ -1125,6 +1222,7 @@ class MainWindow(QMainWindow):
             self._twitch_retrying = False
 
     def _on_auth_state(self, platform: str, ok: bool, detail: str) -> None:
+        self._update_welcome()
         if ok:
             self.statusBar().showMessage(f"{platform} authenticated", 5000)
             if platform == "twitch":
@@ -1138,7 +1236,7 @@ class MainWindow(QMainWindow):
                 # 60-120 s poll sleep of the existing watch loop.
                 self._rewatch_streamer_tabs()
             return
-        text = f"{platform}: {detail}"
+        text = detail if detail == NO_ACCOUNT_HINT else f"{platform}: {detail}"
         if platform == "twitch":
             self._twitch_retrying = False
             # Only the announced sign-in messages go to the Settings account
@@ -1319,11 +1417,11 @@ class MainWindow(QMainWindow):
                 reply_parent_login=outcome.reply_parent_login or None,
                 force_twitch_only=outcome.twitch_only)
         if outcome.twitch_mod is not None:
-            asyncio.ensure_future(self._twitch_mod(tab, outcome.twitch_mod))
+            spawn(self._twitch_mod(tab, outcome.twitch_mod))
         if outcome.twitch_helix is not None:
-            asyncio.ensure_future(self._twitch_helix_command(tab, outcome.twitch_helix))
+            spawn(self._twitch_helix_command(tab, outcome.twitch_helix))
         if outcome.twitch_unpin:
-            asyncio.ensure_future(pin_controller.unpin_current(self, tab))
+            spawn(pin_controller.unpin_current(self, tab))
 
     async def _twitch_mod(self, tab: Tab, action: ModAction) -> None:
         """Ban/timeout/unban through Helix (Twitch removed the IRC forms in
@@ -1335,12 +1433,10 @@ class MainWindow(QMainWindow):
         if helix is None or tokens is None:
             self._twitch_note(tab, "Connect a Twitch account to moderate.")
             return
-        if MODERATION_SCOPE not in tokens.scopes:
-            self._twitch_note(
-                tab, "Reconnect your Twitch account (Connect Twitch Account…) "
-                     "to grant ChatterSyn moderation permission.")
-            return
         verb = "unban" if action.kind == "unban" else ("timeout" if action.duration else "ban")
+        if MODERATION_SCOPE not in tokens.scopes:
+            self._grant_note(tab, verb, MODERATION_SCOPE)
+            return
         try:
             channel = await helix.user_by_login(tab.twitch_channel)
             if action.by_id:
@@ -1375,6 +1471,23 @@ class MainWindow(QMainWindow):
     def _twitch_note(self, tab: Tab, text: str) -> None:
         tab.add_message(Message.system(
             Platform.TWITCH, self._system_channel(tab, Platform.TWITCH), text))
+
+    def _grant_note(self, tab: Tab, command: str, scope: str) -> None:
+        """The "needs more Twitch permission" row with its Grant permission link."""
+        tab.add_message(twitch_permissions.grant_row(
+            Platform.TWITCH, self._system_channel(tab, Platform.TWITCH), command, scope))
+
+    def _on_internal_link(self, tab: Tab, url: str) -> None:
+        """A chattersyn: link clicked in a chat row (today: Grant permission)."""
+        grant = twitch_permissions.parse_grant_link(url)
+        twitch = self._twitch
+        if grant is None or twitch is None:
+            return
+        command, scope = grant
+        tokens = getattr(twitch, "tokens", None)
+        current = list(getattr(tokens, "scopes", None) or [])
+        spawn(self._run_twitch_auth(
+            twitch_auth.grant_scopes(scope, current), grant=(tab, command)))
 
     def _command_context(self, tab: Tab) -> CommandContext:
         author = self._twitch.self_author() if self._twitch is not None else None
@@ -1544,7 +1657,7 @@ class MainWindow(QMainWindow):
             # A build without the built-in Google client: bring your own.
             self._use_own_youtube_client()
             return
-        asyncio.ensure_future(self._run_youtube_auth(None))
+        spawn(self._run_youtube_auth(None))
 
     def _use_own_youtube_client(self) -> None:
         if self._youtube is None:
@@ -1552,7 +1665,7 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(
             self, "Select client_secrets.json", "", "JSON files (*.json)")
         if path:
-            asyncio.ensure_future(self._run_youtube_auth(path))
+            spawn(self._run_youtube_auth(path))
 
     async def _run_youtube_auth(self, path: str | None) -> None:
         """Google sign-in in the browser; ``path`` first loads the user's own
@@ -1581,14 +1694,24 @@ class MainWindow(QMainWindow):
 
     # -- Twitch account ---------------------------------------------------------------------
 
-    def _connect_twitch(self) -> None:
-        if self._twitch is not None:
-            asyncio.ensure_future(self._run_twitch_auth())
+    def _connect_twitch(self) -> bool:
+        """Ask which permission level to sign in with, then start sign-in.
+        False when there is no Twitch service or the chooser was cancelled."""
+        if self._twitch is None:
+            return False
+        level = twitch_permissions.choose_level(self)
+        if level is None:
+            return False
+        spawn(self._run_twitch_auth(LEVELS[level]))
+        return True
 
-    async def _run_twitch_auth(self) -> None:
+    async def _run_twitch_auth(self, scopes: list[str] | None = None,
+                               grant: tuple[Tab, str] | None = None) -> None:
+        """Twitch sign-in in the browser asking for `scopes` (None = every
+        permission). `grant` is (tab, command) when "Grant permission" started it."""
         assert self._twitch is not None
         try:
-            auth_url = await self._twitch.auth.begin_flow()
+            auth_url = await self._twitch.auth.begin_flow(scopes)
         except TwitchAuthError as exc:
             QMessageBox.warning(self, "Twitch", str(exc))
             return
@@ -1606,6 +1729,8 @@ class MainWindow(QMainWindow):
                 f"Twitch sign-in failed after the browser callback: {exc}")
             return
         if tokens is None:
+            if grant is not None:
+                return  # declined or timed out: the saved login stays as it was
             bridge.auth_state.emit("twitch", False, "sign-in failed or timed out")
             return
         # Fresh IRC connection on the new identity. reconnect() returns
@@ -1625,6 +1750,10 @@ class MainWindow(QMainWindow):
         if connected:
             bridge.auth_state.emit("twitch", True, "connected")
             self.statusBar().showMessage("Twitch account connected", 5000)
+            if grant is not None:
+                grant_tab, command = grant
+                self._twitch_note(
+                    grant_tab, twitch_permissions.GRANTED_ROW.format(command=command))
 
     # -- tabs ------------------------------------------------------------------------
 
@@ -1654,6 +1783,11 @@ class MainWindow(QMainWindow):
         tab.delete_requested.connect(functools.partial(self._on_delete_requested, tab))
         tab.pin_requested.connect(functools.partial(self._on_pin_requested, tab))
         tab.twitch_unpin_requested.connect(functools.partial(self._on_twitch_unpin_requested, tab))
+        tab.internal_link_activated.connect(functools.partial(self._on_internal_link, tab))
+        tab.welcome.connect_twitch.connect(lambda: self._connect_twitch())
+        tab.welcome.connect_youtube.connect(lambda: self._connect_youtube())
+        tab.welcome.open_channel.connect(lambda: self._new_twitch_tab())
+        tab.set_welcome(not self._demo and self._services_started and not self._any_account())
         tab.set_chat_pin_mode(functools.partial(pin_controller.pin_mode, self, tab))
         tab.set_side_by_side(side_by_side)
         # Replay the cached chat-mode label: an already-joined channel gets
@@ -1676,7 +1810,7 @@ class MainWindow(QMainWindow):
             tab.input.set_completion_source(self._completion_source_for(tab))
             tab.input.emote_picker_requested.connect(
                 functools.partial(self._open_emote_picker, tab))
-            asyncio.ensure_future(self._join_twitch(tab))
+            spawn(self._join_twitch(tab))
             if self._youtube is not None and youtube_target:
                 tab.youtube_target = youtube_target
                 self._youtube.watch(youtube_target, tab.tab_key)
@@ -1749,9 +1883,9 @@ class MainWindow(QMainWindow):
                 continue
             tab.set_twitch(login)
             self._retitle_tab(tab)
-            asyncio.ensure_future(self._join_twitch(tab))
+            spawn(self._join_twitch(tab))
             # Live dot + viewer count now, not at the next poll tick.
-            asyncio.ensure_future(self._poll_twitch_channel(login))
+            spawn(self._poll_twitch_channel(login))
 
     def _retitle_tab(self, tab: Tab) -> None:
         index = self._notebook.indexOf(tab)
@@ -1775,7 +1909,9 @@ class MainWindow(QMainWindow):
         if not ok:
             return
         twitch = twitch.strip().lstrip("#@").lower()
-        self.add_tab(twitch or "redcyberdragon29", None)
+        if not twitch:  # an empty name opens nothing
+            return
+        self.add_tab(twitch, None)
 
     def _new_youtube_tab(self) -> None:
         youtube, ok = QInputDialog.getText(
@@ -1909,7 +2045,7 @@ class MainWindow(QMainWindow):
         popup.closed.connect(self._on_usercard_closed)
         self._usercard_popup = popup
         popup.show_at_cursor()
-        asyncio.ensure_future(
+        spawn(
             self._enrich_usercard(popup, target, tab.twitch_channel, self_is_mod))
 
     @staticmethod
@@ -1965,11 +2101,11 @@ class MainWindow(QMainWindow):
             self._yt_note(tab, f"no channel id recorded for {target.display_name} — action skipped")
             return
         if cmd == "/ban":
-            asyncio.ensure_future(self._yt_ban(tab, target.user_id))
+            spawn(self._yt_ban(tab, target.user_id))
         elif cmd == "/unban":
-            asyncio.ensure_future(self._yt_unban(tab, target.user_id, target.display_name))
+            spawn(self._yt_unban(tab, target.user_id, target.display_name))
         elif cmd == "/timeout":
-            asyncio.ensure_future(self._yt_ban(tab, target.user_id, duration=300))
+            spawn(self._yt_ban(tab, target.user_id, duration=300))
         elif cmd == "/delete":
             # The chat the card's row came from (falls back to the tab id
             # for synthesized cards): rows survive a UNAVAILABLE/ENDED that

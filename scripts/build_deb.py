@@ -31,6 +31,8 @@ ROOT = Path(__file__).resolve().parent.parent
 HICOLOR_SIZES = (512, 256, 128, 64, 48)
 
 
+NOTICES = "THIRD-PARTY-NOTICES.txt"
+
 def debian_version(version: str) -> str:
     """PEP 440 pre-release -> Debian form: ``0.7.1rc1`` -> ``0.7.1~rc1``.
 
@@ -54,6 +56,9 @@ def build_staging(dist: Path, version: str, arch: str, staging: Path, *, icons: 
     binary = bundle / "chattersyn"
     if not binary.is_file():
         raise FileNotFoundError(f"{binary} missing — build with PyInstaller first")
+    notices = bundle / NOTICES
+    if not notices.is_file():
+        raise FileNotFoundError(f"{notices} missing — chattersyn.spec writes it next to the binary")
     if staging.exists():
         shutil.rmtree(staging)
 
@@ -68,6 +73,13 @@ def build_staging(dist: Path, version: str, arch: str, staging: Path, *, icons: 
     bin_dir = staging / "usr" / "bin"
     bin_dir.mkdir(parents=True)
     (bin_dir / "chattersyn").symlink_to("/opt/chattersyn/chattersyn")
+
+    # Debian policy: the package's licence as /usr/share/doc/<package>/copyright,
+    # with the bundled packages' notices beside it.
+    doc = staging / "usr" / "share" / "doc" / "chattersyn"
+    doc.mkdir(parents=True)
+    shutil.copy2(ROOT / "LICENSE", doc / "copyright")
+    shutil.copy2(notices, doc / NOTICES)
 
     apps = staging / "usr" / "share" / "applications"
     apps.mkdir(parents=True)

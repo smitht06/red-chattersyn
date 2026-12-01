@@ -36,6 +36,10 @@ modules:
         ${FLATPAK_DEST}/share/icons/hicolor/scalable/apps/${FLATPAK_ID}.svg
       - install -Dm644 src/chattersyn/assets/icon.png
         ${FLATPAK_DEST}/share/icons/hicolor/256x256/apps/${FLATPAK_ID}.png
+      # Licence notices of everything bundled, plus ChatterSyn's own licence.
+      - PYTHONPATH="$(echo ${FLATPAK_DEST}/lib/python3*/site-packages)" python3
+        scripts/gen_notices.py ${FLATPAK_DEST}/share/licenses/${FLATPAK_ID}/THIRD-PARTY-NOTICES.txt
+      - install -Dm644 LICENSE -t ${FLATPAK_DEST}/share/licenses/${FLATPAK_ID}
     sources:
       - type: dir
         path: ../..

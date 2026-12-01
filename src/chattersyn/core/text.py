@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 
+from ..models.message import TextRun
+
 TWITCH_MESSAGE_LIMIT = 500  # codepoints
 YOUTUBE_MESSAGE_LIMIT = 200  # characters
 
@@ -112,3 +114,34 @@ def emote_tokens(text: str) -> list[str]:
         if stripped and stripped != raw and stripped not in tokens:
             tokens.append(stripped)
     return tokens
+
+
+# Trailing punctuation that ends a sentence, not a link (chat-display spec).
+_LINK_TRAILING = ".,!?;:)]}>\"'"
+_SPLIT_WS = re.compile(r"(\s+)")
+
+
+def link_target(word: str) -> str:
+    """The URL a link word opens: www. links get https:// in front."""
+    return "https://" + word if word.lower().startswith("www.") else word
+
+
+def link_runs(text: str) -> list:
+    """`text` as TextRuns where http(s):// and www. words are links, with their
+    trailing punctuation left out of the link as plain text."""
+    runs: list = []
+    plain = ""
+    for piece in _SPLIT_WS.split(text):
+        word = piece.rstrip(_LINK_TRAILING)
+        if piece and not piece.isspace() and word and URL_RE.fullmatch(word):
+            if plain:
+                runs.append(TextRun(plain))
+                plain = ""
+            runs.append(TextRun(word, link=link_target(word)))
+            plain = piece[len(word):]
+        else:
+            plain += piece
+    if plain:
+        runs.append(TextRun(plain))
+    return runs
+

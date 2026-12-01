@@ -105,8 +105,7 @@ async def test_old_login_asks_to_reconnect(win):
         await win._twitch_helix_command(tab, HelixCommand("shoutout", user="bob"))
         assert not route.called and not users.called
         assert _rows(tab) == [
-            "Reconnect your Twitch account (Connect Twitch Account…) "
-            "to grant ChatterSyn permission for /shoutout."]
+            "ChatterSyn needs more Twitch permission for /shoutout. Grant permission"]
 
 
 async def test_not_signed_in(win):

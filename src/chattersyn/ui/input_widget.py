@@ -18,7 +18,7 @@ from collections.abc import Callable
 from PySide6.QtCore import QByteArray, QEvent, QObject, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QToolButton, QVBoxLayout, QWidget
 
 from ..config.settings import Settings
 from ..core.text import TWITCH_MESSAGE_LIMIT, YOUTUBE_MESSAGE_LIMIT
@@ -100,6 +100,8 @@ class InputWidget(QWidget):
         self._edit = QLineEdit(self)
         self._edit.setPlaceholderText("Send a message — it goes to BOTH chats")
         self._edit.setClearButtonEnabled(True)
+        for clear in self._edit.findChildren(QToolButton):  # Qt's own clear button
+            clear.setAccessibleName("Clear")
         self._edit.returnPressed.connect(self._submit)
         self._edit.textChanged.connect(self._update_counter)
         self._edit.textChanged.connect(self._on_text_changed)
@@ -109,6 +111,7 @@ class InputWidget(QWidget):
         self._emote_button = QPushButton(self)
         self._emote_button.setIcon(_smiley_icon())  # plain grey, not a colour emoji
         self._emote_button.setToolTip("Emote picker (Ctrl+E)")
+        self._emote_button.setAccessibleName("Emote picker")
         self._emote_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self._emote_button.clicked.connect(self.emote_picker_requested)
 

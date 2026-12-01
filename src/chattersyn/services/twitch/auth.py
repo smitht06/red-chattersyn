@@ -22,6 +22,7 @@ log = logging.getLogger(__name__)
 AUTHORIZE_URL = "https://id.twitch.tv/oauth2/authorize"
 TOKEN_URL = "https://id.twitch.tv/oauth2/token"
 VALIDATE_URL = "https://id.twitch.tv/oauth2/validate"
+REVOKE_URL = "https://id.twitch.tv/oauth2/revoke"
 # Helix ban/timeout/unban; tokens granted before it was added lack it and
 # need a reconnect.
 MODERATION_SCOPE = "moderator:manage:banned_users"
@@ -40,12 +41,34 @@ VIPS_SCOPE = "channel:manage:vips"
 RAIDS_SCOPE = "channel:manage:raids"
 COMMERCIAL_SCOPE = "channel:edit:commercial"
 BROADCAST_SCOPE = "channel:manage:broadcast"
-SCOPES = [
-    "chat:read", "chat:edit", MODERATION_SCOPE, FOLLOWERS_SCOPE,
-    WARNINGS_SCOPE, ANNOUNCEMENTS_SCOPE, CHAT_SETTINGS_SCOPE, SHOUTOUTS_SCOPE,
-    SHIELD_SCOPE, CHAT_MESSAGES_SCOPE, MODERATORS_SCOPE, VIPS_SCOPE, RAIDS_SCOPE,
-    COMMERCIAL_SCOPE, BROADCAST_SCOPE,
+# Sign-in asks for one of three cumulative permission levels (the chooser in
+# ui/twitch_permissions.py); a command that needs more offers "Grant permission",
+# which signs in again at the lowest level that has the missing scope.
+_CHAT_SCOPES = ["chat:read", "chat:edit"]
+_MODERATE_SCOPES = [
+    MODERATION_SCOPE, FOLLOWERS_SCOPE, WARNINGS_SCOPE, ANNOUNCEMENTS_SCOPE,
+    CHAT_SETTINGS_SCOPE, SHOUTOUTS_SCOPE, SHIELD_SCOPE, CHAT_MESSAGES_SCOPE,
 ]
+_CHANNEL_SCOPES = [MODERATORS_SCOPE, VIPS_SCOPE, RAIDS_SCOPE, COMMERCIAL_SCOPE, BROADCAST_SCOPE]
+LEVELS: dict[str, list[str]] = {
+    "chat": list(_CHAT_SCOPES),
+    "moderate": _CHAT_SCOPES + _MODERATE_SCOPES,
+    "channel": _CHAT_SCOPES + _MODERATE_SCOPES + _CHANNEL_SCOPES,
+}
+SCOPES = LEVELS["channel"]  # every permission ChatterSyn can use
+
+
+def level_for_scope(scope: str) -> str:
+    """The lowest level above Chat that includes `scope` ("moderate" or "channel")."""
+    return "moderate" if scope in LEVELS["moderate"] else "channel"
+
+
+def grant_scopes(missing: str, current: list[str]) -> list[str]:
+    """What "Grant permission" asks for: the level holding `missing` plus every
+    scope the login already has (level order first, then the rest)."""
+    wanted = list(LEVELS[level_for_scope(missing)])
+    wanted += [scope for scope in current if scope not in wanted]
+    return wanted
 TOKEN_KEY = "twitch_token"
 FLOW_TIMEOUT = 300.0  # user has 5 minutes to complete the browser flow
 
@@ -184,6 +207,20 @@ class TwitchAuth:
     def clear(self) -> None:
         self._generation += 1
         self._store.delete(TOKEN_KEY)
+
+    async def revoke(self, access_token: str) -> bool:
+        """Ask Twitch to end this sign-in (Disconnect). True when Twitch
+        accepted; any failure is logged and reported as False, never raised."""
+        try:
+            response = await self._client.post(
+                REVOKE_URL, data={"client_id": self.client_id, "token": access_token})
+        except Exception as exc:  # offline, closed client …: the login is deleted anyway
+            log.warning("Twitch revoke failed: %r", exc)
+            return False
+        if response.status_code != 200:
+            log.warning("Twitch revoke answered %s", response.status_code)
+            return False
+        return True
 
     # -- token lifecycle --------------------------------------------------------
 
@@ -352,9 +389,10 @@ class TwitchAuth:
 
     # -- interactive flow ---------------------------------------------------------
 
-    async def begin_flow(self) -> str:
+    async def begin_flow(self, scopes: list[str] | None = None) -> str:
         """Bind a loopback server on the first free configured port and return
-        the authorize URL to open in the user's browser."""
+        the authorize URL to open in the user's browser. `scopes` defaults to
+        every permission (SCOPES)."""
         if not self.configured():
             raise TwitchAuthError("Twitch client_id is not configured")
         await self._stop_server()
@@ -377,7 +415,7 @@ class TwitchAuth:
             "client_id": self.client_id,
             "redirect_uri": self._redirect_uri,
             "response_type": "code",
-            "scope": " ".join(SCOPES),
+            "scope": " ".join(scopes if scopes is not None else SCOPES),
             "force_verify": "true",
             "code_challenge": challenge,
             "code_challenge_method": "S256",

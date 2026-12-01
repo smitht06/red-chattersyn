@@ -107,6 +107,7 @@ class PinRow(QFrame):
         self.close_button = QToolButton(self)
         self.close_button.setText("✕")
         self.close_button.setToolTip("Unpin" if kind == "twitch" else "Close")
+        self.close_button.setAccessibleName("Unpin" if kind == "twitch" else "Close")
 
         text_column = QVBoxLayout()
         text_column.setContentsMargins(0, 0, 0, 0)

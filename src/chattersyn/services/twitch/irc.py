@@ -15,6 +15,7 @@ import uuid
 from websockets.asyncio.client import connect
 
 from ...core.ratelimit import MinInterval, TokenBucket
+from ...core.tasks import spawn
 from ...core.text import prepare_twitch_send
 from ...models.message import Author, Message, MessageFlags, Platform, TextRun
 from . import parse
@@ -164,7 +165,7 @@ class TwitchIrc:
         self._channels.discard(channel)
         ws = self._ws
         if ws is not None:
-            asyncio.ensure_future(self._send_raw(f"PART #{channel}"))
+            spawn(self._send_raw(f"PART #{channel}"))
 
     async def _send_raw(self, line: str) -> None:
         try:
@@ -295,7 +296,7 @@ class TwitchIrc:
         cmd = irc.command
         if cmd == "PING":
             target = irc.params[0] if irc.params else SERVER
-            asyncio.ensure_future(self._send_raw(f"PONG :{target}"))
+            spawn(self._send_raw(f"PONG :{target}"))
             return
         if cmd == "001":
             self._connected.set()

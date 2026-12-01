@@ -9,6 +9,7 @@ import logging
 
 from ...config.settings import Settings
 from ...core.bus import bridge
+from ...core.tasks import spawn
 from ...models.message import Author, Message
 from ...services.emotes.emote_registry import EmoteRegistry
 from .auth import DEFAULT_TWITCH_CLIENT_ID, TwitchAuth, TwitchUnreachable
@@ -228,7 +229,12 @@ class TwitchService:
         await self._cancel_tasks()
         self._relogin_spent = False
         self._check_pending = False
+        stored = self.auth.load_tokens()
         self.auth.clear()
+        if stored is not None and stored.access_token:
+            # Revoke at Twitch too; the UI never waits for it, and a failure
+            # leaves nothing behind locally (the login is already deleted).
+            spawn(self.auth.revoke(stored.access_token))
         self.tokens = None
         if self.helix is not None:
             await self.helix.close()
@@ -351,7 +357,7 @@ class TwitchService:
         no Helix; their 7TV/BTTV/FFZ load is driven by _on_message room ids."""
         if self.irc is not None and self.helix is not None and name not in self._metadata_loaded:
             self._metadata_loaded.add(name)
-            asyncio.ensure_future(self._load_channel_metadata(name))
+            spawn(self._load_channel_metadata(name))
 
     def part(self, name: str) -> None:
         name = name.lstrip("#").lower()
@@ -438,7 +444,7 @@ class TwitchService:
             room_id = msg.extra.get("room_id")
             if room_id:
                 self._metadata_loaded.add(msg.channel_id)
-                asyncio.ensure_future(self._load_anonymous_metadata(msg.channel_id, room_id))
+                spawn(self._load_anonymous_metadata(msg.channel_id, room_id))
         bridge.message.emit(msg)
 
     def _on_event(self, event) -> None:

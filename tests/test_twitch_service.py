@@ -1415,3 +1415,48 @@ async def test_launch_unexpected_check_error_connects_with_saved_login(launch, m
     finally:
         await service.stop()
     assert store.deleted == []
+
+
+class _QuietIrc:
+    def start(self):
+        pass
+
+    def join(self, name):
+        pass
+
+    async def stop(self):
+        pass
+
+
+async def _disconnect_with(monkeypatch, store):
+    service = make_service({"twitch": {"client_id": "cid"}}, store)
+    monkeypatch.setattr(service, "_make_irc", lambda: _QuietIrc())
+    try:
+        await service.disconnect()
+        for _ in range(10):
+            await asyncio.sleep(0)
+    finally:
+        await service.stop()
+
+
+@respx.mock
+async def test_disconnect_revokes_the_twitch_token(monkeypatch):
+    """PRF-9: Twitch's revoke request for the stored token; the login is gone."""
+    route = respx.post("https://id.twitch.tv/oauth2/revoke").mock(
+        return_value=httpx.Response(200))
+    store = DictStore({TOKEN_KEY: TwitchTokens(**tokens_json()).to_json()})
+    await _disconnect_with(monkeypatch, store)
+    assert route.called
+    body = route.calls.last.request.content.decode()
+    assert "token=acc-1" in body and "client_id=cid" in body
+    assert TOKEN_KEY in store.deleted
+
+
+@respx.mock
+async def test_disconnect_while_offline_still_deletes(monkeypatch):
+    """PRF-11 (Twitch): a failing revoke never keeps the login."""
+    respx.post("https://id.twitch.tv/oauth2/revoke").mock(
+        side_effect=httpx.ConnectError("network down"))
+    store = DictStore({TOKEN_KEY: TwitchTokens(**tokens_json()).to_json()})
+    await _disconnect_with(monkeypatch, store)
+    assert TOKEN_KEY in store.deleted

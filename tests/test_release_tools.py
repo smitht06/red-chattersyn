@@ -1,6 +1,8 @@
 """Release helpers: version bumps, CI watch loop, published-package checks
 (all network calls faked)."""
 
+from pathlib import Path
+
 import pytest
 from release_tools import (
     EXPECTED_ASSETS,
@@ -176,3 +178,48 @@ def test_verify_release_candidate_expects_debian_form_and_prerelease_flag():
     problems = verify(version, fetch_json=lambda url: {**assets, "prerelease": False},
                       fetch_text=text)
     assert problems == ["GitHub release v0.7.1rc1 should be marked as a pre-release"]
+
+
+# -- AppStream metainfo (PRF-55) ----------------------------------------------------------
+
+METAINFO = Path(__file__).resolve().parent.parent / "packaging" / "linux" / \
+    "net.redcyberdragon.ChatterSyn.metainfo.xml"
+
+
+def _newest_release(text):
+    import re
+    return re.search(r'<release version="([^"]+)" date="([^"]+)"', text).groups()
+
+
+def test_add_metainfo_release_puts_it_first(tmp_path):
+    """PRF-55: the release script adds the version with its date as the newest entry."""
+    from release_tools import add_metainfo_release
+
+    copy = tmp_path / "meta.xml"
+    copy.write_text(METAINFO.read_text())
+    add_metainfo_release(copy, "0.10.13", "2026-12-01")
+    assert _newest_release(copy.read_text()) == ("0.10.13", "2026-12-01")
+    add_metainfo_release(copy, "0.10.13", "2026-12-02")  # already listed: unchanged
+    assert copy.read_text().count('version="0.10.13"') == 1
+    add_metainfo_release(copy, "0.10.14rc1", "2026-12-03")
+    assert 'version="0.10.14rc1" date="2026-12-03" type="development"' in copy.read_text()
+
+
+def test_set_version_updates_the_metainfo(tmp_path, monkeypatch):
+    import release_tools
+
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "chattersyn"\nversion = "0.10.12"\n')
+    meta = tmp_path / "packaging" / "linux" / METAINFO.name
+    meta.parent.mkdir(parents=True)
+    meta.write_text(METAINFO.read_text())
+    monkeypatch.setattr(release_tools, "ROOT", tmp_path)
+    assert release_tools.main(["set-version", "0.10.13"]) == 0
+    version, date = _newest_release(meta.read_text())
+    assert version == "0.10.13" and len(date) == 10
+
+
+def test_repo_metainfo_names_the_current_version():
+    import tomllib
+
+    pyproject = tomllib.loads((METAINFO.parents[2] / "pyproject.toml").read_text())
+    assert _newest_release(METAINFO.read_text())[0] == pyproject["project"]["version"]
