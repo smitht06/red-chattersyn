@@ -17,6 +17,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from ..core.tasks import spawn
 from ..models.message import Message, Platform
 from ..services.twitch import auth
 from ..services.twitch.helix import HelixError
@@ -143,7 +144,7 @@ async def pin(win, tab: Tab, msg: Message, duration) -> None:
         return
     _bump(win, channel)
     _apply(win, channel, _pin_from_message(win, msg, duration), force=True)
-    asyncio.ensure_future(check_channel(win, channel))  # Twitch's own end time and pinner
+    spawn(check_channel(win, channel))  # Twitch's own end time and pinner
 
 
 async def unpin(win, tab: Tab, message_id: str) -> None:
@@ -170,12 +171,17 @@ async def unpin(win, tab: Tab, message_id: str) -> None:
         return
     _bump(win, channel)
     _apply(win, channel, None, force=True)
-    asyncio.ensure_future(check_channel(win, channel))
+    spawn(check_channel(win, channel))
 
 
 async def unpin_current(win, tab: Tab) -> None:
     """/unpin: ask Twitch for the current pin, then unpin it."""
     channel = tab.twitch_channel
+    _, tokens = _helix_and_tokens(win)
+    if (tokens is not None and channel and win._moderation.has_twitch_rights(channel)
+            and auth.CHAT_MESSAGES_SCOPE not in (getattr(tokens, "scopes", None) or [])):
+        win._grant_note(tab, "unpin", auth.CHAT_MESSAGES_SCOPE)  # rights, no permission
+        return
     if not may_pin(win, channel):
         win._twitch_note(tab, failure_row("unpin", 403))
         return

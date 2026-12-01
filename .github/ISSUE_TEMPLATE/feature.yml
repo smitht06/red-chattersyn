@@ -1,0 +1,11 @@
+name: Feature request
+description: An idea for something ChatterSyn could do.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like ChatterSyn to do?
+      description: Describe the idea and how you'd use it while streaming or moderating.
+    validations:
+      required: true

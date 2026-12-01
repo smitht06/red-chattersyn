@@ -335,3 +335,13 @@ async def test_pin_and_unpin_check_again_right_after(win):
     for _ in range(5):
         await asyncio.sleep(0)
     assert win.fake_helix.count("get") == 2
+
+
+async def test_unpin_command_without_the_permission(win):
+    """PRF-15: a moderator whose login lacks moderator:manage:chat_messages."""
+    win._twitch.tokens.scopes = ["chat:read", "chat:edit"]
+    tab = _tab(win, "chan")
+    await _run(win, tab, "/unpin")
+    assert ("ChatterSyn needs more Twitch permission for /unpin. Grant permission"
+            in _notes(tab))
+    assert win.fake_helix.calls == []

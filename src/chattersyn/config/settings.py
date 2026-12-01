@@ -79,6 +79,9 @@ DEFAULTS: dict[str, Any] = {
     "moderation_actions": [],
     "notifications": {"mentions": True, "sound": False, "live": False},
     "logging": {"enabled": True, "format": "[HH:mm:ss] {name}: {msg}", "path": ""},
+    # Daily check for a newer ChatterSyn (Settings → General); the notice's ✕
+    # stores the dismissed version.
+    "updates": {"check": True, "last_check": 0.0, "dismissed": ""},
 }
 
 

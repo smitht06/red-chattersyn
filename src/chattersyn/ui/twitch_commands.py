@@ -26,9 +26,7 @@ async def twitch_helix_command(win, tab: Tab, cmd: HelixCommand) -> None:
         return
     scope = COMMAND_SCOPES.get(cmd.name)
     if scope is not None and scope not in tokens.scopes:
-        win._twitch_note(
-            tab, "Reconnect your Twitch account (Connect Twitch Account…) "
-                 f"to grant ChatterSyn permission for /{cmd.name}.")
+        win._grant_note(tab, cmd.name, scope)
         return
     try:
         channel = await helix.user_by_login(tab.twitch_channel)

@@ -289,13 +289,18 @@ def test_highlight_add_roundtrip(qapp, tmp_path, settings_path):
 def test_account_status_labels_and_callbacks(qapp, tmp_path):
     called = []
     dialog = SettingsDialog(Settings({}), tmp_path,
-                            connect_twitch=lambda: called.append("tw"),
+                            connect_twitch=lambda: called.append("tw") or True,
                             disconnect_youtube=lambda: called.append("yt-off"))
     dialog.set_twitch_status("Connected as forsen")
     assert dialog._twitch_status_label.text() == "Connected as forsen"
     dialog._on_connect_twitch()
     assert called == ["tw"]
     assert "Sign-in started" in dialog._twitch_status_label.text()
+    dialog.set_twitch_status("Not connected")
+    dialog._connect_twitch = lambda: called.append("tw-cancel") and False
+    dialog._on_connect_twitch()  # chooser cancelled: status unchanged
+    assert dialog._twitch_status_label.text() == "Not connected"
+    called.remove("tw-cancel")
     dialog._on_disconnect_youtube()
     assert called == ["tw", "yt-off"]
     assert dialog._youtube_status_label.text() == "Not connected"
@@ -491,3 +496,57 @@ def test_hint_mentions_starting_chattersyn_first(qapp, tmp_path):
     page = dialog._stack.widget(8)
     text = " ".join(label.text() for label in page.findChildren(QLabel))
     assert "Refresh" in text
+
+
+# -- Open-source licences link (PRF-53, PRF-54) ---------------------------------------------
+
+
+def test_licences_link_opens_the_notices(qapp, tmp_path, monkeypatch):
+    """PRF-53: in a build, About shows the link and it opens the notices file."""
+    from PySide6.QtWidgets import QPushButton
+
+    from chattersyn.ui import settings_dialog as module
+
+    notices = tmp_path / "THIRD-PARTY-NOTICES.txt"
+    notices.write_text("notices")
+    monkeypatch.setattr(module, "notices_path", lambda: notices)
+    opened = []
+    monkeypatch.setattr(module.QDesktopServices, "openUrl",
+                        lambda url: opened.append(url.toLocalFile()))
+    dialog = SettingsDialog(Settings({}), tmp_path)
+    button = next(b for b in dialog.findChildren(QPushButton)
+                  if b.text() == "Open-source licences")
+    button.click()
+    assert opened == [str(notices)]
+    dialog.deleteLater()
+
+
+def test_no_licences_link_from_source(qapp, tmp_path, monkeypatch):
+    """PRF-54."""
+    from PySide6.QtWidgets import QPushButton
+
+    from chattersyn.ui import settings_dialog as module
+
+    monkeypatch.setattr(module, "notices_path", lambda: None)
+    dialog = SettingsDialog(Settings({}), tmp_path)
+    assert not [b for b in dialog.findChildren(QPushButton) if b.text() == "Open-source licences"]
+    dialog.deleteLater()
+
+
+def test_notices_path_candidates(tmp_path, monkeypatch):
+    import sys
+
+    from chattersyn.config import paths
+
+    exe = tmp_path / "chattersyn" / "chattersyn"
+    exe.parent.mkdir()
+    exe.write_text("")
+    monkeypatch.setattr(sys, "executable", str(exe))
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("FLATPAK_ID", raising=False)
+    assert paths.notices_path() is None
+    (exe.parent / "THIRD-PARTY-NOTICES.txt").write_text("n")
+    assert paths.notices_path() == exe.parent / "THIRD-PARTY-NOTICES.txt"
+    monkeypatch.setattr(sys, "frozen", False)
+    assert paths.notices_path() is None  # from source: no link

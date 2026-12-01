@@ -25,6 +25,7 @@ from .input_widget import InputWidget
 from .message_model import MessageModel, PlatformProxyModel
 from .pin_banner import PinBanner
 from .tab_header import TabHeader
+from .welcome_panel import WelcomePanel
 
 
 class Tab(QWidget):
@@ -37,6 +38,7 @@ class Tab(QWidget):
     delete_requested = Signal(object)           # Message
     pin_requested = Signal(object, object)      # Message, duration (see ChatView)
     twitch_unpin_requested = Signal(str)        # pinned message id (banner ×)
+    internal_link_activated = Signal(str)       # chattersyn: link in a chat row
 
     def __init__(self, settings: Settings, twitch_channel: str = "", youtube_title: str = "", parent=None):
         super().__init__(parent)
@@ -80,6 +82,11 @@ class Tab(QWidget):
         self._stack = QStackedWidget(self)
         self._stack.addWidget(self.view)      # index 0 — merged
         self._stack.addWidget(splitter)       # index 1 — side by side
+        # index 2 — the welcome panel (no account connected, no chat yet)
+        self.welcome = WelcomePanel(self)
+        self._stack.addWidget(self.welcome)
+        self._welcome_wanted = False
+        self._has_chat = False
         self._side_by_side = False
 
         self._flush_timer = QTimer(self)
@@ -93,7 +100,7 @@ class Tab(QWidget):
         offer_layout = QHBoxLayout(self._offer_banner)
         offer_layout.setContentsMargins(10, 4, 10, 4)
         self._offer_label = QLabel("", self._offer_banner)
-        accept = QPushButton("", self._offer_banner)
+        accept = QPushButton("Send", self._offer_banner)  # show_offer sets the real label
         accept.clicked.connect(self.offer_accept)
         edit = QPushButton("Edit", self._offer_banner)
         edit.clicked.connect(self.offer_edit)
@@ -112,6 +119,7 @@ class Tab(QWidget):
         self._reply_label = QLabel("", self._reply_banner)
         cancel_reply = QPushButton("✕", self._reply_banner)
         cancel_reply.setToolTip("Cancel reply")
+        cancel_reply.setAccessibleName("Cancel reply")
         cancel_reply.setStyleSheet(
             "QPushButton { background: transparent; color: #b0a8e8; border: none;"
             " font-size: 9pt; }")
@@ -143,6 +151,9 @@ class Tab(QWidget):
         self.send_handler = handler
 
     def add_message(self, msg: Message) -> None:
+        if not self._has_chat and not msg.is_system:
+            self._has_chat = True  # the first chat message replaces the welcome panel
+            self._show_page()
         self._model.add(msg)
         if not self._flush_timer.isActive():
             self._flush_timer.start()
@@ -154,11 +165,28 @@ class Tab(QWidget):
     def set_side_by_side(self, enabled: bool) -> None:
         """Swap between the merged view and the Twitch | YouTube splitter."""
         self._side_by_side = bool(enabled)
-        self._stack.setCurrentIndex(1 if enabled else 0)
+        self._show_page()
         self.header.set_side_by_side(enabled)
 
     def side_by_side(self) -> bool:
         return self._side_by_side
+
+    def set_welcome(self, visible: bool) -> None:
+        """Show the welcome panel instead of the rows (until chat arrives)."""
+        self._welcome_wanted = bool(visible)
+        self._show_page()
+
+    def welcome_visible(self) -> bool:
+        return self._stack.currentWidget() is self.welcome
+
+    def has_chat(self) -> bool:
+        return self._has_chat
+
+    def _show_page(self) -> None:
+        if self._welcome_wanted and not self._has_chat:
+            self._stack.setCurrentWidget(self.welcome)
+        else:
+            self._stack.setCurrentIndex(1 if self._side_by_side else 0)
 
     def set_twitch(self, channel: str, live: bool = False) -> None:
         self.twitch_channel = channel
@@ -211,6 +239,7 @@ class Tab(QWidget):
         view.search_requested.connect(self.search_requested)
         view.delete_requested.connect(self.delete_requested)
         view.pin_requested.connect(self.pin_requested)
+        view.internal_link_activated.connect(self.internal_link_activated)
 
     def _flush(self) -> None:
         self._model.flush()

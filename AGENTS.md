@@ -15,4 +15,9 @@ This repository uses grillspec phases (grill → spec → plan → execute); run
 - [gotcha] Own-message ids: one USERSTATE id or msg_* NOTICE per sent chat line, per connection; never queue server commands (/help), clear waiting sends on disconnect (twitch-own-message-ids)
 - [constraint] SecretsStore: a keyring write must drop that key from secrets.json, or a later file-to-keyring migration restores a stale single-use token (audit-low-and-housekeeping)
 - [gotcha] Twitch pins: Helix /chat/pins needs broadcaster/mod even to read; no IRC or EventSub event, so poll; YouTube's API can't pin or read pins (pinned-messages)
+- [gotcha] Google OAuth revoke ends ChatterSyn's access to that Google account on every computer; Twitch /oauth2/revoke ends only that one token (public-release-fixes)
+- [gotcha] PySide6/shiboken6 wheels ship no licence text (METADATA only); THIRD-PARTY-NOTICES must supply the LGPL-3.0 and GPL-3.0 texts itself (public-release-fixes)
+- [constraint] The repo is public: audit reports listing unfixed weaknesses live in git-ignored audit/ (.git/info/exclude), never committed (public-release-fixes)
+- [gotcha] Links in system rows: test drawing through MessageDelegate, not only the model; model-only tests missed an undrawn Grant permission link (public-release-fixes)
+- [gotcha] QtNetwork fails to load in the VSCodium Flatpak dev env (libgssapi_krb5.so.2 missing): single-instance uses a request file + QFileSystemWatcher (public-release-fixes)
 <!-- grillspec:memory:end -->

@@ -69,10 +69,17 @@ chat and no accounts.
 Twitch chat works without an account. To send, see badges and live status, and
 moderate, open **Settings → Accounts** (Ctrl+, / Cmd+,):
 
-- **Twitch:** Connect Account… under Twitch, and approve in your browser.
+- **Twitch:** Connect Account… under Twitch, pick what you'll use it for (Chat,
+  Chat + moderate, or Chat + moderate + my channel), and approve in your browser.
+  A command that needs more offers a **Grant permission** link.
 - **YouTube:** Connect Account… under YouTube, and approve in your browser. While Google
   reviews ChatterSyn, Google shows "Google hasn't verified this app": click
   **Advanced**, then **Go to ChatterSyn**.
+
+YouTube features share one daily Google limit across everyone who uses
+ChatterSyn's built-in sign-in, while a higher limit is pending. If you reach it, or
+use YouTube all day, add your own API key or Google app in **Settings → Accounts**
+([Advanced setup](docs/advanced-setup.md)).
 
 Your sign-ins are stored in the system keychain, never in the settings file.
 Using your own Twitch or Google app, or a YouTube API key, is covered in
@@ -97,7 +104,13 @@ press **Refresh** in the source's properties.
 
 ## Settings and files
 
-Settings live in `settings.json` (macOS: `~/Library/Preferences/ChatterSyn/chattersyn/`).
+Settings live in `settings.json` in ChatterSyn's settings folder:
+
+- macOS: `~/Library/Preferences/ChatterSyn/chattersyn/`
+- Windows: `%LOCALAPPDATA%\ChatterSyn\chattersyn\`
+- Linux: `~/.config/ChatterSyn/chattersyn/`
+- Flatpak: `~/.var/app/net.redcyberdragon.ChatterSyn/config/ChatterSyn/chattersyn/`
+
 Chat logs are one file per channel per day in `logs/` next to it; YouTube logs
 are deleted after 30 days, as YouTube's rules require. Settings → About opens
 the diagnostic log.
@@ -113,16 +126,27 @@ uv run ruff check src/ tests/ && uv run pytest -q
 Releasing: [docs/releasing.md](docs/releasing.md).
 
 <!-- release-notes:start -->
-## Latest release: v0.10.12 (2026-11-29)
+## Latest release: v0.10.13 (2026-11-30)
 
 ### New
-- **Pin a message on Twitch.** Hover any message and click the pin icon. In channels where you're the broadcaster or a mod, it's pinned on Twitch for every viewer until the stream ends. Right-click → Moderate pins it for 1, 5, 10 or 30 minutes instead.
-- **Pinned message banner.** The channel's current Twitch pin shows above the chat with who pinned it and the time left, including pins made on twitch.tv, which appear within 30 seconds. The × on it unpins the message, and so does `/unpin`.
+- **Choose Twitch permissions:** Connecting Twitch now asks what ChatterSyn may do. The choices are chat only, chat + moderate (the default), or chat + moderate + your own channel. Logins you already have keep the permissions they have.
+- **Grant permission from chat:** When a command needs a permission you didn't give (a ban, /unpin, a channel command), the note in chat has a "Grant permission" link that asks Twitch for it. Type the command again afterwards.
+- **Welcome panel:** With no account connected, a new tab shows how to start. You can connect Twitch or Google, or open a Twitch channel, which works without an account.
+- **New-version notice:** Once a day, ChatterSyn checks GitHub for a newer release and shows a notice in the status bar when there is one. For APT and Homebrew installs, the notice includes the upgrade command. Clicking ✕ hides it until the next version. Turn the check off in Settings → General → "Check for new versions".
+- **Open-source licences:** In the installed app, Settings → About has an "Open-source licences" button that lists the bundled libraries and their licences.
 
 ### Improved
-- **Pins just for you.** On YouTube and in Twitch channels you don't moderate, the pin icon pins the message only for you. It now shows above the chat with the author's colour and emotes, not as plain text below the chat. The icon's tooltip says which kind of pin you're about to make.
-- **Grey emote button.** The emote button beside the message box is a plain grey smiley instead of a colour emoji.
-- **Version in the title bar.** The window title shows the version (for example "ChatterSyn 0.10.12"), instead of the bottom corner of the window.
+- **Disconnect cancels access:** Disconnect in Settings → Accounts now also cancels ChatterSyn's access with Twitch or Google, not just the login saved on this computer. Google applies this to every computer, so disconnecting YouTube also signs ChatterSyn out of YouTube on your other computers. Settings warns you about this.
+- **One copy at a time:** Starting ChatterSyn while it's already running brings the open window to the front instead of opening a second copy.
+- **Links in chat:** Links in YouTube messages are now clickable. Addresses starting with www. are links on both platforms. A full stop or closing bracket right after a link is no longer part of it.
+- **Error reports:** An unexpected error now opens one dialog per session that points to crash.log. Login tokens are blanked out in both the dialog and the log. Later errors only add a note in the status bar.
+- **Screen readers:** Screen readers can now name the icon-only buttons, such as the emote picker, pin, close tab, new tab and side by side.
+- **YouTube sign-in hint:** With no Google account or API key, the YouTube status now reads "Connect your Google account to see YouTube chat here."
+
+### Fixed
+- **Empty channel name:** Clicking OK in "New Twitch Tab" without typing a name opened a default channel. Now it opens nothing.
+- **Titles with < or &:** A channel name or stream title containing `<` or `&` could show up as formatting in the tab header. It now shows exactly as written.
+- **Homebrew zap:** `brew uninstall --zap chattersyn` left the settings and cache folders behind. It now removes them.
 
 Older releases and downloads: [GitHub Releases](https://github.com/smitht06/red-chattersyn/releases).
 <!-- release-notes:end -->

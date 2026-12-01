@@ -57,6 +57,7 @@ class ChatView(QListView):
     delete_requested = Signal(object)           # Message ("Moderate" submenu)
     # (Message, duration): None = until the stream ends, seconds, or "local".
     pin_requested = Signal(object, object)
+    internal_link_activated = Signal(str)  # a chattersyn: link (e.g. Grant permission)
 
     def __init__(self, settings: Settings, parent=None, model=None):
         super().__init__(parent)
@@ -105,6 +106,7 @@ class ChatView(QListView):
         self.pin_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.pin_button.setStyleSheet(_PIN_BUTTON_STYLE)
         self.pin_button.clicked.connect(self._on_pin_clicked)
+        self.pin_button.setAccessibleName("Pin message")  # refined per row (_PIN_NAMES)
         self.pin_button.hide()
 
         # "↓ N new messages": shown whenever the user has scrolled up.
@@ -112,6 +114,7 @@ class ChatView(QListView):
         self._jump_button.setStyleSheet(_JUMP_STYLE)
         self._jump_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self._jump_button.setToolTip("Jump to the newest messages")
+        self._jump_button.setAccessibleName("Jump to the newest messages")
         self._jump_button.clicked.connect(self.jump_to_latest)
         self._jump_button.hide()
 
@@ -228,7 +231,7 @@ class ChatView(QListView):
             return ""
         kind, payload = hit
         if kind == "link":
-            return payload
+            return "" if payload.startswith("chattersyn:") else payload  # no internal URLs
         if kind in ("emote", "badge"):
             return payload
         return ""
@@ -269,6 +272,7 @@ class ChatView(QListView):
             return
         self._pin_target = msg
         self.pin_button.setToolTip(_PIN_TOOLTIPS[mode])
+        self.pin_button.setAccessibleName(_PIN_NAMES[mode])
         rect = self.visualRect(index)
         size = self.pin_button.size()
         self.pin_button.move(rect.right() - size.width() - 4,
@@ -335,6 +339,14 @@ class ChatView(QListView):
             else:
                 QToolTip.hideText()
 
+    def _activate_link(self, url: str) -> None:
+        """Web links open in the browser; chattersyn: links go to the window;
+        anything else is never opened."""
+        if url.startswith("chattersyn:"):
+            self.internal_link_activated.emit(url)
+        elif url.lower().startswith(("http://", "https://")):
+            QDesktopServices.openUrl(QUrl(url))
+
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             pos = event.position().toPoint()
@@ -342,9 +354,7 @@ class ChatView(QListView):
             if index.isValid():
                 hit = self._delegate.hit_test(index, event.position(), self.visualRect(index))
                 if hit and hit[0] == "link":
-                    url = hit[1]
-                    if url.lower().startswith(("http://", "https://")):
-                        QDesktopServices.openUrl(QUrl(url))
+                    self._activate_link(hit[1])
                     return
                 if hit and hit[0] == "user":
                     msg = self._model.message_at(index.row())
@@ -424,6 +434,9 @@ _PIN_CHOICES = (
     ("Pin for 10 minutes", 600),
     ("Pin for 30 minutes", 1800),
 )
+# Screen-reader names: the tooltips' actions without the explanation.
+_PIN_NAMES = {"real": "Pin on Twitch", "local": "Pin for me only"}
+
 _PIN_TOOLTIPS = {
     "real": "Pin on Twitch (everyone sees it)",
     "local": "Pin for me only (viewers don't see it)",

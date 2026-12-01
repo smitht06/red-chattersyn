@@ -3,6 +3,8 @@ per-platform send-toggle chips [Tw✓][Yt✓]."""
 
 from __future__ import annotations
 
+import html
+
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
 
@@ -147,6 +149,7 @@ class TabHeader(QWidget):
         self._sbs_button = QPushButton("⇶", self)
         self._sbs_button.setCheckable(True)
         self._sbs_button.setToolTip("Side-by-side — Twitch | YouTube")
+        self._sbs_button.setAccessibleName("Side by side")
         self._sbs_button.setStyleSheet(_CHIP_OFF)
         self._sbs_button.toggled.connect(self._on_sbs_toggled)
 
@@ -178,12 +181,12 @@ class TabHeader(QWidget):
 
     def set_twitch(self, channel: str, live: bool = False) -> None:
         dot = TWITCH_DOT if live else GRAY_DOT
-        name = channel or "—"
+        name = html.escape(channel or "—")  # shown as written, never as markup
         self._twitch_label.setText(f'{dot} Twitch: <b>{name}</b>')
 
     def set_youtube(self, title: str, live: bool = False) -> None:
         dot = YOUTUBE_DOT if live else GRAY_DOT
-        label = title or "—"
+        label = html.escape(title or "—")
         self._youtube_label.setText(f"{dot} YouTube: <i>{label}</i>")
 
     def set_status(self, text: str) -> None:

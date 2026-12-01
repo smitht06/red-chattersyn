@@ -40,7 +40,7 @@ from PySide6.QtWidgets import (
 
 from .. import version
 from ..config import links
-from ..config.paths import diagnostics_dir
+from ..config.paths import diagnostics_dir, notices_path
 from ..config.settings import Settings
 from ..core.image_cache import image_cache
 from ..models.message import Author, Message, Platform
@@ -228,7 +228,7 @@ class SettingsDialog(QDialog):
         youtube_api_key: str = "",
         youtube_api_key_note: str = "",
         on_youtube_api_key: Callable[[str], None] | None = None,
-        connect_twitch: Callable[[], None] | None = None,
+        connect_twitch: Callable[[], bool] | None = None,
         disconnect_twitch: Callable[[], None] | None = None,
         connect_youtube: Callable[[], None] | None = None,
         disconnect_youtube: Callable[[], None] | None = None,
@@ -355,6 +355,12 @@ class SettingsDialog(QDialog):
             "newest messages and follows them again.")
         form.addRow("", self._idle_jump)
 
+        self._check_updates = QCheckBox("Check for new versions", page)
+        self._check_updates.setChecked(bool(self._settings.get("updates.check", True)))
+        self._check_updates.setToolTip(
+            "Once a day, ask GitHub whether a newer ChatterSyn has been released.")
+        form.addRow("", self._check_updates)
+
         self._chat_logs = QCheckBox("Save chat logs to files", page)
         self._chat_logs.setChecked(bool(self._settings.get("logging.enabled", True)))
         self._chat_logs.setToolTip(
@@ -408,6 +414,11 @@ class SettingsDialog(QDialog):
         row.addWidget(disconnect)
         row.addStretch(1)
         youtube_form.addRow("", row)
+        reach = QLabel("Disconnecting also signs ChatterSyn out of YouTube on your "
+                       "other computers.", page)
+        reach.setWordWrap(True)
+        reach.setStyleSheet("color: #8a8a8a;")
+        youtube_form.addRow("", reach)
         layout.addLayout(youtube_form)
 
         # Power users: read without signing in, or use their own Google project.
@@ -990,6 +1001,12 @@ class SettingsDialog(QDialog):
         open_logs.clicked.connect(self._open_diagnostics)
         row = QHBoxLayout()
         row.addWidget(open_logs)
+        notices = notices_path()
+        if notices is not None:  # builds only: a source run has no notices file
+            licences = QPushButton("Open-source licences", page)
+            licences.clicked.connect(
+                lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(notices))))
+            row.addWidget(licences)
         row.addStretch(1)
         layout.addLayout(row)
         layout.addStretch(1)
@@ -1003,8 +1020,9 @@ class SettingsDialog(QDialog):
     # -- account callbacks ------------------------------------------------------------
 
     def _on_connect_twitch(self) -> None:
-        if self._connect_twitch is not None:
-            self._connect_twitch()
+        # The callback opens the permission chooser first: only a started
+        # sign-in (True) changes the status.
+        if self._connect_twitch is not None and self._connect_twitch():
             self.set_twitch_status("Sign-in started — complete it in your browser…")
 
     def _on_disconnect_twitch(self) -> None:
@@ -1057,6 +1075,7 @@ class SettingsDialog(QDialog):
             "general.restore_tabs": self._restore_tabs.isChecked(),
             "general.jump_to_latest_when_idle": self._idle_jump.isChecked(),
             "logging.enabled": self._chat_logs.isChecked(),
+            "updates.check": self._check_updates.isChecked(),
             "highlights": self._highlights,
             "moderation_actions": self._moderation_actions,
             "notifications.mentions": self._notify_mentions.isChecked(),

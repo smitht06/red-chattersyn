@@ -1,0 +1,50 @@
+name: Bug report
+description: Something in ChatterSyn doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Security problems: please report them privately instead (see the security policy).
+  - type: input
+    id: version
+    attributes:
+      label: ChatterSyn version
+      description: Shown in the window title, e.g. "ChatterSyn 0.10.12".
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      description: e.g. macOS 15.2, Windows 11, Ubuntu 24.04.
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How you installed ChatterSyn
+      options:
+        - Homebrew
+        - APT
+        - Flatpak
+        - Windows zip
+        - macOS zip
+        - From source
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Diagnostic log (optional)
+      description: Settings → About → Open Diagnostic Log Folder, then attach or paste chattersyn.log. Sign-in tokens are already removed from it.
+      render: text
+    validations:
+      required: false

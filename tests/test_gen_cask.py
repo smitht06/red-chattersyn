@@ -37,3 +37,12 @@ def test_generate_rejects_leftover_placeholders(tmp_path: Path, monkeypatch):
     monkeypatch.setattr("gen_cask.TEMPLATE_DIR", tpl)
     with pytest.raises(ValueError, match="placeholders remain"):
         generate("0.4.1", SHA, tmp_path / "tap")
+
+
+def test_zap_removes_every_folder(tmp_path: Path):
+    """PRF-56: zap trashes Preferences, Application Support and Caches."""
+    generate("0.4.1", SHA, tmp_path / "tap")
+    cask = (tmp_path / "tap" / "Casks" / "chattersyn.rb").read_text()
+    for folder in ("~/Library/Application Support/ChatterSyn", "~/Library/Caches/ChatterSyn",
+                   "~/Library/Preferences/ChatterSyn"):
+        assert f'"{folder}"' in cask

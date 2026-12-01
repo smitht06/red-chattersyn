@@ -22,7 +22,7 @@ brew upgrade --cask chattersyn
 
 ```sh
 brew uninstall --cask chattersyn          # keep preferences
-brew uninstall --cask --zap chattersyn    # also trash ~/Library/Preferences/ChatterSyn
+brew uninstall --cask --zap chattersyn    # also trash its Preferences, Application Support and Caches folders
 ```
 
 ## Notes

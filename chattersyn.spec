@@ -126,3 +126,23 @@ if sys.platform == "darwin":
             "LSMinimumSystemVersion": "14.4",
         },
     )
+
+# Licence notices (distribution spec): every build ships THIRD-PARTY-NOTICES.txt
+# and ChatterSyn's LICENSE — next to the executable (Windows zip, Linux tarball,
+# and from there the .deb) or in Contents/Resources (macOS app). Generated here so
+# local builds and CI both get them; incomplete notices fail the build.
+import shutil  # noqa: E402
+
+sys.path.insert(0, str(ROOT / "scripts"))
+from gen_notices import main as write_notices  # noqa: E402
+
+NOTICES = ROOT / "build" / "THIRD-PARTY-NOTICES.txt"
+if write_notices([str(NOTICES)]) != 0:
+    raise SystemExit("licence notices are incomplete — see the message above")
+targets = [Path(DISTPATH) / "chattersyn"]
+if sys.platform == "darwin":
+    targets.append(Path(DISTPATH) / "chattersyn.app" / "Contents" / "Resources")
+for target in targets:
+    target.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(NOTICES, target / "THIRD-PARTY-NOTICES.txt")
+    shutil.copy2(ROOT / "LICENSE", target / "LICENSE")

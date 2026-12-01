@@ -1,6 +1,6 @@
 [project]
 name = "chattersyn"
-version = "0.10.12"
+version = "0.10.13"
 description = "Chatterino-style dual chat client: Twitch + YouTube live chat, one input posts to both"
 requires-python = ">=3.11,<3.14"
 dependencies = [
@@ -47,6 +47,7 @@ packages = ["src/chattersyn"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 # Not relying on the editable install: the sandboxed shell sets UF_HIDDEN on
 # files it creates, and Python 3.13 skips hidden .pth files.
@@ -57,7 +58,7 @@ line-length = 110
 target-version = "py311"
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "UP", "B", "SIM"]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF006"]  # RUF006: keep a reference to background tasks (core/tasks.spawn)
 ignore = ["E501", "B008"]
 
 [tool.ruff.lint.per-file-ignores]

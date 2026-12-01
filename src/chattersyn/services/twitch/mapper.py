@@ -13,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from ...core.text import URL_RE, emote_tokens, parse_emotes_tag
+from ...core.text import URL_RE, emote_tokens, link_runs, parse_emotes_tag
 from ...models.emote import Emote
 from ...models.message import Author, Badge, ImageRun, Message, MessageFlags, Platform, TextRun
 
@@ -265,7 +265,7 @@ def _gap_runs(
             continue
         match = URL_RE.fullmatch(token) or URL_RE.fullmatch(token.rstrip(".,!?;:()[]{}<>\"'"))
         if match:
-            runs.append(TextRun(token, link=token))
+            runs.extend(link_runs(token))  # www. gets https://; trailing punctuation stays text
             continue
         if third_party_lookup is not None:
             for candidate in emote_tokens(token):

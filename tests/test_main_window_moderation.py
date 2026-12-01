@@ -683,7 +683,7 @@ async def test_twitch_auth_reconnect_failure_skips_connected_status(win, monkeyp
     bar must not claim the account is connected."""
     class FakeTwitch:
         class Auth:
-            async def begin_flow(self):
+            async def begin_flow(self, scopes=None):
                 return "http://example"
 
             async def wait_for_code(self):
@@ -706,7 +706,7 @@ async def test_twitch_auth_reconnect_failure_skips_connected_status(win, monkeyp
 async def test_twitch_auth_reconnect_success_shows_connected_status(win, monkeypatch):
     class FakeTwitch:
         class Auth:
-            async def begin_flow(self):
+            async def begin_flow(self, scopes=None):
                 return "http://example"
 
             async def wait_for_code(self):
@@ -732,7 +732,7 @@ async def test_twitch_auth_failed_reconnect_never_claims_authenticated(win, monk
     is a connected account."""
     class FakeTwitch:
         class Auth:
-            async def begin_flow(self):
+            async def begin_flow(self, scopes=None):
                 return "http://example"
 
             async def wait_for_code(self):
@@ -811,7 +811,8 @@ async def test_twitch_ban_without_scope_asks_to_reconnect(win):
     await win._twitch_mod(tab, ModAction("ban", "bob"))
     tab._flush()
     assert helix.calls == []
-    assert "Reconnect your Twitch account" in _system_rows(win)[-1].plain
+    assert _system_rows(win)[-1].plain == (
+        "ChatterSyn needs more Twitch permission for /ban. Grant permission")
 
 
 async def test_twitch_ban_failure_and_unknown_user_reported(win):

@@ -232,6 +232,23 @@ def verify(version: str, *, fetch_json: Callable[[str], object] = get_json,
 # -- CLI -------------------------------------------------------------------------------
 
 
+METAINFO = Path("packaging") / "linux" / "net.redcyberdragon.ChatterSyn.metainfo.xml"
+
+
+def add_metainfo_release(path: Path, version: str, date: str) -> None:
+    """List `version` (released on `date`) first in the AppStream metainfo, so
+    software centres show the current version. A version already listed is left
+    alone; a release candidate is marked type="development"."""
+    text = path.read_text(encoding="utf-8")
+    if f'<release version="{version}"' in text:
+        return
+    kind = ' type="development"' if "rc" in version else ""
+    entry = f'<release version="{version}" date="{date}"{kind}/>'
+    if "<releases>" not in text:
+        raise ValueError(f"{path} has no <releases> element")
+    path.write_text(text.replace("<releases>", f"<releases>\n    {entry}", 1), encoding="utf-8")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -262,6 +279,8 @@ def main(argv: list[str] | None = None) -> int:
             version = args.version.removeprefix("v")
             path.write_text(set_pyproject_version(path.read_text(), version))
             print(f"pyproject.toml version -> {version}")
+            add_metainfo_release(ROOT / METAINFO, version, time.strftime("%Y-%m-%d"))
+            print(f"{METAINFO.name}: {version} listed as the newest release")
             return 0
         if args.cmd == "watch":
             return watch(args.tag if args.tag.startswith("v") else f"v{args.tag}",

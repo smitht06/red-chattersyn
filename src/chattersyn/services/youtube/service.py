@@ -44,6 +44,7 @@ import grpc
 
 from ...config.settings import Settings
 from ...core.bus import bridge
+from ...core.tasks import spawn
 from ...models.message import Author, Message, Platform
 from .api import QUOTA, QuotaTracker, YouTubeApi, YoutubeApiError
 from .auth import YouTubeAuth
@@ -56,6 +57,9 @@ from .schedule import WatchKind, next_check_at
 from .sender import YoutubeSender, YoutubeSendError
 
 log = logging.getLogger(__name__)
+
+# The YouTube status with neither a Google account nor an API key (first-run spec).
+NO_ACCOUNT_HINT = "Connect your Google account to see YouTube chat here."
 
 BACKOFF_BASE = 1.0
 BACKOFF_CAP = 30.0
@@ -234,9 +238,7 @@ class YouTubeService:
                 # of racing the first LIVE event.
                 await self.load_identity()
         if self.tokens is None and not self._api_key:
-            bridge.auth_state.emit(
-                "youtube", False,
-                "YouTube needs an API key or a connected Google account")
+            bridge.auth_state.emit("youtube", False, NO_ACCOUNT_HINT)
 
     def _on_auth_state(self, platform: str, ok: bool, detail: str) -> None:
         if platform != "youtube":
@@ -245,7 +247,7 @@ class YouTubeService:
             self.tokens = None
             self._self_author = None
             return
-        asyncio.ensure_future(self._resync_tokens())
+        spawn(self._resync_tokens())
 
     async def _resync_tokens(self) -> None:
         tokens = await self.auth.ensure_valid()
