@@ -25,6 +25,8 @@ DEFAULTS: dict[str, Any] = {
     "scrollback": 1000,
     "timestamps": {"enabled": True, "format": "HH:mm:ss"},
     "badges": {"enabled": True},
+    # Chat rows for Twitch EventSub events (the dashboard feed keeps them all).
+    "eventsub": {"show_follows": True, "show_redemptions": True, "show_hype_trains": True},
     # YouTube chat is plain text: emote names are removed from the YouTube
     # copy of a send (emote-only messages go to Twitch only), or become emoji
     # when `emoji` is on (map None = built-in DEFAULT_EMOJI; an edited table

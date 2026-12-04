@@ -29,7 +29,10 @@ Run these, and stop with a clear explanation if one fails:
   If GitHub has commits that local main doesn't, ask before running
   `git pull --no-rebase origin main` (merge, not rebase: released tags point
   at local commits).
-- `uv run ruff check src/ tests/` and `uv run pytest -q` both pass. Never
+- `uv run ruff check src/ tests/ scripts/` and
+  `QT_QPA_PLATFORM=offscreen uv run pytest -q` both pass. Offscreen, like
+  CI: its 800×800 screen catches tests that only pass on a big real display
+  (v0.10.14's test jobs failed on one). Never
   release on red: show the failures and ask whether to fix them first.
 
 ## 2. Pick the version

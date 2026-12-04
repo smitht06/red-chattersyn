@@ -295,16 +295,21 @@ class MessageDelegate(QStyledItemDelegate):
         if msg.author is None or centered:
             gray = QTextCharFormat(base)
             gray.setForeground(QColor("#8a8a8a"))
-            linked = [run for run in msg.runs if isinstance(run, TextRun) and run.link]
+            linked = [run for run in msg.runs
+                      if isinstance(run, TextRun) and (run.link or run.mention)]
             if not linked:
                 cursor.insertText(msg.plain, gray)
             else:
-                # A system row with a link (e.g. "Grant permission"): grey text,
-                # the link drawn and clickable like a chat link.
+                # A system row with a link (e.g. "Grant permission") or a user
+                # (EventSub rows): grey text, the link drawn and clickable like a
+                # chat link, the user's name bold and opening their card.
                 for run in msg.runs:
                     if not isinstance(run, TextRun):
                         continue
                     fmt = QTextCharFormat(gray)
+                    if run.mention:
+                        fmt.setProperty(MENTION, run.mention)
+                        fmt.setFontWeight(QFont.Weight.Bold)
                     if run.link:
                         fmt.setAnchor(True)
                         fmt.setAnchorHref(run.link)

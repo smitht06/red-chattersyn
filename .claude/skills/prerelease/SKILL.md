@@ -35,7 +35,10 @@ Same as the release skill. Stop with a clear explanation on any failure:
 - `git branch --show-current` is `main`.
 - `git fetch -q origin main` and `git merge-base --is-ancestor origin/main HEAD`.
   If GitHub is ahead, ask before `git pull --no-rebase origin main`.
-- `uv run ruff check src/ tests/` and `uv run pytest -q` both pass. Never
+- `uv run ruff check src/ tests/ scripts/` and
+  `QT_QPA_PLATFORM=offscreen uv run pytest -q` both pass. Offscreen, like
+  CI: its 800×800 screen catches tests that only pass on a big real display
+  (v0.10.14's test jobs failed on one). Never
   ship on red.
 
 ## 2. Pick the version

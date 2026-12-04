@@ -39,7 +39,7 @@ LEVEL_CHOICES: list[tuple[str, str, str]] = [
      "follow dates."),
     ("channel", "Chat + moderate + my channel",
      "Also run your own channel: raids, ads, title, category, stream markers, "
-     "moderators and VIPs."),
+     "moderators, VIPs, channel-point redemptions and hype trains."),
 ]
 
 

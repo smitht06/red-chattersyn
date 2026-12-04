@@ -3,7 +3,7 @@
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _installed_version
 
-__version__ = "0.10.14"
+__version__ = "0.10.15"
 
 
 def version() -> str:

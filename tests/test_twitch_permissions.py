@@ -26,7 +26,9 @@ MODERATE = CHAT + [
     "moderator:manage:shield_mode", "moderator:manage:chat_messages"]
 CHANNEL = MODERATE + [
     "channel:manage:moderators", "channel:manage:vips", "channel:manage:raids",
-    "channel:edit:commercial", "channel:manage:broadcast"]
+    "channel:edit:commercial", "channel:manage:broadcast",
+    # TES-33: the EventSub permissions joined the my-channel level.
+    "channel:read:redemptions", "channel:read:hype_train"]
 
 
 class _Store:
@@ -56,7 +58,7 @@ async def _requested_scopes(scopes):
 
 
 def test_levels_are_cumulative_in_order():
-    """PRF-3: the full level asks for all 15 permissions, in order."""
+    """PRF-3 / TES-33: the full level asks for all 17 permissions, in order."""
     assert auth.LEVELS["chat"] == CHAT
     assert auth.LEVELS["moderate"] == MODERATE
     assert auth.LEVELS["channel"] == CHANNEL
@@ -76,7 +78,7 @@ async def test_full_level_requests_every_command_permission():
                   auth.MODERATORS_SCOPE, auth.VIPS_SCOPE, auth.RAIDS_SCOPE,
                   auth.COMMERCIAL_SCOPE, auth.BROADCAST_SCOPE):
         assert scope in requested
-    assert len(requested) == 15
+    assert len(requested) == 17  # TES-33: + redemptions and hype train
 
 
 async def test_moderate_level_requests_follow_permission():
@@ -114,8 +116,9 @@ def test_chooser_texts_and_default(qapp):
     assert ("Also moderate where you're a moderator: bans, timeouts, deleting and "
             "pinning messages, announcements, chat modes, warnings, shoutouts, shield "
             "mode and follow dates.") in lines
+    # TES-34: the my-channel line names the EventSub permissions too.
     assert ("Also run your own channel: raids, ads, title, category, stream markers, "
-            "moderators and VIPs.") in lines
+            "moderators, VIPs, channel-point redemptions and hype trains.") in lines
     buttons = [b.text() for b in dialog.findChildren(QPushButton)]
     assert "Continue" in buttons and "Cancel" in buttons
     radios[0].setChecked(True)

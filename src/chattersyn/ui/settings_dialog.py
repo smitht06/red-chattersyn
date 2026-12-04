@@ -342,6 +342,19 @@ class SettingsDialog(QDialog):
         self._badges.setChecked(bool(self._settings.get("badges.enabled", True)))
         form.addRow("", self._badges)
 
+        self._show_follows = QCheckBox("Show follows in chat", page)
+        self._show_follows.setChecked(bool(self._settings.get("eventsub.show_follows", True)))
+        form.addRow("", self._show_follows)
+        self._show_redemptions = QCheckBox("Show channel-point redemptions in chat", page)
+        self._show_redemptions.setChecked(
+            bool(self._settings.get("eventsub.show_redemptions", True)))
+        self._show_redemptions.setToolTip("Also covers automatic rewards and Power-ups.")
+        form.addRow("", self._show_redemptions)
+        self._show_hype_trains = QCheckBox("Show hype trains in chat", page)
+        self._show_hype_trains.setChecked(
+            bool(self._settings.get("eventsub.show_hype_trains", True)))
+        form.addRow("", self._show_hype_trains)
+
         self._restore_tabs = QCheckBox("Restore tabs from the last session", page)
         self._restore_tabs.setChecked(
             bool(self._settings.get("general.restore_tabs", True)))
@@ -1069,6 +1082,9 @@ class SettingsDialog(QDialog):
             "timestamps.enabled": self._timestamps.isChecked(),
             "timestamps.format": self._timestamp_format.text().strip() or "HH:mm:ss",
             "badges.enabled": self._badges.isChecked(),
+            "eventsub.show_follows": self._show_follows.isChecked(),
+            "eventsub.show_redemptions": self._show_redemptions.isChecked(),
+            "eventsub.show_hype_trains": self._show_hype_trains.isChecked(),
             "youtube_emotes.emoji": self._yt_emoji.isChecked(),
             # None = follow DEFAULT_EMOJI (picks up future additions); only
             # an actually edited table is stored.

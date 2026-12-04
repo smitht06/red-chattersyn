@@ -566,3 +566,45 @@ async def test_shield_mode_reads_is_active():
         await helix.close()
     params = route.calls[0].request.url.params
     assert params["broadcaster_id"] == "2" and params["moderator_id"] == "5"
+
+
+# -- EventSub subscriptions (twitch-eventsub-feed) -------------------------------------
+
+@respx.mock
+async def test_create_eventsub_subscription_uses_websocket_session():
+    created = {"id": "sub-1", "type": "channel.follow", "version": "2", "status": "enabled"}
+    result, params, body = await _call_once(
+        "POST", "/eventsub/subscriptions",
+        httpx.Response(202, json={"data": [created], "total": 1}),
+        lambda h: h.create_eventsub_subscription(
+            "channel.follow", "2", {"broadcaster_user_id": "10", "moderator_user_id": "20"},
+            "session-1"))
+    assert params == {}
+    assert body == {"type": "channel.follow", "version": "2",
+                    "condition": {"broadcaster_user_id": "10", "moderator_user_id": "20"},
+                    "transport": {"method": "websocket", "session_id": "session-1"}}
+    assert result == created
+
+
+@respx.mock
+async def test_create_eventsub_subscription_refusal_carries_twitch_message():
+    respx.post(f"{BASE}/eventsub/subscriptions").mock(return_value=httpx.Response(
+        429, json={"error": "Too Many Requests", "status": 429,
+                   "message": "websocket transports limit exceeded"}))
+    _, helix = make_helix(["tok-1"])
+    try:
+        with pytest.raises(HelixError) as info:
+            await helix.create_eventsub_subscription("channel.follow", "2", {}, "s")
+    finally:
+        await helix.close()
+    assert str(info.value) == "websocket transports limit exceeded"
+    assert info.value.status == 429
+
+
+@respx.mock
+async def test_delete_eventsub_subscription():
+    result, params, body = await _call_once(
+        "DELETE", "/eventsub/subscriptions", NO_CONTENT,
+        lambda h: h.delete_eventsub_subscription("sub-1"))
+    assert params == {"id": "sub-1"}
+    assert body is None and result is None

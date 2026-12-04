@@ -41,6 +41,10 @@ VIPS_SCOPE = "channel:manage:vips"
 RAIDS_SCOPE = "channel:manage:raids"
 COMMERCIAL_SCOPE = "channel:edit:commercial"
 BROADCAST_SCOPE = "channel:manage:broadcast"
+# EventSub events on the user's own channel (channel-point redemptions, automatic
+# rewards and Power-ups; hype trains). Follows use FOLLOWERS_SCOPE.
+REDEMPTIONS_SCOPE = "channel:read:redemptions"
+HYPE_TRAIN_SCOPE = "channel:read:hype_train"
 # Sign-in asks for one of three cumulative permission levels (the chooser in
 # ui/twitch_permissions.py); a command that needs more offers "Grant permission",
 # which signs in again at the lowest level that has the missing scope.
@@ -49,7 +53,8 @@ _MODERATE_SCOPES = [
     MODERATION_SCOPE, FOLLOWERS_SCOPE, WARNINGS_SCOPE, ANNOUNCEMENTS_SCOPE,
     CHAT_SETTINGS_SCOPE, SHOUTOUTS_SCOPE, SHIELD_SCOPE, CHAT_MESSAGES_SCOPE,
 ]
-_CHANNEL_SCOPES = [MODERATORS_SCOPE, VIPS_SCOPE, RAIDS_SCOPE, COMMERCIAL_SCOPE, BROADCAST_SCOPE]
+_CHANNEL_SCOPES = [MODERATORS_SCOPE, VIPS_SCOPE, RAIDS_SCOPE, COMMERCIAL_SCOPE, BROADCAST_SCOPE,
+                   REDEMPTIONS_SCOPE, HYPE_TRAIN_SCOPE]
 LEVELS: dict[str, list[str]] = {
     "chat": list(_CHAT_SCOPES),
     "moderate": _CHAT_SCOPES + _MODERATE_SCOPES,

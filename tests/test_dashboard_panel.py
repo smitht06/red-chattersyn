@@ -541,6 +541,14 @@ def test_feed_rows_read_time_name_text_in_given_order(qtbot):  # TDB-50
                      "12:34:56  Anonymous gifted 5 subs"]
 
 
+def test_feed_row_without_a_user(qtbot):  # TES-22
+    from chattersyn.services.twitch.dashboard import FeedEntry
+    section = _feed(qtbot)
+    ts = datetime(2026, 12, 1, 12, 34, 56, tzinfo=UTC)
+    section.set_entries([FeedEntry(ts, "", "", "Hype train started")], "HH:mm:ss")
+    assert section.list.item(0).text() == "12:34:56  Hype train started"
+
+
 def test_feed_click_emits_login_but_not_for_anonymous(qtbot):  # TDB-50
     section = _feed(qtbot)
     section.set_entries(_entries(), "HH:mm:ss")
@@ -575,3 +583,26 @@ def test_panel_uses_activity_feed_and_folded_feed_gives_space_back(qtbot):
     assert panel.feed.height() <= panel.feed.header_button.sizeHint().height() + 4
     panel.feed.set_folded(False)
     qtbot.waitUntil(lambda: panel.feed.height() >= open_height - 2)
+
+
+# -- EventSub: Grant link and failure line in the Activity feed (twitch-eventsub-feed 3.3)
+
+def test_feed_grant_link_and_status_line(qtbot):  # TES-24
+    section = _feed(qtbot)
+    assert section.grant_button.isHidden() and section.status.isHidden()
+    section.set_grant("channel:read:redemptions")
+    assert not section.grant_button.isHidden()
+    assert section.grant_button.text() == "Grant permission"
+    with qtbot.waitSignal(section.grant_clicked) as blocker:
+        section.grant_button.click()
+    assert blocker.args == ["channel:read:redemptions"]
+    section.set_grant("")
+    assert section.grant_button.isHidden()
+
+
+def test_feed_failure_line_dismiss_signal(qtbot):  # TES-31
+    section = _feed(qtbot)
+    section.status.show_error("Follows unavailable: no connection to Twitch.")
+    with qtbot.waitSignal(section.failure_dismissed):
+        section.status.dismiss_button.click()
+    assert section.status.isHidden()
