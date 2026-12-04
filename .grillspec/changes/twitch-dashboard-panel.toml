@@ -1,0 +1,7 @@
+version = 1
+executor = "subagent"
+grilled = 2026-12-03
+plan_approved = 2026-12-03
+plan_hash = "sha256:0e7b51bb83cad83592154d88858896c29d111376c209c87cda4cb2ca60bd89c0"
+spec_approved = 2026-12-03
+spec_hash = "sha256:1142adfdc47dbfaf30d8ae9bcaaf832bddafa449da8eb6027055b3f8db6c95f6"

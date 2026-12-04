@@ -394,7 +394,8 @@ class TwitchMapper:
         flags = MessageFlags.SYSTEM
         # "usernotice": a chat event (sub, raid, announcement…), as opposed to a
         # NOTICE row (errors, command feedback) — the OBS overlay shows only these.
-        extra: dict[str, Any] = {"msg_id": msg_id, "usernotice": True}
+        extra: dict[str, Any] = {"msg_id": msg_id, "usernotice": True,
+                                 "system_msg": system_msg}
         if tags.get("room-id"):
             extra["room_id"] = tags["room-id"]
 
@@ -406,6 +407,8 @@ class TwitchMapper:
                 "plan": tags.get("msg-param-sub-plan", ""),
                 "recipient": tags.get("msg-param-recipient-display-name", ""),
                 "gift_count": tags.get("msg-param-mass-gift-count", ""),
+                "sender_login": tags.get("login", ""),
+                "community_gift_id": tags.get("msg-param-community-gift-id", ""),
             })
             # Gift rows highlight the RECIPIENT, not the sender.
             if msg_id in {"subgift", "anonsubgift"}:
@@ -421,6 +424,8 @@ class TwitchMapper:
         elif msg_id == "raid":
             flags = MessageFlags.SYSTEM
             extra["viewers"] = tags.get("msg-param-viewerCount", "")
+            extra["raider_login"] = tags.get("msg-param-login", "")
+            extra["raider_name"] = tags.get("msg-param-displayName", "")
             author = None
         elif msg_id == "ritual":
             flags = MessageFlags.FIRST_MESSAGE
@@ -474,18 +479,20 @@ class TwitchMapper:
 
     def _roomstate(self, irc, channel: str) -> RoomState:
         tags = irc.tags
-        followers_raw = tags.get("followers-only", "")
-        # "-1"/"" = disabled; "0" = enabled with no minimum.
-        followers_only = int(followers_raw) if followers_raw.isdigit() else -1
-        state = {
-            "emote_only": tags.get("emote-only") == "1",
-            "subs_only": tags.get("subs-only") == "1",
-            "r9k": tags.get("r9k") == "1",
-            "rituals": tags.get("rituals") == "1",
-            "slow": int(tags["slow"]) if tags.get("slow", "").isdigit() else 0,
-            "followers_only": followers_only,
-            "room_id": tags.get("room-id", ""),
-        }
+        # Twitch sends only the changed tag (plus room-id) when a moderator
+        # changes one mode, so keep just the tags that are present.
+        state: dict[str, Any] = {}
+        for tag, key in (("emote-only", "emote_only"), ("subs-only", "subs_only"),
+                         ("r9k", "r9k"), ("rituals", "rituals")):
+            if tag in tags:
+                state[key] = tags[tag] == "1"
+        if "slow" in tags:
+            state["slow"] = int(tags["slow"]) if tags["slow"].isdigit() else 0
+        if "followers-only" in tags:
+            raw = tags["followers-only"]
+            # "-1"/"" = disabled; "0" = enabled with no minimum.
+            state["followers_only"] = int(raw) if raw.isdigit() else -1
+        state["room_id"] = tags.get("room-id", "")
         return RoomState(channel=channel, state=state)
 
     def _names(self, irc, channel: str) -> Names:

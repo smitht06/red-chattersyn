@@ -378,3 +378,41 @@ def test_www_link_and_trailing_punctuation():
     links = [(run.text, run.link) for run in msg.runs if getattr(run, "link", None)]
     assert links == [("www.example.com", "https://www.example.com")]
     assert "".join(getattr(run, "text", "") for run in msg.runs) == "see www.example.com, ok"
+
+
+# -- dashboard feed tags ---------------------------------------------------------------
+
+
+def test_usernotice_subgift_keeps_sender_login_and_gift_id():
+    line = (
+        "@badges=;color=;display-name=Gifter;emotes=;flags=;id=u2;login=gifter;mod=0;"
+        "msg-id=subgift;msg-param-community-gift-id=1234;"
+        "msg-param-recipient-display-name=Recipient;msg-param-recipient-id=99;"
+        "msg-param-recipient-user-name=recipient;msg-param-sub-plan=1000;room-id=1;"
+        "subscriber=0;system-msg=Gifter\\sgifted\\sa\\ssub!;"
+        "tmi-sent-ts=1620000000000;user-id=8;user-type= :tmi.twitch.tv USERNOTICE #forsen"
+    )
+    msg = _map(line)
+    assert msg.extra["sender_login"] == "gifter"
+    assert msg.extra["community_gift_id"] == "1234"
+    assert msg.extra["system_msg"] == "Gifter gifted a sub!"
+
+
+def test_usernotice_raid_keeps_raider_login_and_name():
+    line = (
+        "@badges=;color=;display-name=RaidLeader;emotes=;flags=;id=u4;login=raidleader;"
+        "mod=0;msg-id=raid;msg-param-displayName=RaidLeader;msg-param-login=raidleader;"
+        "msg-param-viewerCount=152;room-id=1;subscriber=0;"
+        "system-msg=152\\sraiders;tmi-sent-ts=1620000000000;user-id=10;user-type= "
+        ":tmi.twitch.tv USERNOTICE #forsen"
+    )
+    msg = _map(line)
+    assert msg.extra["raider_login"] == "raidleader"
+    assert msg.extra["raider_name"] == "RaidLeader"
+    assert msg.extra["system_msg"] == "152 raiders"
+
+
+def test_partial_roomstate_holds_only_present_tags():
+    ev = _map("@emote-only=1;room-id=1 :tmi.twitch.tv ROOMSTATE #forsen")
+    assert ev.state == {"emote_only": True, "room_id": "1"}
+    assert "slow" not in ev.state and "subs_only" not in ev.state

@@ -375,3 +375,18 @@ async def test_youtube_rows_plain_without_twitch_service(win):
     msg = _yt_row("gg Kappa")
     win._on_bridge_message(msg)
     assert msg.runs == [TextRun("gg Kappa")]
+
+
+# -- partial ROOMSTATE ------------------------------------------------------------------
+
+
+async def test_partial_roomstate_keeps_other_modes(win):
+    from chattersyn.services.twitch.mapper import RoomState
+    win._on_bridge_event(RoomState(channel="redcyberdragon29", state={
+        "slow": 30, "subs_only": False, "emote_only": False, "followers_only": -1,
+        "r9k": False, "room_id": "1"}))
+    win._on_bridge_event(RoomState(channel="redcyberdragon29",
+                                   state={"emote_only": True, "room_id": "1"}))
+    text = win._tabs[0].header._modes_label.text()
+    assert "slow 30s" in text and "emote-only" in text
+    assert win._roomstate["redcyberdragon29"]["slow"] == 30

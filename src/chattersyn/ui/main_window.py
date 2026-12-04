@@ -79,7 +79,16 @@ from ..services.youtube.service import (
     YouTubeService,
     YoutubeState,
 )
-from . import pin_controller, theme, twitch_commands, twitch_permissions, usercard_controller
+from . import (
+    dashboard_controller,
+    pin_controller,
+    theme,
+    twitch_commands,
+    twitch_permissions,
+    usercard_controller,
+)
+from .dashboard.host import DashboardHost
+from .dashboard.panel import DashboardPanel
 from .emote_picker import EmotePickerPopup
 from .empty_tab_page import EmptyTabPage
 from .fake_feed import FakeFeed
@@ -181,6 +190,7 @@ class MainWindow(QMainWindow):
         self._shared_pool_resume_at: dt.datetime | None = None
         self._identity_retry_at = 0.0  # monotonic stamp of the last identity retry
         self._identity_retry_task: asyncio.Task | None = None
+        self._roomstate: dict[str, dict] = {}  # twitch channel -> merged ROOMSTATE tags
         self._roomstate_text: dict[str, str] = {}  # twitch channel -> last chat-mode label
         self._twitch_live: dict[str, dt.datetime] = {}  # channel -> last poll saw it live
         self._twitch_offline_since: dict[str, dt.datetime] = {}  # channel -> went down at
@@ -234,6 +244,10 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self._stack)
         self._sync_empty_state()
 
+        self._dashboard_host = DashboardHost(self, DashboardPanel(self), self._qsettings)
+        self._dashboard_host.shown_changed.connect(self._on_dashboard_shown_changed)
+        self._dashboard_host.panel.connect_clicked.connect(self._connect_twitch)
+        self._notebook.currentChanged.connect(lambda _index: self._sync_dashboard_channel())
         self._build_menus()
         overflow = self.menuBar().findChild(QAbstractButton, "qt_menubar_ext_button")
         if overflow is not None:  # Qt's "more menus" arrow on a narrow window
@@ -241,6 +255,8 @@ class MainWindow(QMainWindow):
         self._setup_hotkeys()
         QApplication.instance().installEventFilter(self)
         self._restore_geometry()
+        self._dashboard_host.apply_saved_state()
+        self._sync_dashboard_channel()
         self.statusBar().showMessage(
             "Demo mode: sample chat, nothing is sent"
             if demo
@@ -432,6 +448,13 @@ class MainWindow(QMainWindow):
         zoom_reset.triggered.connect(lambda: self._zoom(1.0, reset=True))
         view_menu.addAction(zoom_reset)
 
+        view_menu.addSeparator()
+        self._dashboard_action = QAction("Twitch Dashboard", self)
+        self._dashboard_action.setCheckable(True)
+        self._dashboard_action.setChecked(self._dashboard_host.shown)
+        self._dashboard_action.triggered.connect(self._dashboard_host.toggle)
+        view_menu.addAction(self._dashboard_action)
+
         help_menu = self.menuBar().addMenu("&Help")
         about_action = QAction("About ChatterSyn", self)
         about_action.triggered.connect(self._show_about)
@@ -458,6 +481,21 @@ class MainWindow(QMainWindow):
             shortcut = QShortcut(QKeySequence(sequence), self)
             shortcut.activated.connect(handler)
             self._hotkey_shortcuts[name] = shortcut
+        self._dashboard_host.set_hotkey(self._settings.get("hotkeys.toggle_dashboard") or "")
+        for tab in self._tabs:  # tooltips quote the current hotkey
+            tab.header.refresh_dashboard_tooltip()
+
+    def _sync_dashboard_channel(self) -> None:
+        widget = self._notebook.currentWidget()
+        channel = widget.twitch_channel if isinstance(widget, Tab) else ""
+        self._dashboard_host.set_channel(channel or "")
+        dashboard_controller.on_current_tab(self)
+
+    def _on_dashboard_shown_changed(self, shown: bool) -> None:
+        self._dashboard_action.setChecked(shown)
+        dashboard_controller.on_shown_changed(self, shown)
+        for tab in self._tabs:
+            tab.header.set_dashboard_shown(shown)
 
     def _hotkey_handlers(self) -> dict[str, Callable[[], None]]:
         return {
@@ -473,6 +511,7 @@ class MainWindow(QMainWindow):
             "zoom_in": lambda: self._zoom(1.1),
             "zoom_out": lambda: self._zoom(1 / 1.1),
             "zoom_reset": lambda: self._zoom(1.0, reset=True),
+            "toggle_dashboard": self._dashboard_host.toggle,
         }
 
     def _notebook_next(self) -> None:
@@ -629,6 +668,8 @@ class MainWindow(QMainWindow):
         # Stream tabs restored before the services started: bind their Twitch
         # side now that validated tokens (if any) are in place.
         self._bind_streamer_tabs()
+        # Tokens loaded without an auth_state: the dashboard re-reads its page.
+        self._sync_dashboard_channel()
         if self._youtube is not None:
             try:
                 await self._youtube.start()
@@ -710,6 +751,7 @@ class MainWindow(QMainWindow):
                 channels = {tab.twitch_channel for tab in self._tabs if tab.twitch_channel}
                 for channel in channels:
                     await self._poll_twitch_channel(channel)
+                dashboard_controller.on_poll_round(self)
             await asyncio.sleep(TWITCH_LIVE_POLL_SECONDS)
 
     async def _poll_twitch_channel(self, channel: str) -> None:
@@ -744,6 +786,7 @@ class MainWindow(QMainWindow):
                     Platform.TWITCH,
                     int(stream.get("viewer_count") or 0) if stream is not None else None)
                 tab.set_twitch_status(text)
+        dashboard_controller.on_stream(self, channel, stream)  # after _twitch_live is current
 
     @staticmethod
     def _format_stream_status(title: str, viewers: int, started_at: str) -> str:
@@ -808,6 +851,7 @@ class MainWindow(QMainWindow):
                 tab.add_message(msg)
                 routed = True
         if routed:
+            dashboard_controller.note_message(self, msg)  # once, not per tab
             # "(N times)" stacking window: count rows since the last
             # ClearChat row; a new post by the user restarts their stack.
             # Counted once per inbound message — several tabs may share one
@@ -914,11 +958,15 @@ class MainWindow(QMainWindow):
             # exposes no in-feed chat-mode signal, so Twitch-only). The last
             # label is cached so tabs added later (same channel, no fresh
             # ROOMSTATE — the IRC join is a no-op) replay it immediately.
-            text = _chat_mode_text(event.state)
+            # A partial ROOMSTATE carries only the changed mode: merge it.
+            merged = self._roomstate.setdefault(event.channel, {})
+            merged.update(event.state)
+            text = _chat_mode_text(merged)
             self._roomstate_text[event.channel] = text
             for tab in self._tabs:
                 if tab.twitch_channel == event.channel:
                     tab.header.set_chat_modes(text)
+            dashboard_controller.on_roomstate(self, event.channel)
         elif isinstance(event, YoutubeState):
             self._on_youtube_state(event)
         elif isinstance(event, QuotaPoolState):
@@ -978,6 +1026,7 @@ class MainWindow(QMainWindow):
         author = self._twitch.self_author() if self._twitch is not None else None
         if author is not None:
             self._moderation.set_self_identity(author.name)
+        dashboard_controller.on_user_state(self, channel)
 
     def _on_youtube_state(self, event: YoutubeState) -> None:
         tab = self._tab_by_key(event.watch_key)
@@ -1228,6 +1277,7 @@ class MainWindow(QMainWindow):
             if platform == "twitch":
                 self._twitch_auth_problem = ""
                 self._bind_streamer_tabs()
+                dashboard_controller.on_account_changed(self)
             elif platform == "youtube":
                 if self._shared_pool_resume_at is None:
                     for tab in self._tabs:
@@ -1245,6 +1295,7 @@ class MainWindow(QMainWindow):
                 self._twitch_auth_problem = detail
             if detail.startswith("Twitch"):
                 text = detail  # the new texts already name Twitch
+            dashboard_controller.on_account_changed(self)
         self.statusBar().showMessage(text)
         if platform == "youtube":
             # The service cleared the identity — drop every recorded
@@ -1706,9 +1757,11 @@ class MainWindow(QMainWindow):
         return True
 
     async def _run_twitch_auth(self, scopes: list[str] | None = None,
-                               grant: tuple[Tab, str] | None = None) -> None:
+                               grant: tuple[Tab, str] | None = None,
+                               from_dashboard: bool = False) -> None:
         """Twitch sign-in in the browser asking for `scopes` (None = every
-        permission). `grant` is (tab, command) when "Grant permission" started it."""
+        permission). `grant` is (tab, command) when a chat row's "Grant permission"
+        started it; `from_dashboard` when the dashboard's did (no chat row at all)."""
         assert self._twitch is not None
         try:
             auth_url = await self._twitch.auth.begin_flow(scopes)
@@ -1729,7 +1782,7 @@ class MainWindow(QMainWindow):
                 f"Twitch sign-in failed after the browser callback: {exc}")
             return
         if tokens is None:
-            if grant is not None:
+            if grant is not None or from_dashboard:
                 return  # declined or timed out: the saved login stays as it was
             bridge.auth_state.emit("twitch", False, "sign-in failed or timed out")
             return
@@ -1780,6 +1833,8 @@ class MainWindow(QMainWindow):
             functools.partial(self._on_send_toggle, tab))
         tab.header.side_by_side_toggled.connect(
             functools.partial(self._on_side_by_side_toggled, tab))
+        tab.header.dashboard_clicked.connect(self._dashboard_host.toggle)
+        tab.header.set_dashboard_shown(self._dashboard_host.shown)
         tab.delete_requested.connect(functools.partial(self._on_delete_requested, tab))
         tab.pin_requested.connect(functools.partial(self._on_pin_requested, tab))
         tab.twitch_unpin_requested.connect(functools.partial(self._on_twitch_unpin_requested, tab))
@@ -1798,6 +1853,7 @@ class MainWindow(QMainWindow):
             tab.header.set_youtube_send_enabled(False, self._quota_block_reason())
         self._sync_send_limits(tab)
         self._sync_empty_state()
+        dashboard_controller.on_tabs_changed(self)
         self._save_tabs()
 
         if self._demo:
@@ -1878,6 +1934,7 @@ class MainWindow(QMainWindow):
             login = self._twitch.tokens.login
         if not login:
             return
+        bound = False
         for tab in self._streamer_tabs:
             if tab.twitch_channel:
                 continue
@@ -1886,6 +1943,9 @@ class MainWindow(QMainWindow):
             spawn(self._join_twitch(tab))
             # Live dot + viewer count now, not at the next poll tick.
             spawn(self._poll_twitch_channel(login))
+            bound = True
+        if bound:
+            self._sync_dashboard_channel()  # the current tab may be one of them
 
     def _retitle_tab(self, tab: Tab) -> None:
         index = self._notebook.indexOf(tab)
@@ -1951,6 +2011,7 @@ class MainWindow(QMainWindow):
                     # refused re-join (90-channel cap) would replay the old
                     # label forever.
                     self._roomstate_text.pop(widget.twitch_channel, None)
+                    self._roomstate.pop(widget.twitch_channel, None)
             if self._youtube is not None:
                 self._youtube.unwatch(widget.tab_key)
         # Drop feeds for closed tabs (stop their tasks).
@@ -1962,6 +2023,7 @@ class MainWindow(QMainWindow):
                 remaining.append(feed)
         self._feeds = remaining
         self._sync_empty_state()
+        dashboard_controller.on_tabs_changed(self)
         self._save_tabs()
 
     # -- actions -----------------------------------------------------------------------
@@ -1980,6 +2042,10 @@ class MainWindow(QMainWindow):
         self._settings.save()
 
     def eventFilter(self, obj, event):  # noqa: N802 — Qt override
+        if event.type() == QEvent.Type.Quit and obj is QApplication.instance():
+            # Ctrl+Q closes every window in no fixed order: the detached
+            # dashboard window must not read its close as an Attach.
+            self._dashboard_host.quitting()
         if event.type() == QEvent.Type.Wheel and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
             delta = event.angleDelta().y()
             if delta:
@@ -2175,6 +2241,10 @@ class MainWindow(QMainWindow):
             feed.stop()
         self._save_tabs()
         self._save_geometry()
+        dashboard_controller.stop(self)
+        self._dashboard_host.save()
+        self._dashboard_host.quitting()
+        self._dashboard_host.window.close()
         super().closeEvent(event)
 
     def _save_tabs(self) -> None:

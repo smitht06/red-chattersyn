@@ -62,6 +62,7 @@ HOTKEY_DEFAULTS = {
     "zoom_in": "Ctrl+=",
     "zoom_out": "Ctrl+-",
     "zoom_reset": "Ctrl+0",
+    "toggle_dashboard": "Ctrl+D",
 }
 
 HOTKEY_LABELS = {
@@ -77,6 +78,7 @@ HOTKEY_LABELS = {
     "zoom_in": "Zoom in",
     "zoom_out": "Zoom out",
     "zoom_reset": "Reset zoom",
+    "toggle_dashboard": "Twitch Dashboard",
 }
 
 _NAV_STYLE = """

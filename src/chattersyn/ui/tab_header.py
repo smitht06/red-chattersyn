@@ -98,6 +98,7 @@ class ViewerCount(QWidget):
 class TabHeader(QWidget):
     send_toggle_changed = Signal(str, bool)  # platform, enabled
     side_by_side_toggled = Signal(bool)  # split Twitch | YouTube into two panes
+    dashboard_clicked = Signal()  # the Twitch dashboard button was pressed
 
     def __init__(self, settings: Settings, twitch_channel: str = "", youtube_title: str = "", parent=None):
         super().__init__(parent)
@@ -153,6 +154,13 @@ class TabHeader(QWidget):
         self._sbs_button.setStyleSheet(_CHIP_OFF)
         self._sbs_button.toggled.connect(self._on_sbs_toggled)
 
+        self.dashboard_button = QPushButton("▤", self)
+        self.dashboard_button.setCheckable(True)
+        self.dashboard_button.setAccessibleName("Twitch Dashboard")
+        self.dashboard_button.setStyleSheet(_CHIP_OFF)
+        self.dashboard_button.clicked.connect(lambda _checked=False: self.dashboard_clicked.emit())
+        self._dashboard_available = True
+
         # Per-platform live viewer counts (Stream tabs; hidden elsewhere).
         self._viewers_box = QWidget(self)
         viewers_layout = QHBoxLayout(self._viewers_box)
@@ -173,6 +181,7 @@ class TabHeader(QWidget):
         layout.addWidget(self._twitch_chip)
         layout.addWidget(self._youtube_chip)
         layout.addWidget(self._status_label)
+        layout.addWidget(self.dashboard_button)
 
         self.set_twitch(twitch_channel, live=False)
         self.set_youtube(youtube_title, live=False)
@@ -183,6 +192,7 @@ class TabHeader(QWidget):
         dot = TWITCH_DOT if live else GRAY_DOT
         name = html.escape(channel or "—")  # shown as written, never as markup
         self._twitch_label.setText(f'{dot} Twitch: <b>{name}</b>')
+        self.set_dashboard_available(bool(channel))
 
     def set_youtube(self, title: str, live: bool = False) -> None:
         dot = YOUTUBE_DOT if live else GRAY_DOT
@@ -246,6 +256,26 @@ class TabHeader(QWidget):
         chip.setText(f"{'Tw' if platform == 'twitch' else 'Yt'} {'✓' if checked else '✗'}")
         chip.setStyleSheet(_CHIP_ON if checked else _CHIP_OFF)
         self.send_toggle_changed.emit(platform, checked)
+
+    def set_dashboard_shown(self, shown: bool) -> None:
+        """Highlight the dashboard button while the panel is shown (no signal)."""
+        self.dashboard_button.setChecked(bool(shown))
+        self.dashboard_button.setStyleSheet(_CHIP_ON if shown else _CHIP_OFF)
+
+    def set_dashboard_available(self, available: bool) -> None:
+        """Grey the button out on a tab without a Twitch channel."""
+        self._dashboard_available = bool(available)
+        self.dashboard_button.setEnabled(self._dashboard_available)
+        self.refresh_dashboard_tooltip()
+
+    def refresh_dashboard_tooltip(self) -> None:
+        """Tooltip with the current hotkey (call again after a rebind)."""
+        if not self._dashboard_available:
+            tip = "This tab has no Twitch channel"
+        else:
+            key = self._settings.get("hotkeys.toggle_dashboard") or ""
+            tip = f"Twitch Dashboard ({key})" if key else "Twitch Dashboard"
+        self.dashboard_button.setToolTip(tip)
 
     def set_side_by_side(self, enabled: bool) -> None:
         """Reflect a programmatic side-by-side state (restore) without

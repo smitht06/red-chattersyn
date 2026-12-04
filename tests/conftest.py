@@ -1,5 +1,6 @@
-# NOTE: no QT_QPA_PLATFORM override here. Tests run on the native cocoa
-# platform; widgets under test are never shown, so no windows appear.
+# NOTE: no QT_QPA_PLATFORM override here. Tests run on the native platform;
+# most widgets under test are never shown, but the dashboard tests show real
+# windows (the dock, the detached window).
 
 import sys
 from pathlib import Path
@@ -21,3 +22,18 @@ def qapp():
 
     app = QApplication.instance() or QApplication([])
     yield app
+
+
+@pytest.fixture(autouse=True)
+def _delete_leftover_windows(qapp):
+    """Tests close() their MainWindows but never delete them, and lambdas on
+    child signals keep them alive; every live window is restyled on each
+    theme/zoom change and has an app-wide event filter, so leaked windows make
+    the suite slower and slower. Delete them after each test."""
+    yield
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    for w in qapp.topLevelWidgets():
+        if type(w).__name__ in ("MainWindow", "DetachedWindow"):
+            w.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
