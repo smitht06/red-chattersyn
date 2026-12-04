@@ -69,6 +69,12 @@ class ActivityFeed:
     def _entry(self, msg: Message, ch: _Channel) -> FeedEntry | None:
         extra = msg.extra
         author = msg.author
+        if extra.get("eventsub"):
+            # Follows, redemptions, hype trains (twitch-eventsub); a hype train
+            # entry has no user.
+            login = author.login if author is not None else ""
+            name = author.name if author is not None else ""
+            return FeedEntry(msg.ts, login, name, extra.get("feed_text", ""))
         if not extra.get("usernotice"):
             bits = extra.get("bits")
             if isinstance(bits, int) and author is not None:
@@ -176,6 +182,29 @@ def access(control: Control, *, broadcaster: bool, moderator: bool,
     if control in _LIVE_ONLY and not live:
         return Access(False, "Only while live")
     return Access(True)
+
+
+# -- EventSub events in the feed -------------------------------------------------------
+
+def kinds_for(*, broadcaster: bool, moderator: bool) -> frozenset[str]:
+    """EventSub kinds a role may receive: follows where the user moderates, and
+    everything on their own channel."""
+    if broadcaster:
+        return frozenset({"follow", "redemption", "hype_train"})
+    if moderator:
+        return frozenset({"follow"})
+    return frozenset()
+
+
+def feed_grant_scope(broadcaster: bool, moderator: bool, scopes: list[str]) -> str:
+    """The permission the Activity feed's "Grant permission" asks for ("" when
+    nothing the role allows is missing). auth.grant_scopes turns it into a level:
+    redemptions -> Chat + moderate + my channel, followers -> Chat + moderate."""
+    if broadcaster and not {auth.REDEMPTIONS_SCOPE, auth.HYPE_TRAIN_SCOPE} <= set(scopes):
+        return auth.REDEMPTIONS_SCOPE
+    if (broadcaster or moderator) and auth.FOLLOWERS_SCOPE not in scopes:
+        return auth.FOLLOWERS_SCOPE
+    return ""
 
 
 def format_uptime(started_at: str, now: datetime) -> str:

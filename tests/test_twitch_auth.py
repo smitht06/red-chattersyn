@@ -201,7 +201,8 @@ async def test_sign_in_requests_mod_command_scopes():
         "moderator:manage:chat_settings", "moderator:manage:shoutouts",
         "moderator:manage:shield_mode", "moderator:manage:chat_messages",
         "channel:manage:moderators", "channel:manage:vips", "channel:manage:raids",
-        "channel:edit:commercial", "channel:manage:broadcast"]
+        "channel:edit:commercial", "channel:manage:broadcast",
+        "channel:read:redemptions", "channel:read:hype_train"]
 
 
 @respx.mock
@@ -880,3 +881,44 @@ async def test_refresh_for_old_account_does_not_overwrite_new_login():
     assert saved.access_token == "acc-b" and saved.login == "bob"
     assert tokens is not None and tokens.access_token == "acc-b"
     assert store.deleted == []
+
+
+# -- EventSub permissions (twitch-eventsub-feed) ---------------------------------------
+
+from chattersyn.services.twitch import auth as twitch_auth  # noqa: E402
+from chattersyn.services.twitch.dashboard import Control, access  # noqa: E402
+
+_EARLIER_MY_CHANNEL = [
+    "chat:read", "chat:edit", "moderator:manage:banned_users", "moderator:read:followers",
+    "moderator:manage:warnings", "moderator:manage:announcements",
+    "moderator:manage:chat_settings", "moderator:manage:shoutouts",
+    "moderator:manage:shield_mode", "moderator:manage:chat_messages",
+    "channel:manage:moderators", "channel:manage:vips", "channel:manage:raids",
+    "channel:edit:commercial", "channel:manage:broadcast"]
+
+
+def test_my_channel_level_has_redemption_and_hype_train_scopes():
+    """TES-33: the my-channel level asks for both new permissions; lower levels don't."""
+    assert twitch_auth.REDEMPTIONS_SCOPE == "channel:read:redemptions"
+    assert twitch_auth.HYPE_TRAIN_SCOPE == "channel:read:hype_train"
+    assert twitch_auth.LEVELS["channel"][-2:] == [
+        "channel:read:redemptions", "channel:read:hype_train"]
+    for level in ("chat", "moderate"):
+        assert "channel:read:redemptions" not in twitch_auth.LEVELS[level]
+        assert "channel:read:hype_train" not in twitch_auth.LEVELS[level]
+
+
+def test_earlier_my_channel_login_grant_asks_for_new_level():
+    """TES-35 / TES-24: an earlier 15-permission login's grant asks for all 17."""
+    wanted = twitch_auth.grant_scopes(twitch_auth.REDEMPTIONS_SCOPE, _EARLIER_MY_CHANNEL)
+    assert wanted == twitch_auth.LEVELS["channel"]
+    assert len(wanted) == 17
+
+
+def test_earlier_my_channel_login_keeps_every_control():
+    """TES-35: an earlier 15-permission login still passes every dashboard control
+    (a guard: this already held before the new scopes were added)."""
+    for control in Control:
+        result = access(control, broadcaster=True, moderator=False,
+                        scopes=list(_EARLIER_MY_CHANNEL), live=True)
+        assert result.usable, control

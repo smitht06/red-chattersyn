@@ -260,3 +260,85 @@ def test_plain_chat_creates_no_channel_entry():
     feed.add(_map("@display-name=Bob;id=c2;room-id=1;tmi-sent-ts=1620000000000;user-id=7 "
                   ":bob!bob@bob.tmi.twitch.tv PRIVMSG #forsen :hello"))
     assert feed._channels == {}
+
+
+# -- EventSub entries (twitch-eventsub-feed) -------------------------------------------
+
+from chattersyn.services.twitch import auth  # noqa: E402
+from chattersyn.services.twitch.dashboard import (  # noqa: E402
+    FeedEntry,
+    feed_grant_scope,
+    kinds_for,
+)
+from chattersyn.services.twitch.eventsub import event_message  # noqa: E402
+
+TS = dt.datetime(2026, 12, 4, 12, 0, tzinfo=dt.UTC)
+
+
+def _es(sub_type, message_id="m1", channel="forsen", **event):
+    base = {"user_id": "1234", "user_login": "alice", "user_name": "Alice",
+            "broadcaster_user_id": "1", "broadcaster_user_login": channel}
+    return event_message(sub_type, {**base, **event}, message_id, TS)
+
+
+def test_follow_entry():
+    """TES-20."""
+    feed = ActivityFeed()
+    entry = feed.add(_es("channel.follow"))
+    assert entry == FeedEntry(TS, "alice", "Alice", "followed")
+    assert feed.entries("forsen") == [entry]
+
+
+def test_redemption_entry_quotes_typed_text():
+    """TES-21."""
+    entry = ActivityFeed().add(_es(
+        "channel.channel_points_custom_reward_redemption.add", user_input="what's your setup?",
+        reward={"title": "Ask a question", "cost": 100}))
+    assert entry.login == "alice"
+    assert entry.text == 'redeemed Ask a question (100 points): "what\'s your setup?"'
+
+
+def test_hype_train_entry_has_no_user():
+    """TES-22."""
+    entry = ActivityFeed().add(_es("channel.hype_train.begin", type="regular", level=1))
+    assert (entry.login, entry.name, entry.text) == ("", "", "Hype train started")
+
+
+def test_follow_flood_shares_the_200_cap():
+    """TES-23: a sub, then 250 follows -> the 200 newest follows, no sub."""
+    feed = ActivityFeed()
+    sub = _map(_un("sub", "msg-param-sub-plan=1000;"))
+    assert feed.add(sub) is not None
+    for i in range(250):
+        feed.add(_es("channel.follow", message_id=f"f{i}", channel=sub.channel_id,
+                     user_login=f"bot{i}", user_name=f"bot{i}"))
+    entries = feed.entries(sub.channel_id)
+    assert len(entries) == 200
+    assert all(e.text == "followed" for e in entries)
+    assert entries[0].login == "bot249" and entries[-1].login == "bot50"
+
+
+def test_kinds_for_roles():
+    assert kinds_for(broadcaster=True, moderator=False) == {"follow", "redemption", "hype_train"}
+    assert kinds_for(broadcaster=False, moderator=True) == {"follow"}
+    assert kinds_for(broadcaster=False, moderator=False) == frozenset()
+
+
+_MODERATE = auth.LEVELS["moderate"]
+_EARLIER_CHANNEL = [s for s in auth.LEVELS["channel"]
+                    if s not in (auth.REDEMPTIONS_SCOPE, auth.HYPE_TRAIN_SCOPE)]
+
+
+def test_feed_grant_scope():
+    """TES-24, TES-26, TES-27, TES-28 inputs: which permission the feed's link grants."""
+    # TES-24: broadcaster with the earlier 15-scope my-channel login
+    assert feed_grant_scope(True, False, _EARLIER_CHANNEL) == auth.REDEMPTIONS_SCOPE
+    # TES-26: moderator at the moderate level -> nothing missing
+    assert feed_grant_scope(False, True, _MODERATE) == ""
+    # TES-27: moderator at the Chat level -> the follows permission
+    assert feed_grant_scope(False, True, auth.LEVELS["chat"]) == auth.FOLLOWERS_SCOPE
+    # TES-28: broadcaster at the Chat level -> the my-channel permissions
+    assert feed_grant_scope(True, False, auth.LEVELS["chat"]) == auth.REDEMPTIONS_SCOPE
+    # everything granted, or a viewer -> nothing
+    assert feed_grant_scope(True, False, auth.LEVELS["channel"]) == ""
+    assert feed_grant_scope(False, False, auth.LEVELS["chat"]) == ""

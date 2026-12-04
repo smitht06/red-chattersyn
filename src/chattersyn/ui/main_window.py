@@ -81,6 +81,7 @@ from ..services.youtube.service import (
 )
 from . import (
     dashboard_controller,
+    eventsub_controller,
     pin_controller,
     theme,
     twitch_commands,
@@ -670,6 +671,7 @@ class MainWindow(QMainWindow):
         self._bind_streamer_tabs()
         # Tokens loaded without an auth_state: the dashboard re-reads its page.
         self._sync_dashboard_channel()
+        eventsub_controller.on_account_changed(self)
         if self._youtube is not None:
             try:
                 await self._youtube.start()
@@ -846,12 +848,16 @@ class MainWindow(QMainWindow):
                     tab.add_message(msg)  # several tabs may share one live chat
             return
         routed = False
+        show = eventsub_controller.shows_in_chat(self._settings, msg)
         for tab in self._tabs:
             if tab.twitch_channel == msg.channel_id:
-                tab.add_message(msg)
+                if show:
+                    tab.add_message(msg)
                 routed = True
         if routed:
             dashboard_controller.note_message(self, msg)  # once, not per tab
+            if not show:
+                return  # a switched-off EventSub row: feed only, not chat
             # "(N times)" stacking window: count rows since the last
             # ClearChat row; a new post by the user restarts their stack.
             # Counted once per inbound message — several tabs may share one
@@ -1027,6 +1033,7 @@ class MainWindow(QMainWindow):
         if author is not None:
             self._moderation.set_self_identity(author.name)
         dashboard_controller.on_user_state(self, channel)
+        eventsub_controller.sync(self)  # moderator status may have changed
 
     def _on_youtube_state(self, event: YoutubeState) -> None:
         tab = self._tab_by_key(event.watch_key)
@@ -1278,6 +1285,7 @@ class MainWindow(QMainWindow):
                 self._twitch_auth_problem = ""
                 self._bind_streamer_tabs()
                 dashboard_controller.on_account_changed(self)
+                eventsub_controller.on_account_changed(self)
             elif platform == "youtube":
                 if self._shared_pool_resume_at is None:
                     for tab in self._tabs:
@@ -1296,6 +1304,7 @@ class MainWindow(QMainWindow):
             if detail.startswith("Twitch"):
                 text = detail  # the new texts already name Twitch
             dashboard_controller.on_account_changed(self)
+            eventsub_controller.on_account_changed(self)
         self.statusBar().showMessage(text)
         if platform == "youtube":
             # The service cleared the identity — drop every recorded
@@ -1854,6 +1863,7 @@ class MainWindow(QMainWindow):
         self._sync_send_limits(tab)
         self._sync_empty_state()
         dashboard_controller.on_tabs_changed(self)
+        eventsub_controller.sync(self)
         self._save_tabs()
 
         if self._demo:
@@ -1946,6 +1956,7 @@ class MainWindow(QMainWindow):
             bound = True
         if bound:
             self._sync_dashboard_channel()  # the current tab may be one of them
+            eventsub_controller.sync(self)
 
     def _retitle_tab(self, tab: Tab) -> None:
         index = self._notebook.indexOf(tab)
@@ -2024,6 +2035,7 @@ class MainWindow(QMainWindow):
         self._feeds = remaining
         self._sync_empty_state()
         dashboard_controller.on_tabs_changed(self)
+        eventsub_controller.sync(self)
         self._save_tabs()
 
     # -- actions -----------------------------------------------------------------------
@@ -2242,6 +2254,7 @@ class MainWindow(QMainWindow):
         self._save_tabs()
         self._save_geometry()
         dashboard_controller.stop(self)
+        eventsub_controller.shutdown(self)
         self._dashboard_host.save()
         self._dashboard_host.quitting()
         self._dashboard_host.window.close()

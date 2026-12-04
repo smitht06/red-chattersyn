@@ -126,18 +126,17 @@ uv run ruff check src/ tests/ && uv run pytest -q
 Releasing: [docs/releasing.md](docs/releasing.md).
 
 <!-- release-notes:start -->
-## Latest release: v0.10.14 (2026-12-04)
+## Latest release: v0.10.15 (2026-12-04)
+
+### Action needed
+- **New Twitch permission:** to see channel-point redemptions and hype trains on your own channel, click **Grant permission** in the dashboard's Activity feed once, or sign in to Twitch again with "Chat + moderate + my channel".
 
 ### New
-
-- **Twitch Dashboard panel.** A panel on the right of the window for the current tab's Twitch channel. Open or hide it from View → Twitch Dashboard, with Ctrl+D (change it in Settings → Hotkeys), or with the new button at the right end of each tab header. Detach moves it into a window of its own. ChatterSyn remembers whether it's shown, its width, the detached window's size and which sections are folded.
-- **Stream info.** Shows whether the channel is live, viewers and uptime while live, followers, title and category. The broadcaster can edit the title and category right in the panel, with category suggestions as you type.
-- **Quick actions.** Run an ad (30–180 s, asks first), add a stream marker, raid a channel (asks first; Cancel raid during the 90-second countdown), Shield mode, and slow, followers-only, subscribers-only and emote-only chat with their durations. Ads, markers and raids are for the broadcaster; Shield mode and chat modes for the broadcaster and moderators. A control you can't use is greyed out and says why, and a missing Twitch permission shows a "Grant permission" link.
-- **Activity feed.** The channel's subs, resubs, gifted subs, raids and cheers, newest first, as they arrive in chat. A gift bomb is one entry. Click an entry to open that user's card. Each channel keeps its last 200 entries; the feed starts empty after a restart.
-
-### Fixed
-
-- **Chat-mode label.** When a moderator changed one chat mode (for example turned on emote-only), the chat-mode label in the tab header dropped the other modes that were still on. It now keeps them.
+- **Follows in chat:** new follows appear as chat rows and in the dashboard's Activity feed on channels you own or moderate. Click the name to open the user card.
+- **Channel-point redemptions:** redemptions on your own channel, including automatic rewards and Power-ups, appear in chat and the Activity feed with the reward's name and cost.
+- **Hype trains:** the start and end of a hype train on your own channel, with the level reached, appear in chat and the Activity feed.
+- **Chat switches:** Settings → General has one switch each for follows, redemptions and hype trains in chat. The Activity feed always shows them, and they never appear in the OBS browser source.
+- **Feed status line:** if Twitch refuses an event or the connection drops, the Activity feed says which events are unavailable and why. ChatterSyn keeps retrying, and the line clears once events arrive again.
 
 Older releases and downloads: [GitHub Releases](https://github.com/smitht06/red-chattersyn/releases).
 <!-- release-notes:end -->

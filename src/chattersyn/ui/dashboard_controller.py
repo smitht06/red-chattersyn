@@ -29,9 +29,10 @@ from ..services.twitch.dashboard import (
     ActivityFeed,
     Control,
     access,
+    feed_grant_scope,
     pick_category,
 )
-from . import dashboard_actions
+from . import dashboard_actions, eventsub_controller
 from .pin_controller import broadcaster_id
 from .tab import Tab
 
@@ -70,6 +71,9 @@ def _connect(win, state: DashboardState) -> None:
     info.save_requested.connect(lambda: spawn(save(win)))
     info.category_typed.connect(lambda text: _category_typed(win, text))
     info.grant_clicked.connect(lambda scope: on_grant(win, scope))
+    panel.feed.grant_clicked.connect(lambda scope: on_grant(win, scope))
+    panel.feed.failure_dismissed.connect(
+        lambda: eventsub_controller.dismiss(win, shown_channel(win)))
     panel.quick_actions.grant_clicked.connect(lambda scope: on_grant(win, scope))
     panel.feed.entry_clicked.connect(
         lambda login: win._open_usercard_by_login(win._notebook.currentWidget(), login))
@@ -172,6 +176,31 @@ def _apply_access(win) -> None:
     panel = _panel(win)
     panel.stream_info.set_access(result[Control.TITLE], result[Control.CATEGORY])
     panel.quick_actions.set_access(result)
+    _paint_feed_access(win)
+
+
+def _paint_feed_access(win) -> None:
+    """The Activity feed's Grant link and EventSub failure line, for the shown channel."""
+    feed = _panel(win).feed
+    channel = shown_channel(win)
+    tokens = getattr(getattr(win, "_twitch", None), "tokens", None)
+    if not channel or tokens is None:
+        feed.set_grant("")
+        feed.status.clear()
+        return
+    feed.set_grant(feed_grant_scope(tokens.login == channel,
+                                    win._moderation.has_twitch_rights(channel), _scopes(win)))
+    line = eventsub_controller.failure_line(win, channel)
+    if line:
+        feed.status.show_error(line)
+    else:
+        feed.status.clear()
+
+
+def on_feed_status(win, channel: str) -> None:
+    """EventSub failure or recovery for `channel`: repaint when it is shown."""
+    if getattr(win, "_dashboard_host", None) is not None and channel == shown_channel(win):
+        _paint_feed_access(win)
 
 
 def on_user_state(win, channel: str) -> None:

@@ -166,3 +166,23 @@ def test_superchat_amount_included():
                extra={"youtube_type": "superChatEvent",
                       "superchat": {"amountDisplayString": "$5.00", "userComment": "great stream"}})
     assert message_to_event(msg)["amount"] == "$5.00"
+
+
+def test_eventsub_rows_stay_off_the_page():
+    """TES-36: follow and redemption rows never reach the page; the redemption's
+    chat message does, like any chat message (a guard: system rows without the
+    usernotice flag were already left out)."""
+    from chattersyn.models.message import Author, Message
+    from chattersyn.services.twitch.eventsub import event_message
+
+    ts = dt.datetime(2026, 12, 4, 12, 0, tzinfo=dt.UTC)
+    base = {"user_login": "alice", "user_name": "Alice", "broadcaster_user_login": "me"}
+    follow = event_message("channel.follow", base, "f1", ts)
+    redemption = event_message("channel.channel_points_custom_reward_redemption.add", {
+        **base, "user_input": "what's your setup?",
+        "reward": {"title": "Ask a question", "cost": 100}}, "r1", ts)
+    chat = Message.text(Platform.TWITCH, "me", Author(name="Alice", login="alice"),
+                        "what's your setup?", id="c1")
+    assert message_to_event(follow) is None
+    assert message_to_event(redemption) is None
+    assert message_to_event(chat) is not None

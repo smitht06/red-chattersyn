@@ -354,6 +354,22 @@ class Helix:
             body["game_id"] = game_id
         await self._write("PATCH", "/channels", {"broadcaster_id": broadcaster_id}, body)
 
+    # -- EventSub (WebSocket transport) -------------------------------------------------
+
+    async def create_eventsub_subscription(self, type_: str, version: str, condition: dict,
+                                           session_id: str) -> dict:
+        """Subscribe the WebSocket session `session_id` to one event type; returns
+        Twitch's subscription row. Refusals raise HelixError with Twitch's message."""
+        data = await self._send("POST", "/eventsub/subscriptions", {}, {
+            "type": type_, "version": version, "condition": condition,
+            "transport": {"method": "websocket", "session_id": session_id},
+        })
+        rows = data.get("data") or []
+        return rows[0] if rows and isinstance(rows[0], dict) else {}
+
+    async def delete_eventsub_subscription(self, sub_id: str) -> None:
+        await self._write("DELETE", "/eventsub/subscriptions", {"id": sub_id})
+
     async def search_categories(self, query: str) -> list[dict]:
         """[{id, name}] in Twitch's order."""
         data = await self._send("GET", "/search/categories", {"query": query})

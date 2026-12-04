@@ -27,4 +27,10 @@ This repository uses grillspec phases (grill → spec → plan → execute); run
 - [gotcha] TwitchService.start() loads saved tokens without emitting auth_state; UI showing account state must re-sync after _start_services, not only on auth_state (twitch-dashboard-panel)
 - [gotcha] QApplication.quit closes top-level windows in no fixed order; a parentless window must treat its close as quitting (catch QEvent.Quit first) (twitch-dashboard-panel)
 - [gotcha] Leaked test MainWindows each keep an app-wide eventFilter; theme.apply then scales with leaks (suite hit 30 min). conftest's autouse fixture deletes them (twitch-dashboard-panel)
+- [gotcha] EventSub socket: subscribe within 10 s of welcome or Twitch closes it (4003); max 3 sockets per user+client id; on reconnect keep the old one until new welcome (twitch-eventsub-feed)
+- [gotcha] Twitch lets only the client id that created a channel-point reward complete/refund its redemptions; ChatterSyn can't manage rewards made on Twitch (twitch-eventsub-feed)
+- [gotcha] EventSub redemptions, hype train, polls, predictions, subs, cheers and ad breaks are broadcaster-only; a moderator's token gets follows, shoutouts, shield mode (twitch-eventsub-feed)
+- [gotcha] CI runs Qt offscreen on an 800x800 screen; restoreGeometry shrinks bigger windows, so GUI tests must fit it (run QT_QPA_PLATFORM=offscreen pytest) (ci-offscreen-tests)
+- [gotcha] Settings OK rebuilds TwitchService.helix (rebuild_helix) and closes the old one; long-lived code must read win._twitch.helix when needed, never keep it (twitch-eventsub-feed)
+- [gotcha] websockets connect() pings every 20 s by default; Twitch EventSub allows no inbound traffic but pongs (4001), so pass ping_interval=None (twitch-eventsub-feed)
 <!-- grillspec:memory:end -->
