@@ -63,7 +63,7 @@ async def test_hotkey_handlers_cover_all_actions(win):
     assert set(win._hotkey_handlers()) == {
         "open_settings", "new_tab", "close_tab", "next_tab", "prev_tab",
         "focus_input", "toggle_search", "toggle_theme", "emote_picker",
-        "zoom_in", "zoom_out", "zoom_reset"}
+        "zoom_in", "zoom_out", "zoom_reset", "toggle_dashboard"}
 
 
 # -- tab cycling / focus / search ------------------------------------------------------

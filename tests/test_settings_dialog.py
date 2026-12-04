@@ -550,3 +550,11 @@ def test_notices_path_candidates(tmp_path, monkeypatch):
     assert paths.notices_path() == exe.parent / "THIRD-PARTY-NOTICES.txt"
     monkeypatch.setattr(sys, "frozen", False)
     assert paths.notices_path() is None  # from source: no link
+
+
+def test_hotkeys_table_lists_twitch_dashboard(qapp, tmp_path):
+    """TDB-4: Settings lists the dashboard hotkey with its default."""
+    dialog = _dialog(Settings({}), tmp_path)
+    table = dialog._hotkeys_table
+    rows = {table.item(r, 0).text(): table.item(r, 1).text() for r in range(table.rowCount())}
+    assert rows["Twitch Dashboard"] == "Ctrl+D"

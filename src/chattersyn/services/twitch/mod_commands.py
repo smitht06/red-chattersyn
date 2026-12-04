@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from chattersyn.services.twitch import auth
+from chattersyn.services.twitch.dashboard import pick_category
 from chattersyn.services.twitch.helix import Helix, HelixError
 
 _ANNOUNCE_COLORS = {
@@ -171,10 +172,9 @@ async def run_helix_command(helix: Helix, cmd: HelixCommand, *, channel: str,
         return HelixResult(f"Title set to {cmd.text}.")
     if name == "setgame":
         results = await helix.search_categories(cmd.text)
-        if not results:
+        pick = pick_category(cmd.text, results)
+        if pick is None:
             return HelixResult(f"No Twitch category matches {cmd.text}.")
-        wanted = cmd.text.casefold()
-        pick = next((r for r in results if r["name"].casefold() == wanted), results[0])
         await helix.modify_channel(b, game_id=pick["id"])
         return HelixResult(f"Category set to {pick['name']}.")
     if name == "uptime":

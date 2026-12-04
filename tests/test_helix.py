@@ -527,3 +527,42 @@ async def test_unpin_and_error_status():
             raise AssertionError("no HelixError")
     finally:
         await helix.close()
+
+
+# -- dashboard reads --------------------------------------------------------------------
+
+
+@respx.mock
+async def test_channel_info_offline():
+    respx.get(f"{BASE}/channels", params={"broadcaster_id": "2"}).mock(
+        return_value=httpx.Response(200, json={"data": [
+            {"title": "Hello", "game_id": "509658", "game_name": "Just Chatting"}]}))
+    _, helix = make_helix(["tok-1"])
+    try:
+        assert await helix.channel_info("2") == {
+            "title": "Hello", "game_id": "509658", "game_name": "Just Chatting"}
+    finally:
+        await helix.close()
+
+
+@respx.mock
+async def test_channel_info_missing():
+    respx.get(f"{BASE}/channels").mock(return_value=httpx.Response(200, json={"data": []}))
+    _, helix = make_helix(["tok-1"])
+    try:
+        assert await helix.channel_info("2") is None
+    finally:
+        await helix.close()
+
+
+@respx.mock
+async def test_shield_mode_reads_is_active():
+    route = respx.get(f"{BASE}/moderation/shield_mode").mock(
+        return_value=httpx.Response(200, json={"data": [{"is_active": True}]}))
+    _, helix = make_helix(["tok-1"])
+    try:
+        assert await helix.shield_mode("2", "5") is True
+    finally:
+        await helix.close()
+    params = route.calls[0].request.url.params
+    assert params["broadcaster_id"] == "2" and params["moderator_id"] == "5"

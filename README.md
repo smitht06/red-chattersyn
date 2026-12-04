@@ -126,27 +126,18 @@ uv run ruff check src/ tests/ && uv run pytest -q
 Releasing: [docs/releasing.md](docs/releasing.md).
 
 <!-- release-notes:start -->
-## Latest release: v0.10.13 (2026-11-30)
+## Latest release: v0.10.14 (2026-12-04)
 
 ### New
-- **Choose Twitch permissions:** Connecting Twitch now asks what ChatterSyn may do. The choices are chat only, chat + moderate (the default), or chat + moderate + your own channel. Logins you already have keep the permissions they have.
-- **Grant permission from chat:** When a command needs a permission you didn't give (a ban, /unpin, a channel command), the note in chat has a "Grant permission" link that asks Twitch for it. Type the command again afterwards.
-- **Welcome panel:** With no account connected, a new tab shows how to start. You can connect Twitch or Google, or open a Twitch channel, which works without an account.
-- **New-version notice:** Once a day, ChatterSyn checks GitHub for a newer release and shows a notice in the status bar when there is one. For APT and Homebrew installs, the notice includes the upgrade command. Clicking ✕ hides it until the next version. Turn the check off in Settings → General → "Check for new versions".
-- **Open-source licences:** In the installed app, Settings → About has an "Open-source licences" button that lists the bundled libraries and their licences.
 
-### Improved
-- **Disconnect cancels access:** Disconnect in Settings → Accounts now also cancels ChatterSyn's access with Twitch or Google, not just the login saved on this computer. Google applies this to every computer, so disconnecting YouTube also signs ChatterSyn out of YouTube on your other computers. Settings warns you about this.
-- **One copy at a time:** Starting ChatterSyn while it's already running brings the open window to the front instead of opening a second copy.
-- **Links in chat:** Links in YouTube messages are now clickable. Addresses starting with www. are links on both platforms. A full stop or closing bracket right after a link is no longer part of it.
-- **Error reports:** An unexpected error now opens one dialog per session that points to crash.log. Login tokens are blanked out in both the dialog and the log. Later errors only add a note in the status bar.
-- **Screen readers:** Screen readers can now name the icon-only buttons, such as the emote picker, pin, close tab, new tab and side by side.
-- **YouTube sign-in hint:** With no Google account or API key, the YouTube status now reads "Connect your Google account to see YouTube chat here."
+- **Twitch Dashboard panel.** A panel on the right of the window for the current tab's Twitch channel. Open or hide it from View → Twitch Dashboard, with Ctrl+D (change it in Settings → Hotkeys), or with the new button at the right end of each tab header. Detach moves it into a window of its own. ChatterSyn remembers whether it's shown, its width, the detached window's size and which sections are folded.
+- **Stream info.** Shows whether the channel is live, viewers and uptime while live, followers, title and category. The broadcaster can edit the title and category right in the panel, with category suggestions as you type.
+- **Quick actions.** Run an ad (30–180 s, asks first), add a stream marker, raid a channel (asks first; Cancel raid during the 90-second countdown), Shield mode, and slow, followers-only, subscribers-only and emote-only chat with their durations. Ads, markers and raids are for the broadcaster; Shield mode and chat modes for the broadcaster and moderators. A control you can't use is greyed out and says why, and a missing Twitch permission shows a "Grant permission" link.
+- **Activity feed.** The channel's subs, resubs, gifted subs, raids and cheers, newest first, as they arrive in chat. A gift bomb is one entry. Click an entry to open that user's card. Each channel keeps its last 200 entries; the feed starts empty after a restart.
 
 ### Fixed
-- **Empty channel name:** Clicking OK in "New Twitch Tab" without typing a name opened a default channel. Now it opens nothing.
-- **Titles with < or &:** A channel name or stream title containing `<` or `&` could show up as formatting in the tab header. It now shows exactly as written.
-- **Homebrew zap:** `brew uninstall --zap chattersyn` left the settings and cache folders behind. It now removes them.
+
+- **Chat-mode label.** When a moderator changed one chat mode (for example turned on emote-only), the chat-mode label in the tab header dropped the other modes that were still on. It now keeps them.
 
 Older releases and downloads: [GitHub Releases](https://github.com/smitht06/red-chattersyn/releases).
 <!-- release-notes:end -->

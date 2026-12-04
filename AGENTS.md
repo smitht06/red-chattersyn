@@ -20,4 +20,11 @@ This repository uses grillspec phases (grill → spec → plan → execute); run
 - [constraint] The repo is public: audit reports listing unfixed weaknesses live in git-ignored audit/ (.git/info/exclude), never committed (public-release-fixes)
 - [gotcha] Links in system rows: test drawing through MessageDelegate, not only the model; model-only tests missed an undrawn Grant permission link (public-release-fixes)
 - [gotcha] QtNetwork fails to load in the VSCodium Flatpak dev env (libgssapi_krb5.so.2 missing): single-instance uses a request file + QFileSystemWatcher (public-release-fixes)
+- [constraint] No embedded browser: builds strip QtWebEngine (Flatpak BASEAPP_REMOVE_WEBENGINE; chattersyn.spec excludes QtQuick/QtQml); build Twitch UI natively from Helix (twitch-dashboard-panel)
+- [gotcha] Helix /streams returns nothing for an offline channel; offline title/category come from GET /channels?broadcaster_id= (any user token, no scope) (twitch-dashboard-panel)
+- [gotcha] A gift bomb arrives as one submysterygift USERNOTICE plus N subgift notices; anything counting or listing gifts must not count the bomb twice (twitch-dashboard-panel)
+- [gotcha] Helix cannot read a pending raid (only start/cancel); the app can only show raids it started itself as pending (twitch-dashboard-panel)
+- [gotcha] TwitchService.start() loads saved tokens without emitting auth_state; UI showing account state must re-sync after _start_services, not only on auth_state (twitch-dashboard-panel)
+- [gotcha] QApplication.quit closes top-level windows in no fixed order; a parentless window must treat its close as quitting (catch QEvent.Quit first) (twitch-dashboard-panel)
+- [gotcha] Leaked test MainWindows each keep an app-wide eventFilter; theme.apply then scales with leaks (suite hit 30 min). conftest's autouse fixture deletes them (twitch-dashboard-panel)
 <!-- grillspec:memory:end -->

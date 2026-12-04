@@ -185,6 +185,23 @@ class Helix:
         total = data.get("total")
         return int(total) if isinstance(total, (int, str)) and str(total).isdigit() else None
 
+    async def channel_info(self, broadcaster_id: str) -> dict | None:
+        """Title and category of a channel (live or not), or None when absent."""
+        data = await self._get("/channels", {"broadcaster_id": broadcaster_id})
+        rows = data.get("data") or []
+        if not rows or not isinstance(rows[0], dict):
+            return None
+        row = rows[0]
+        return {"title": row.get("title", ""), "game_id": row.get("game_id", ""),
+                "game_name": row.get("game_name", "")}
+
+    async def shield_mode(self, broadcaster_id: str, moderator_id: str) -> bool:
+        """Whether Shield Mode is on (broadcaster/moderator token only)."""
+        data = await self._get("/moderation/shield_mode",
+                               {"broadcaster_id": broadcaster_id, "moderator_id": moderator_id})
+        rows = data.get("data") or []
+        return bool(rows and isinstance(rows[0], dict) and rows[0].get("is_active"))
+
     # -- moderation ----------------------------------------------------------------------
     # Both need the moderator:manage:banned_users scope; moderator_id must be
     # the token's own user id.

@@ -136,7 +136,7 @@ class _RowLayout:
     animated: list[tuple[str, str]] = field(default_factory=list)
 
 
-def _format_timestamp(ts, fmt: str) -> str:
+def format_timestamp(ts, fmt: str) -> str:
     """Chatterino-style timestamp format tokens: HH, mm, ss, h, m."""
     tokens = [("HH", f"{ts.hour:02d}"), ("hh", f"{ts.hour % 12 or 12:02d}"),
               ("mm", f"{ts.minute:02d}"), ("ss", f"{ts.second:02d}")]
@@ -262,7 +262,7 @@ class MessageDelegate(QStyledItemDelegate):
         ts_font.setPointSizeF(max(8.0, app_font.pointSizeF() - 2.0))
 
         ts_fmt = self._settings.get("timestamps.format", "HH:mm:ss")
-        ts_text = _format_timestamp(msg.ts, ts_fmt) if self._settings.get("timestamps.enabled", True) else ""
+        ts_text = format_timestamp(msg.ts, ts_fmt) if self._settings.get("timestamps.enabled", True) else ""
         ts_width = int(QFontMetricsF(ts_font).horizontalAdvance(ts_text)) if ts_text else 0
 
         chip = msg.platform if not msg.is_system else None

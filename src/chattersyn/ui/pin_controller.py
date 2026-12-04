@@ -69,7 +69,7 @@ def pin_mode(win, tab: Tab, msg: Message) -> str:
     return "local"
 
 
-async def _broadcaster_id(win, channel: str) -> str | None:
+async def broadcaster_id(win, channel: str) -> str | None:
     state = _state(win)
     if channel not in state.broadcaster_ids:
         helix, _ = _helix_and_tokens(win)
@@ -128,7 +128,7 @@ async def pin(win, tab: Tab, msg: Message, duration) -> None:
     channel = tab.twitch_channel
     helix, tokens = _helix_and_tokens(win)
     try:
-        broadcaster = await _broadcaster_id(win, channel)
+        broadcaster = await broadcaster_id(win, channel)
         if broadcaster is None:
             win._twitch_note(tab, failure_row("pin", None))
             return
@@ -155,7 +155,7 @@ async def unpin(win, tab: Tab, message_id: str) -> None:
         return
     helix, tokens = _helix_and_tokens(win)
     try:
-        broadcaster = await _broadcaster_id(win, channel)
+        broadcaster = await broadcaster_id(win, channel)
         if broadcaster is None:
             win._twitch_note(tab, failure_row("unpin", None))
             return
@@ -187,7 +187,7 @@ async def unpin_current(win, tab: Tab) -> None:
         return
     helix, tokens = _helix_and_tokens(win)
     try:
-        broadcaster = await _broadcaster_id(win, channel)
+        broadcaster = await broadcaster_id(win, channel)
         entry = (await helix.get_chat_pin(broadcaster, tokens.user_id)
                  if broadcaster is not None else None)
     except asyncio.CancelledError:
@@ -216,7 +216,7 @@ async def check_channel(win, channel: str) -> None:
     generation = state.generation.get(channel, 0)
     helix, tokens = _helix_and_tokens(win)
     try:
-        broadcaster = await _broadcaster_id(win, channel)
+        broadcaster = await broadcaster_id(win, channel)
         if broadcaster is None:
             return
         entry = await helix.get_chat_pin(broadcaster, tokens.user_id)
