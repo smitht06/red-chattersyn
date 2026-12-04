@@ -271,12 +271,14 @@ async def test_restart_docked_width_restored(qapp, tmp_path):
     """TDB-12."""
     tabs = [{"twitch_channel": "chan"}]
     a = _make(tmp_path, tabs)
-    a.resize(1200, 800)
+    # Fits CI's offscreen screen (800x800): restoreGeometry shrinks a bigger
+    # saved window to the screen, and the dock with it.
+    a.resize(760, 600)
     a.show()
     a._dashboard_host.show_panel()
-    a.resizeDocks([a._dashboard_host.dock], [400], Qt.Orientation.Horizontal)
+    a.resizeDocks([a._dashboard_host.dock], [300], Qt.Orientation.Horizontal)
     QTest.qWait(50)
-    assert abs(a._dashboard_host.dock.width() - 400) <= 2
+    assert abs(a._dashboard_host.dock.width() - 300) <= 2
     a.close()
     assert _ini(tmp_path).value("dashboard/dock_width", type=int) == a._dashboard_host.dock.width()
     b = _make(tmp_path, tabs)
@@ -284,7 +286,7 @@ async def test_restart_docked_width_restored(qapp, tmp_path):
         b.show()
         QTest.qWait(50)
         assert b._dashboard_host.shown and not _dock(b).isHidden()
-        assert abs(_dock(b).width() - 400) <= 2
+        assert abs(_dock(b).width() - 300) <= 2
         assert b._dashboard_action.isChecked()
     finally:
         b.close()
