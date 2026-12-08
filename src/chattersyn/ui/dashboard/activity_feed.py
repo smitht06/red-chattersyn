@@ -5,19 +5,21 @@ controller supplies the entries and handles a click on a name."""
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QListWidget, QListWidgetItem, QPushButton, QVBoxLayout, QWidget
 
 from chattersyn.services.twitch.dashboard import FeedEntry
 from chattersyn.ui.message_delegate import format_timestamp
+from chattersyn.ui.platform_logos import platform_logo
 
 from .section import FoldSection, StatusLine
 
 EMPTY_TEXT = "No activity yet."
-_LOGIN_ROLE = Qt.ItemDataRole.UserRole
+_ENTRY_ROLE = Qt.ItemDataRole.UserRole
 
 
 class ActivityFeedSection(FoldSection):
-    entry_clicked = Signal(str)  # login; never emitted for an anonymous entry
+    entry_clicked = Signal(object)  # the FeedEntry; never for an anonymous entry
     grant_clicked = Signal(str)  # the missing permission (EventSub events)
     failure_dismissed = Signal()  # the failure line's ✕ was clicked
 
@@ -60,10 +62,13 @@ class ActivityFeedSection(FoldSection):
             who = f"{entry.name} " if entry.name else ""  # hype trains have no user
             item = QListWidgetItem(
                 f"{format_timestamp(entry.ts, ts_format)}  {who}{entry.text}")
-            item.setData(_LOGIN_ROLE, entry.login)
+            item.setData(_ENTRY_ROLE, entry)
+            logo = platform_logo(entry.platform, 16, self.devicePixelRatioF())
+            if logo is not None:
+                item.setIcon(QIcon(logo))
             self.list.addItem(item)
 
     def _on_clicked(self, item: QListWidgetItem) -> None:
-        login = item.data(_LOGIN_ROLE)
-        if login:
-            self.entry_clicked.emit(login)
+        entry = item.data(_ENTRY_ROLE)
+        if isinstance(entry, FeedEntry) and entry.login:
+            self.entry_clicked.emit(entry)

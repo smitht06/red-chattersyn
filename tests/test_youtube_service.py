@@ -1497,3 +1497,46 @@ async def test_signin_fallback_is_for_that_chat_only(service, clock, signals, fa
     assert FakeGrpcReader.instances[2].metadata == (("x-goog-api-key", "K"),)
     assert FakeGrpcReader.instances[2].calls == [("chat2", None)]
     assert not _waits(events)
+
+
+async def test_stats_emit_carries_likes_and_category(monkeypatch, service, signals):
+    """youtube-dashboard-section 1.1: likes and the category ride on the stats
+    check; a missing like count is None."""
+    monkeypatch.setattr(service_mod, "STREAM_STATS_INTERVAL", 0.01)
+    svc = service(api_key="KEY")
+    watch = service_mod._Watch(target=VIDEO_URL, watch_key="k", video_id="vid1",
+                               live_chat_id="Cg0KC2Zvbw", channel_id="UC1",
+                               title="A stream", channel_title="A channel")
+    likes = ["87"]
+
+    async def fake_videos(video_id, *, signin=False):
+        stats = {"likeCount": likes[0]} if likes[0] else {}
+        return {"items": [{
+            "snippet": {"title": "A stream", "categoryId": "20"},
+            "statistics": stats,
+            "liveStreamingDetails": {"concurrentViewers": "5"},
+        }]}
+
+    svc.api.videos = fake_videos
+    task = asyncio.ensure_future(svc._stats_loop("k", watch))
+    events, _ = signals
+    try:
+        await wait_until(lambda: any(e.likes == 87 for e in events))
+        likes[0] = ""
+        await wait_until(lambda: any(
+            e.state is WatchState.LIVE and e.likes is None for e in events))
+    finally:
+        task.cancel()
+    live = [e for e in events if e.likes == 87][0]
+    assert live.category_id == "20"
+
+
+def test_public_pool_follows_key(service):
+    """youtube-dashboard-section 1.1: public reads use the key pool with a key."""
+    from chattersyn.services.youtube.quota import Pool
+    assert service(api_key="KEY").public_pool() is Pool.KEY
+    plain = service()
+    assert plain.public_pool() is Pool.SHARED
+    assert plain.pool_resume_at(Pool.SHARED) is None
+    resume = plain.quota.mark_exhausted(Pool.SHARED)
+    assert plain.pool_resume_at(Pool.SHARED) == resume

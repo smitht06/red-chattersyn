@@ -292,3 +292,18 @@ def test_pb2_type_map_covers_all_enum_values():
         if value.name == "INVALID_TYPE":
             continue
         assert value.number in PB2_TO_REST_TYPE, value.name
+
+
+@pytest.mark.parametrize("event_type,key,details", [
+    ("newSponsorEvent", "newSponsorDetails", {"memberLevelName": "Gold", "isUpgrade": True}),
+    ("memberMilestoneChatEvent", "memberMilestoneChatDetails", {"memberMonth": 6}),
+    ("membershipGiftingEvent", "membershipGiftingDetails", {"giftMembershipsCount": 5}),
+    ("giftMembershipReceivedEvent", "giftMembershipReceivedDetails",
+     {"memberLevelName": "Gold"}),
+])
+def test_membership_details_kept(event_type, key, details):
+    """youtube-dashboard-section 1.1: the feed needs months, levels and counts."""
+    item = _item(snippet={"type": event_type, "liveChatId": "Cg0KC2Zvbw",
+                          "displayMessage": "x", key: details})
+    msg = map_item(item)
+    assert msg.extra["membership"] == details

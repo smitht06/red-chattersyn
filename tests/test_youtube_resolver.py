@@ -577,3 +577,31 @@ async def test_deep_scan_without_public_uploads_is_offline():
     again = await resolver.resolve("@forsen")  # the next check: still offline, <= 2 units
     assert again.state is ResolveState.OFFLINE
     assert len(api.calls) <= 2
+
+
+async def test_resolution_carries_category_likes_and_schedule():
+    """youtube-dashboard-section 1.1: the video read's categoryId, likeCount and
+    scheduled start reach the Resolution."""
+    def handler(request):
+        video = _video("dQw4w9WgXcQ", live="upcoming")
+        video["snippet"]["categoryId"] = "20"
+        video["statistics"] = {"likeCount": "87"}
+        video["liveStreamingDetails"]["scheduledStartTime"] = "2026-12-05T20:00:00Z"
+        return httpx.Response(200, json={"items": [video]}, request=request)
+
+    resolution = await LiveChatResolver(_api(handler)).resolve("dQw4w9WgXcQ")
+    assert resolution.state is ResolveState.UPCOMING
+    assert resolution.category_id == "20"
+    assert resolution.likes == 87
+    assert resolution.scheduled_start is not None
+
+
+async def test_resolution_without_likes_is_none():
+    def handler(request):
+        return httpx.Response(200, json={
+            "items": [_video("dQw4w9WgXcQ", live="live", chat_id="Cg0KC2Zvbw")]},
+            request=request)
+
+    resolution = await LiveChatResolver(_api(handler)).resolve("dQw4w9WgXcQ")
+    assert resolution.likes is None
+    assert resolution.category_id == ""

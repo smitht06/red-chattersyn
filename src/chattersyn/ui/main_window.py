@@ -87,6 +87,7 @@ from . import (
     twitch_commands,
     twitch_permissions,
     usercard_controller,
+    youtube_dashboard_controller,
 )
 from .dashboard.host import DashboardHost
 from .dashboard.panel import DashboardPanel
@@ -450,7 +451,7 @@ class MainWindow(QMainWindow):
         view_menu.addAction(zoom_reset)
 
         view_menu.addSeparator()
-        self._dashboard_action = QAction("Twitch Dashboard", self)
+        self._dashboard_action = QAction("Dashboard", self)
         self._dashboard_action.setCheckable(True)
         self._dashboard_action.setChecked(self._dashboard_host.shown)
         self._dashboard_action.triggered.connect(self._dashboard_host.toggle)
@@ -487,9 +488,7 @@ class MainWindow(QMainWindow):
             tab.header.refresh_dashboard_tooltip()
 
     def _sync_dashboard_channel(self) -> None:
-        widget = self._notebook.currentWidget()
-        channel = widget.twitch_channel if isinstance(widget, Tab) else ""
-        self._dashboard_host.set_channel(channel or "")
+        self._dashboard_host.set_channel(dashboard_controller.header_name(self))
         dashboard_controller.on_current_tab(self)
 
     def _on_dashboard_shown_changed(self, shown: bool) -> None:
@@ -846,6 +845,12 @@ class MainWindow(QMainWindow):
                         self._render_youtube_emotes(msg, tab.twitch_channel)
                         emotified = True
                     tab.add_message(msg)  # several tabs may share one live chat
+            # Feed events once per message, for the stream's YouTube channel.
+            owner = next((t for t in self._tabs if t.youtube_channel_id
+                          and msg.channel_id and t.youtube_live_chat_id == msg.channel_id),
+                         None)
+            if owner is not None:
+                dashboard_controller.note_youtube_message(self, msg, owner.youtube_channel_id)
             return
         routed = False
         show = eventsub_controller.shows_in_chat(self._settings, msg)
@@ -1045,6 +1050,7 @@ class MainWindow(QMainWindow):
             tab.youtube_video_id = event.video_id
         if event.channel_id:
             tab.youtube_channel_id = event.channel_id
+        youtube_dashboard_controller.on_state(self, tab, event)
         state = event.state
         if state is WatchState.LIVE:
             if self._youtube is not None and event.live_chat_id and event.channel_id:
@@ -1161,6 +1167,7 @@ class MainWindow(QMainWindow):
                 self._moderation.set_youtube_owner(
                     tab.youtube_live_chat_id,
                     self._youtube.owns_channel(tab.youtube_channel_id))
+        youtube_dashboard_controller.on_identity_changed(self)  # own stream: editable now
 
     async def _retry_identity(self) -> None:
         """Identity fetch failed at startup: retry until it resolves (or the
@@ -1293,6 +1300,7 @@ class MainWindow(QMainWindow):
                 # Fresh tokens apply immediately instead of after the
                 # 60-120 s poll sleep of the existing watch loop.
                 self._rewatch_streamer_tabs()
+                youtube_dashboard_controller.on_account_changed(self)
             return
         text = detail if detail == NO_ACCOUNT_HINT else f"{platform}: {detail}"
         if platform == "twitch":
@@ -1312,6 +1320,7 @@ class MainWindow(QMainWindow):
             self._moderation.clear_youtube_ownership()
             for tab in self._tabs:
                 tab.header.set_youtube_send_enabled(False, detail)
+            youtube_dashboard_controller.on_account_changed(self)
         for tab in self._tabs:
             tab.add_message(Message.system(
                 Platform.TWITCH if platform == "twitch" else Platform.SYSTEM,
@@ -1578,12 +1587,22 @@ class MainWindow(QMainWindow):
                         users.append(name)
         return users
 
-    def _open_usercard_by_login(self, tab: Tab, login: str) -> None:
+    def _open_usercard_by_login(self, tab: Tab, login: str, *,
+                                platform: Platform | None = None, name: str = "",
+                                user_id: str = "") -> None:
         """/usercard: open the card from a name (last matching message, or a
-        synthesized author when the chatter has no rows in the scrollback)."""
+        synthesized author when the chatter has no rows in the scrollback).
+        `platform` YOUTUBE (an Activity feed entry) forces the YouTube card,
+        with `name` and `user_id` for a synthesized author."""
         msg = self._find_last_from(tab, login)
+        if msg is not None and platform is not None and msg.platform is not platform:
+            msg = None
         if msg is None:
-            if tab.youtube_live_chat_id and not tab.twitch_channel:
+            if platform is Platform.YOUTUBE:
+                msg = Message.text(Platform.YOUTUBE, tab.youtube_live_chat_id,
+                                   Author(name=name or login, login=login, user_id=user_id),
+                                   "")
+            elif tab.youtube_live_chat_id and not tab.twitch_channel and platform is None:
                 # YouTube-only tab: the card must take the YouTube branch
                 # (Ban/Unban/Timeout/Delete) instead of a Twitch layout.
                 msg = Message.text(Platform.YOUTUBE, tab.youtube_live_chat_id,

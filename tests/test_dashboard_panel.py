@@ -17,7 +17,7 @@ def _shown(qtbot, channel="alice"):
     qtbot.addWidget(panel)
     panel.resize(320, 700)
     panel.set_title(channel)
-    panel.set_page("content")
+    panel.set_layout(twitch=True, youtube=True, twitch_connect=False)
     panel.show()
     return panel
 
@@ -29,7 +29,7 @@ def _visible_texts(panel):
 
 def test_header_shows_title_detach_and_hide(qtbot):  # TDB-55
     panel = _shown(qtbot)
-    assert panel.header_title.text() == "Twitch Dashboard — alice"
+    assert panel.header_title.text() == "Dashboard — alice"
     assert panel.detach_button.text() == "Detach"
     assert panel.hide_button.text() == "✕"
     assert panel.hide_button.accessibleName() == "Hide"
@@ -37,34 +37,11 @@ def test_header_shows_title_detach_and_hide(qtbot):  # TDB-55
     panel.set_detached(True)
     assert panel.detach_button.text() == "Attach"
     panel.set_title("")
-    assert panel.header_title.text() == "Twitch Dashboard"
+    assert panel.header_title.text() == "Dashboard"
     with qtbot.waitSignal(panel.detach_clicked):
         panel.detach_button.click()
     with qtbot.waitSignal(panel.hide_clicked):
         panel.hide_button.click()
-
-
-def test_no_channel_page_shows_only_header_and_message(qtbot):  # TDB-17
-    panel = _shown(qtbot)
-    panel.set_page("no_channel")
-    assert not panel.stream_info.isVisibleTo(panel)
-    assert not panel.feed.isVisibleTo(panel)
-    texts = _visible_texts(panel)
-    assert "This tab has no Twitch channel." in texts
-    assert "Connect Twitch" not in texts
-    assert "Stream info" not in texts
-
-
-def test_no_account_page_has_connect_link(qtbot):  # TDB-18
-    panel = _shown(qtbot)
-    panel.set_page("no_account")
-    texts = _visible_texts(panel)
-    assert "Connect your Twitch account to use the dashboard." in texts
-    assert "Connect Twitch" in texts
-    assert "Quick actions" not in texts
-    link = next(w for w in panel.findChildren(QPushButton) if w.text() == "Connect Twitch")
-    with qtbot.waitSignal(panel.connect_clicked):
-        link.click()
 
 
 def test_folding_quick_actions_hides_body_and_grows_feed(qtbot):  # TDB-20
@@ -555,7 +532,7 @@ def test_feed_click_emits_login_but_not_for_anonymous(qtbot):  # TDB-50
     with qtbot.waitSignal(section.entry_clicked) as blocker:
         qtbot.mouseClick(section.list.viewport(), Qt.MouseButton.LeftButton,
                          pos=_row_pos(section, 0))
-    assert blocker.args == ["carol"]
+    assert blocker.args[0].login == "carol"
     with qtbot.assertNotEmitted(section.entry_clicked):
         qtbot.mouseClick(section.list.viewport(), Qt.MouseButton.LeftButton,
                          pos=_row_pos(section, 1))
@@ -606,3 +583,92 @@ def test_feed_failure_line_dismiss_signal(qtbot):  # TES-31
     with qtbot.waitSignal(section.failure_dismissed):
         section.status.dismiss_button.click()
     assert section.status.isHidden()
+
+
+# -- youtube-dashboard-section 3.3: sections per tab, logo rows --------------------------
+
+
+def _visible_sections(panel):
+    return [sec.title for sec in panel.sections() if sec.isVisibleTo(panel)]
+
+
+def test_section_order(qtbot):
+    panel = _shown(qtbot)
+    assert [sec.title for sec in panel.sections()] == \
+        ["Stream info", "Quick actions", "YouTube", "Activity feed"]
+
+
+def test_layout_dual_tab(qtbot):
+    panel = _shown(qtbot)
+    panel.set_layout(twitch=True, youtube=True, twitch_connect=False)
+    assert _visible_sections(panel) == ["Stream info", "Quick actions", "YouTube",
+                                        "Activity feed"]
+    assert not panel.twitch_connect.isVisibleTo(panel)
+
+
+def test_layout_youtube_only(qtbot):
+    panel = _shown(qtbot)
+    panel.set_layout(twitch=False, youtube=True, twitch_connect=True)
+    assert _visible_sections(panel) == ["YouTube", "Activity feed"]
+    assert not panel.twitch_connect.isVisibleTo(panel)
+
+
+def test_layout_twitch_only(qtbot):
+    panel = _shown(qtbot)
+    panel.set_layout(twitch=True, youtube=False, twitch_connect=False)
+    assert _visible_sections(panel) == ["Stream info", "Quick actions", "Activity feed"]
+
+
+def test_layout_twitch_connect_line(qtbot):
+    panel = _shown(qtbot)
+    panel.set_layout(twitch=True, youtube=True, twitch_connect=True)
+    assert _visible_sections(panel) == ["YouTube", "Activity feed"]
+    assert panel.twitch_connect.isVisibleTo(panel)
+    texts = _visible_texts(panel)
+    assert "Connect your Twitch account to use the Twitch sections." in texts
+    assert "Connect Twitch" in texts
+    link = next(b for b in panel.twitch_connect.findChildren(QPushButton)
+                if b.text() == "Connect Twitch")
+    with qtbot.waitSignal(panel.connect_clicked):
+        link.click()
+
+
+def test_folding_youtube_grows_feed(qtbot):
+    """YDB-7."""
+    panel = _shown(qtbot)
+    panel.set_layout(twitch=False, youtube=True, twitch_connect=False)
+    panel.youtube.body.setMinimumHeight(150)
+    qtbot.waitUntil(lambda: panel.youtube.height() >= 150)
+    before = panel.feed.height()
+    with qtbot.waitSignal(panel.folded_changed) as sig:
+        panel.youtube.set_folded(True)
+    assert sig.args == [["YouTube"]]
+    assert not panel.youtube.body.isVisibleTo(panel)
+    qtbot.waitUntil(lambda: panel.feed.height() > before)
+
+
+def test_feed_rows_have_platform_logo(qtbot):
+    """YDB-8: each row starts with its platform's logo."""
+    from chattersyn.models.message import Platform
+    from chattersyn.services.twitch.dashboard import FeedEntry
+    section = _feed(qtbot)
+    ts = datetime(2026, 12, 4, 20, 0, 10, tzinfo=UTC)
+    section.set_entries([
+        FeedEntry(ts, "uce", "Erin", "sent a Super Chat: $5.00", Platform.YOUTUBE, "UCe"),
+        FeedEntry(ts, "dave", "Dave", "cheered 100 bits")], "HH:mm:ss")
+    yt, tw = section.list.item(0), section.list.item(1)
+    assert not yt.icon().isNull() and not tw.icon().isNull()
+    assert yt.icon().pixmap(16).toImage() != tw.icon().pixmap(16).toImage()
+
+
+def test_entry_click_emits_entry(qtbot):
+    from chattersyn.models.message import Platform
+    from chattersyn.services.twitch.dashboard import FeedEntry
+    section = _feed(qtbot)
+    ts = datetime(2026, 12, 4, 20, 0, 10, tzinfo=UTC)
+    entry = FeedEntry(ts, "uce", "Erin", "became a member", Platform.YOUTUBE, "UCe")
+    section.set_entries([entry], "HH:mm:ss")
+    with qtbot.waitSignal(section.entry_clicked) as blocker:
+        qtbot.mouseClick(section.list.viewport(), Qt.MouseButton.LeftButton,
+                         pos=_row_pos(section, 0))
+    assert blocker.args == [entry]

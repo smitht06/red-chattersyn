@@ -342,3 +342,110 @@ def test_feed_grant_scope():
     # everything granted, or a viewer -> nothing
     assert feed_grant_scope(True, False, auth.LEVELS["channel"]) == ""
     assert feed_grant_scope(False, False, auth.LEVELS["chat"]) == ""
+
+
+# -- youtube-dashboard-section 2.1: keyed sources, own-time order, YouTube dedup -------
+
+from chattersyn.models.message import Platform  # noqa: E402
+from chattersyn.services.twitch import dashboard as feed_mod  # noqa: E402
+from chattersyn.services.youtube.mapper import map_item  # noqa: E402
+
+YT = "yt:UCalice"
+
+
+def _yt(msg_id, published, *, chat="Cg0", amount="$5.00", name="Erin"):
+    return map_item({
+        "id": msg_id,
+        "snippet": {"type": "superChatEvent", "liveChatId": chat, "displayMessage": "x",
+                    "publishedAt": published,
+                    "superChatDetails": {"amountDisplayString": amount}},
+        "authorDetails": {"channelId": "UC" + name.lower(), "displayName": name},
+    })
+
+
+def _cheer_at(ts: dt.datetime):
+    msg = _map(f"@badges=;bits=100;display-name=Dave;id=c1;login=dave;tmi-sent-ts="
+               f"{int(ts.timestamp() * 1000)};user-id=7 :dave!dave@dave PRIVMSG {CH} :Cheer100")
+    return msg
+
+
+def test_youtube_201st_drops_oldest_by_time():
+    """YDB-9: each source keeps its own 200."""
+    feed = ActivityFeed()
+    feed.add(_map(_un("sub", "msg-param-sub-plan=1000;")))
+    for i in range(201):
+        feed.add(_yt(f"m{i}", f"2026-12-04T20:{i // 60:02d}:{i % 60:02d}Z"), key=YT)
+    yt = feed.entries(YT)
+    assert len(yt) == 200
+    assert yt[-1].ts == dt.datetime(2026, 12, 4, 20, 0, 1, tzinfo=dt.UTC)
+    assert len(feed.entries(CH)) == 1
+    assert len(feed.merged([CH, YT])) == 201
+
+
+def test_late_entry_sorted_by_own_time():
+    """YDB-43: a Super Chat sent at 20:00:05 that arrives after a cheer sent at
+    20:00:10 sits below it and keeps its own time."""
+    feed = ActivityFeed()
+    feed.add(_cheer_at(dt.datetime(2026, 12, 4, 20, 0, 10, tzinfo=dt.UTC)))
+    feed.add(_yt("m1", "2026-12-04T20:00:05Z"), key=YT)
+    merged = feed.merged([CH, YT])
+    assert [e.platform for e in merged] == [Platform.TWITCH, Platform.YOUTUBE]
+    assert merged[1].ts == dt.datetime(2026, 12, 4, 20, 0, 5, tzinfo=dt.UTC)
+    assert merged[1].text == "sent a Super Chat: $5.00"
+    assert merged[1].user_id == "UCerin"
+
+
+def test_same_youtube_message_recorded_once():
+    """YDB-44: two tabs on one chat, or a re-sent backlog, record it once."""
+    feed = ActivityFeed()
+    assert feed.add(_yt("m1", "2026-12-04T20:00:05Z"), key=YT) is not None
+    assert feed.add(_yt("m1", "2026-12-04T20:00:05Z"), key=YT) is None
+    assert len(feed.entries(YT)) == 1
+
+
+def test_youtube_key_spans_live_chats():
+    """YDB-45: the channel's next stream continues its feed."""
+    feed = ActivityFeed()
+    feed.add(_yt("m1", "2026-12-04T20:00:05Z", chat="chatA"), key=YT)
+    feed.add(_yt("m2", "2026-12-05T20:00:05Z", chat="chatB"), key=YT)
+    assert len(feed.entries(YT)) == 2
+
+
+def test_backlog_entry_keeps_own_time():
+    """YDB-54: a Super Chat from two minutes before joining keeps its time."""
+    feed = ActivityFeed()
+    feed.add(_yt("new", "2026-12-04T20:02:00Z"), key=YT)
+    entry = feed.add(_yt("old", "2026-12-04T20:00:00Z"), key=YT)
+    assert entry is not None
+    assert entry.ts == dt.datetime(2026, 12, 4, 20, 0, 0, tzinfo=dt.UTC)
+    assert [e.ts.minute for e in feed.entries(YT)] == [2, 0]
+
+
+def test_merged_two_keys_newest_first():
+    feed = ActivityFeed()
+    feed.add(_yt("a", "2026-12-04T20:00:01Z"), key=YT)
+    feed.add(_cheer_at(dt.datetime(2026, 12, 4, 20, 0, 3, tzinfo=dt.UTC)))
+    feed.add(_yt("b", "2026-12-04T20:00:02Z"), key=YT)
+    assert [e.ts.second for e in feed.merged([CH, YT])] == [3, 2, 1]
+
+
+def test_cap_drops_oldest_by_own_time():
+    """TDB-52 with own-time order: a 201st entry older than all is the one dropped."""
+    feed = ActivityFeed()
+    for i in range(200):
+        feed.add(_yt(f"m{i}", f"2026-12-04T21:{i // 60:02d}:{i % 60:02d}Z"), key=YT)
+    assert feed.add(_yt("old", "2026-12-04T19:00:00Z"), key=YT) is not None
+    entries = feed.entries(YT)
+    assert len(entries) == 200
+    assert entries[-1].ts.hour == 21
+
+
+def test_seen_ids_bounded():
+    feed = ActivityFeed()
+    for i in range(1500):
+        feed.add(_yt(f"m{i}", "2026-12-04T20:00:00Z"), key=YT)
+    assert len(feed._channels[YT].seen) <= feed_mod.SEEN_CAP == 1000
+
+
+def test_youtube_message_without_key_is_ignored():
+    assert ActivityFeed().add(_yt("m1", "2026-12-04T20:00:05Z")) is None

@@ -33,4 +33,7 @@ This repository uses grillspec phases (grill → spec → plan → execute); run
 - [gotcha] CI runs Qt offscreen on an 800x800 screen; restoreGeometry shrinks bigger windows, so GUI tests must fit it (run QT_QPA_PLATFORM=offscreen pytest) (ci-offscreen-tests)
 - [gotcha] Settings OK rebuilds TwitchService.helix (rebuild_helix) and closes the old one; long-lived code must read win._twitch.helix when needed, never keep it (twitch-eventsub-feed)
 - [gotcha] websockets connect() pings every 20 s by default; Twitch EventSub allows no inbound traffic but pongs (4001), so pass ping_interval=None (twitch-eventsub-feed)
+- [gotcha] YouTube videos.update part=snippet replaces the whole snippet: send title + categoryId and re-send description/tags or they are cleared; 50 units (youtube-dashboard-section)
+- [gotcha] grillspec archive merges requirement blocks only: a modified capability's Purpose/Terms never change, so put definitions a change needs in requirements (youtube-dashboard-section)
+- [gotcha] YouTube channels.list subscriberCount is rounded to 3 significant figures and absent when hiddenSubscriberCount is true; never show it as 0 (youtube-dashboard-section)
 <!-- grillspec:memory:end -->

@@ -321,3 +321,57 @@ def test_has_usable_key():
     assert api.has_usable_key() is True
     assert YouTubeApi(lambda: _token("tok"), QuotaTracker(),
                       client=_client(None)).has_usable_key() is False  # no key source
+
+
+# -- youtube-dashboard-section (task 1.1) ---------------------------------------------
+
+
+async def test_videos_asks_statistics_at_one_unit():
+    seen = {}
+
+    def handler(request):
+        seen["part"] = request.url.params["part"]
+        return _json_response(request, {"items": []})
+
+    api = _api(handler)
+    await api.videos("vid1")
+    assert seen["part"] == "liveStreamingDetails,snippet,statistics"
+    assert api.quota.used == 1
+
+
+async def test_video_categories_request():
+    seen = {}
+
+    def handler(request):
+        seen.update(path=request.url.path, params=dict(request.url.params))
+        return _json_response(request, {"items": [{"id": "20", "snippet": {
+            "title": "Gaming", "assignable": True}}]})
+
+    api = _api(handler)
+    items = await api.video_categories("DE", "de")
+    assert seen["path"].endswith("/videoCategories")
+    assert seen["params"]["part"] == "snippet"
+    assert seen["params"]["regionCode"] == "DE"
+    assert seen["params"]["hl"] == "de"
+    assert items[0]["id"] == "20"
+    assert api.quota.used == 1
+
+
+async def test_update_video_snippet_charges_50():
+    seen = {}
+
+    def handler(request):
+        seen.update(method=request.method, path=request.url.path,
+                    part=request.url.params["part"], body=json.loads(request.content))
+        return _json_response(request, {"id": "vid1"})
+
+    api = _api(handler)
+    snippet = {"title": "Speedrun night", "categoryId": "20", "description": "d",
+               "tags": ["a"]}
+    await api.update_video_snippet("vid1", snippet)
+    assert seen["method"] == "PUT"
+    assert seen["path"].endswith("/videos")
+    assert seen["part"] == "snippet"
+    assert seen["body"] == {"id": "vid1", "snippet": snippet}
+    assert QUOTA["update"] == 50
+    assert api.quota.used == 50
