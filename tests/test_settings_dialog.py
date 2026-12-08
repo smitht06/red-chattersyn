@@ -552,9 +552,18 @@ def test_notices_path_candidates(tmp_path, monkeypatch):
     assert paths.notices_path() is None  # from source: no link
 
 
-def test_hotkeys_table_lists_twitch_dashboard(qapp, tmp_path):
+def test_hotkeys_table_lists_dashboard(qapp, tmp_path):
     """TDB-4: Settings lists the dashboard hotkey with its default."""
     dialog = _dialog(Settings({}), tmp_path)
     table = dialog._hotkeys_table
     rows = {table.item(r, 0).text(): table.item(r, 1).text() for r in range(table.rowCount())}
-    assert rows["Twitch Dashboard"] == "Ctrl+D"
+    assert rows["Dashboard"] == "Ctrl+D"
+
+
+def test_saved_binding_kept_after_rename(qapp, tmp_path):
+    """YDB-56: a binding saved under the old name keeps its key, shown as Dashboard."""
+    dialog = _dialog(Settings({"hotkeys": {"toggle_dashboard": "Ctrl+Shift+D"}}), tmp_path)
+    table = dialog._hotkeys_table
+    rows = {table.item(r, 0).text(): table.item(r, 1).text() for r in range(table.rowCount())}
+    assert rows["Dashboard"] == "Ctrl+Shift+D"
+    assert "Twitch Dashboard" not in rows

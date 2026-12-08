@@ -52,7 +52,14 @@ from .mapper import map_item
 from .names import YouTubeNames
 from .quota import Pool
 from .reader import GrpcReader, ReadQuotaExceeded, ReadRefused, RestReader, StreamEnded
-from .resolver import LiveChatResolver, Resolution, ResolveState, _parse_dt, parse_target
+from .resolver import (
+    LiveChatResolver,
+    Resolution,
+    ResolveState,
+    _parse_dt,
+    like_count,
+    parse_target,
+)
 from .schedule import WatchKind, next_check_at
 from .sender import YoutubeSender, YoutubeSendError
 
@@ -116,6 +123,9 @@ class YoutubeState:
     started_at: dt.datetime | None = None
     detail: str = ""
     resume_at: dt.datetime | None = None  # with QUOTA_EXHAUSTED: when the wait ends
+    likes: int | None = None  # statistics.likeCount (None when not reported)
+    category_id: str = ""  # snippet.categoryId ("" when unknown)
+    scheduled_start: dt.datetime | None = None  # with UPCOMING
 
 
 @dataclass
@@ -166,6 +176,8 @@ class _Watch:
     channel_title: str = ""
     viewers: int = 0
     started_at: dt.datetime | None = None
+    likes: int | None = None
+    category_id: str = ""
     use_signin: bool = False  # key refused for this live chat: read it with the sign-in
     kind: WatchKind = field(init=False)  # follows target (see watch())
     on_screen: bool = True
@@ -372,6 +384,15 @@ class YouTubeService:
             raise YoutubeSendError("auth_required", "no Google account connected")
         return await self.sender.send(live_chat_id, text)
 
+    def public_pool(self) -> Pool:
+        """The pool a public read is charged to: the user's key pool when the
+        key works, else the shared pool."""
+        return Pool.KEY if self.api.has_usable_key() else Pool.SHARED
+
+    def pool_resume_at(self, pool: Pool) -> dt.datetime | None:
+        """When a used-up `pool` is usable again; None while it is usable."""
+        return self.quota.resume_at(pool) if self.quota.exhausted(pool) else None
+
     def can_read(self) -> bool:
         return bool(self.api.has_usable_key() or self.tokens)
 
@@ -457,6 +478,8 @@ class YouTubeService:
         watch.channel_title = resolution.channel_title
         watch.viewers = resolution.viewers
         watch.started_at = resolution.started_at
+        watch.likes = resolution.likes
+        watch.category_id = resolution.category_id or watch.category_id
         self._emit_resolution(watch_key, resolution)
 
         if resolution.state is ResolveState.LIVE and not resolution.resolved:
@@ -543,6 +566,10 @@ class YouTubeService:
                 details = data["items"][0].get("liveStreamingDetails", {}) or {}
                 watch.viewers = int(details.get("concurrentViewers") or 0)
                 watch.started_at = _parse_dt(details.get("actualStartTime"))
+                item = data["items"][0]
+                watch.likes = like_count(item)
+                watch.category_id = ((item.get("snippet") or {}).get("categoryId")
+                                     or watch.category_id)
                 self._emit(watch_key, WatchState.LIVE,
                            video_id=watch.video_id,
                            live_chat_id=watch.live_chat_id,
@@ -550,7 +577,9 @@ class YouTubeService:
                            title=watch.title,
                            channel_title=watch.channel_title,
                            viewers=watch.viewers,
-                           started_at=watch.started_at)
+                           started_at=watch.started_at,
+                           likes=watch.likes,
+                           category_id=watch.category_id)
         except asyncio.CancelledError:
             raise
 
@@ -567,7 +596,8 @@ class YouTubeService:
                        video_id=watch.video_id, live_chat_id=watch.live_chat_id,
                        channel_id=watch.channel_id,
                        title=watch.title, channel_title=watch.channel_title,
-                       viewers=watch.viewers, started_at=watch.started_at)
+                       viewers=watch.viewers, started_at=watch.started_at,
+                       likes=watch.likes, category_id=watch.category_id)
             try:
                 if use_grpc:
                     # streamList bills 5 units per (re)connection.
@@ -815,7 +845,10 @@ class YouTubeService:
                    title=resolution.title,
                    channel_title=resolution.channel_title,
                    viewers=resolution.viewers,
-                   started_at=resolution.started_at)
+                   started_at=resolution.started_at,
+                   likes=resolution.likes,
+                   category_id=resolution.category_id or "",
+                   scheduled_start=resolution.scheduled_start)
 
     def _emit(self, watch_key: str, state: WatchState, **kwargs) -> None:
         bridge.event.emit(YoutubeState(watch_key=watch_key, state=state, **kwargs))

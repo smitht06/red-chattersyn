@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from PySide6.QtCore import QTimer
 
 from ..core.tasks import spawn
-from ..models.message import Message
+from ..models.message import Message, Platform
 from ..services.twitch import auth as twitch_auth
 from ..services.twitch.dashboard import (
     Access,
@@ -32,7 +32,7 @@ from ..services.twitch.dashboard import (
     feed_grant_scope,
     pick_category,
 )
-from . import dashboard_actions, eventsub_controller
+from . import dashboard_actions, eventsub_controller, youtube_dashboard_controller
 from .pin_controller import broadcaster_id
 from .tab import Tab
 
@@ -75,8 +75,9 @@ def _connect(win, state: DashboardState) -> None:
     panel.feed.failure_dismissed.connect(
         lambda: eventsub_controller.dismiss(win, shown_channel(win)))
     panel.quick_actions.grant_clicked.connect(lambda scope: on_grant(win, scope))
-    panel.feed.entry_clicked.connect(
-        lambda login: win._open_usercard_by_login(win._notebook.currentWidget(), login))
+    panel.feed.entry_clicked.connect(lambda entry: _on_entry_clicked(win, entry))
+    panel.youtube.connect_clicked.connect(lambda: win._connect_youtube())
+    panel.youtube.save_requested.connect(lambda: spawn(youtube_dashboard_controller.save(win)))
     dashboard_actions.connect(win)
 
 
@@ -87,6 +88,7 @@ def stop(win) -> None:
         state.suggest_timer.stop()
     if getattr(win, "_dashboard_host", None) is not None:
         win._dashboard_host.panel.stream_info.stop()
+    youtube_dashboard_controller.stop(win)
     dashboard_actions.stop(win)
 
 
@@ -95,6 +97,60 @@ def on_tabs_changed(win) -> None:
     if getattr(win, "_dashboard_host", None) is not None:
         _state(win)
         dashboard_actions.on_tabs_changed(win)
+
+
+def _on_entry_clicked(win, entry) -> None:
+    tab = _current_tab(win)
+    if tab is None:
+        return
+    if entry.platform is Platform.YOUTUBE:
+        win._open_usercard_by_login(tab, entry.login, platform=Platform.YOUTUBE,
+                                    name=entry.name, user_id=entry.user_id)
+    else:
+        win._open_usercard_by_login(tab, entry.login)
+
+
+def note_youtube_message(win, msg: Message, channel_id: str) -> None:
+    """One routed YouTube message of the stream on YouTube channel `channel_id`:
+    record feed events (shown or not), repaint when the current tab shows it."""
+    if getattr(win, "_dashboard_host", None) is None or not channel_id:
+        return
+    key = youtube_key(channel_id)
+    if _state(win).feed.add(msg, key) is not None and key == _youtube_feed_key(win):
+        _paint_feed(win)
+
+
+def youtube_key(channel_id: str) -> str:
+    return f"yt:{channel_id}" if channel_id else ""
+
+
+def _current_tab(win) -> Tab | None:
+    widget = win._notebook.currentWidget()
+    return widget if isinstance(widget, Tab) else None
+
+
+def _youtube_feed_key(win) -> str:
+    tab = _current_tab(win)
+    return youtube_key(tab.youtube_channel_id) if tab is not None else ""
+
+
+def header_name(win) -> str:
+    """The panel header's name: the tab's Twitch channel, else its YouTube
+    channel's name ("" while unknown)."""
+    tab = _current_tab(win)
+    if tab is None:
+        return ""
+    return tab.twitch_channel or youtube_dashboard_controller.channel_name(win, tab)
+
+
+def on_youtube_tab_changed(win, tab) -> None:
+    """A tab's YouTube stream reported new facts: header and feed follow when
+    it is the current tab."""
+    if getattr(win, "_dashboard_host", None) is None or tab is not _current_tab(win):
+        return
+    win._dashboard_host.set_channel(header_name(win))
+    _apply_page(win)  # a tab opened while running gets its target after it became current
+    _paint_feed(win)
 
 
 def note_message(win, msg: Message) -> None:
@@ -108,10 +164,10 @@ def note_message(win, msg: Message) -> None:
 
 
 def _paint_feed(win) -> None:
-    channel = shown_channel(win)
-    if channel:
-        _panel(win).feed.set_entries(
-            _state(win).feed.entries(channel), win._settings.get("timestamps.format", "HH:mm:ss"))
+    """The current tab's feed: its Twitch channel's and its YouTube channel's."""
+    keys = [shown_channel(win), _youtube_feed_key(win)]
+    _panel(win).feed.set_entries(
+        _state(win).feed.merged(keys), win._settings.get("timestamps.format", "HH:mm:ss"))
 
 
 def on_roomstate(win, channel: str) -> None:
@@ -147,13 +203,12 @@ def _current(win, channel: str) -> bool:
 
 
 def _apply_page(win) -> None:
-    if not _has_account(win):
-        page = "no_account"
-    elif not shown_channel(win):
-        page = "no_channel"
-    else:
-        page = "content"
-    _panel(win).set_page(page)
+    """The sections the current tab has; without a Twitch account the Connect
+    Twitch line stands where Stream info and Quick actions go."""
+    tab = _current_tab(win)
+    _panel(win).set_layout(twitch=bool(shown_channel(win)),
+                           youtube=bool(tab is not None and tab.youtube_target),
+                           twitch_connect=not _has_account(win))
     _apply_access(win)
 
 
@@ -246,6 +301,7 @@ def on_current_tab(win) -> None:
     _paint_feed(win)
     dashboard_actions.on_channel(win, channel, changed)
     _spawn_refresh(win)
+    youtube_dashboard_controller.on_current_tab(win)
 
 
 def on_shown_changed(win, shown: bool) -> None:
@@ -253,6 +309,7 @@ def on_shown_changed(win, shown: bool) -> None:
         _apply_page(win)
         _paint_feed(win)
         _spawn_refresh(win)
+    youtube_dashboard_controller.on_shown_changed(win, shown)
 
 
 def on_account_changed(win) -> None:

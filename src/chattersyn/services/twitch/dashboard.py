@@ -3,15 +3,18 @@ which control, uptime text and the /setgame category rule."""
 
 from __future__ import annotations
 
+from bisect import insort
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
 
-from chattersyn.models.message import Message
+from chattersyn.models.message import Message, Platform
 from chattersyn.services.twitch import auth
+from chattersyn.services.youtube.dashboard import feed_text as youtube_feed_text
 
 FEED_CAP = 200
+SEEN_CAP = 1000  # YouTube message ids remembered per source, for dedup
 ANONYMOUS_LOGIN = "ananonymousgifter"
 _TIERS = {"1000": "Tier 1", "2000": "Tier 2", "3000": "Tier 3"}
 
@@ -22,6 +25,14 @@ class FeedEntry:
     login: str  # "" means anonymous
     name: str
     text: str
+    platform: Platform = Platform.TWITCH
+    user_id: str = ""  # YouTube: the author's channel id (opens their card)
+
+
+def _order(entry: FeedEntry) -> float:
+    """Sort key: the event's own time. Naive stamps (a missing tmi-sent-ts) are
+    local time, so mixed naive/aware stamps still compare."""
+    return entry.ts.timestamp()
 
 
 def _plural(n: int, word: str) -> str:
@@ -44,27 +55,65 @@ class _Bomb:
 
 @dataclass
 class _Channel:
-    entries: deque[FeedEntry] = field(default_factory=lambda: deque(maxlen=FEED_CAP))
+    entries: list[FeedEntry] = field(default_factory=list)  # oldest first, by own time
     bombs: list[_Bomb] = field(default_factory=list)
+    seen: set[str] = field(default_factory=set)  # YouTube message ids
+    seen_order: deque[str] = field(default_factory=deque)
 
 
 class ActivityFeed:
-    """Per-channel list of feed events (subs, gifts, raids, cheers)."""
+    """Feed events per source: a Twitch channel (key = its login) or a YouTube
+    channel (key = "yt:<channel id>"). Each keeps its FEED_CAP newest entries
+    by the event's own time."""
 
     def __init__(self) -> None:
         self._channels: dict[str, _Channel] = {}
 
     def entries(self, channel: str) -> list[FeedEntry]:
         """Newest first, at most FEED_CAP."""
-        ch = self._channels.get(channel)
-        return list(reversed(ch.entries)) if ch else []
+        return self.merged([channel])
 
-    def add(self, msg: Message) -> FeedEntry | None:
-        ch = self._channels.get(msg.channel_id) or _Channel()
+    def merged(self, keys: list[str]) -> list[FeedEntry]:
+        """The entries of every key in `keys`, newest first."""
+        combined = [e for key in dict.fromkeys(k for k in keys if k)
+                    for e in (self._channels[key].entries if key in self._channels else [])]
+        # Ascending (stable: equal times keep arrival order), then newest first.
+        return sorted(combined, key=_order)[::-1]
+
+    def add(self, msg: Message, key: str | None = None) -> FeedEntry | None:
+        """Record `msg` if it is a feed event. A YouTube message needs `key`
+        (its channel's source) and is recorded once per message id."""
+        if msg.platform is Platform.YOUTUBE:
+            return self._add_youtube(msg, key) if key else None
+        key = key or msg.channel_id
+        ch = self._channels.get(key) or _Channel()
         entry = self._entry(msg, ch)
         if entry is not None:
-            self._channels.setdefault(msg.channel_id, ch).entries.append(entry)
+            self._insert(self._channels.setdefault(key, ch), entry)
         return entry
+
+    def _add_youtube(self, msg: Message, key: str) -> FeedEntry | None:
+        text = youtube_feed_text(msg)
+        ch = self._channels.get(key)
+        if text is None or (ch is not None and msg.id and msg.id in ch.seen):
+            return None
+        author = msg.author
+        entry = FeedEntry(msg.ts, author.login if author else "", author.name if author else "",
+                          text, Platform.YOUTUBE, author.user_id if author else "")
+        ch = self._channels.setdefault(key, _Channel())
+        if msg.id:
+            ch.seen.add(msg.id)
+            ch.seen_order.append(msg.id)
+            while len(ch.seen_order) > SEEN_CAP:
+                ch.seen.discard(ch.seen_order.popleft())
+        self._insert(ch, entry)
+        return entry
+
+    @staticmethod
+    def _insert(ch: _Channel, entry: FeedEntry) -> None:
+        insort(ch.entries, entry, key=_order)  # after equal times: arrival order
+        if len(ch.entries) > FEED_CAP:
+            del ch.entries[0]  # the oldest by own time (maybe the new one)
 
     def _entry(self, msg: Message, ch: _Channel) -> FeedEntry | None:
         extra = msg.extra

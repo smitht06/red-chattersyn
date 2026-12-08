@@ -16,7 +16,6 @@ from chattersyn.core.bus import bridge
 from chattersyn.services.twitch import auth as twitch_auth
 from chattersyn.ui import dashboard_controller as dc
 from chattersyn.ui import twitch_permissions
-from chattersyn.ui.dashboard.panel import PAGES
 from chattersyn.ui.main_window import MainWindow
 
 
@@ -89,7 +88,7 @@ async def test_rebound_hotkey(qapp, tmp_path):
         assert not _press(w, "Ctrl+D")
         assert _press(w, "Ctrl+Shift+D")
         assert w._dashboard_host.shown
-        assert w._tabs[0].header.dashboard_button.toolTip() == "Twitch Dashboard (Ctrl+Shift+D)"
+        assert w._tabs[0].header.dashboard_button.toolTip() == "Dashboard (Ctrl+Shift+D)"
     finally:
         w.close()
 
@@ -97,26 +96,31 @@ async def test_rebound_hotkey(qapp, tmp_path):
 def test_rebinding_updates_tooltips(win):
     win._settings.set("hotkeys.toggle_dashboard", "")
     win._rebind_hotkeys()
-    assert win._tabs[0].header.dashboard_button.toolTip() == "Twitch Dashboard"
+    assert win._tabs[0].header.dashboard_button.toolTip() == "Dashboard"
 
 
-def test_youtube_only_tab_button_disabled_menu_still_toggles(win):
-    """TDB-5."""
+def test_youtube_only_tab_button_enabled(win):
+    """TDB-5: the header button works on a YouTube-only tab too."""
     twitch_tab, yt_tab = win._tabs
     assert twitch_tab.header.dashboard_button.isEnabled()
-    assert twitch_tab.header.dashboard_button.toolTip() == "Twitch Dashboard (Ctrl+D)"
     button = yt_tab.header.dashboard_button
-    assert not button.isEnabled()
-    assert button.toolTip() == "This tab has no Twitch channel"
-    win._dashboard_action.trigger()
+    assert button.isEnabled()
+    assert button.toolTip() == "Dashboard (Ctrl+D)"
+    win._notebook.setCurrentIndex(1)
+    button.click()
     assert win._dashboard_host.shown and win._dashboard_action.isChecked()
     assert button.isChecked()
 
 
+def test_tooltip_shows_hotkey(win):
+    """YDB-1."""
+    assert win._tabs[0].header.dashboard_button.toolTip() == "Dashboard (Ctrl+D)"
+
+
 def test_accessible_name(win):
     """TDB-6."""
-    assert win._tabs[0].header.dashboard_button.accessibleName() == "Twitch Dashboard"
-    assert win._dashboard_action.text() == "Twitch Dashboard"
+    assert win._tabs[0].header.dashboard_button.accessibleName() == "Dashboard"
+    assert win._dashboard_action.text() == "Dashboard"
 
 
 def test_close_button_hides_and_unchecks_menu(win):
@@ -219,13 +223,13 @@ def test_title_follows_current_tab(win):
     host.detach()
     panel = host._panel
     win._notebook.setCurrentIndex(0)
-    assert host.window.windowTitle() == "Twitch Dashboard — chan"
-    assert panel.header_title.text() == "Twitch Dashboard — chan"
+    assert host.window.windowTitle() == "Dashboard — chan"
+    assert panel.header_title.text() == "Dashboard — chan"
     win._notebook.setCurrentIndex(1)
-    assert host.window.windowTitle() == "Twitch Dashboard"
-    assert panel.header_title.text() == "Twitch Dashboard"
+    assert host.window.windowTitle() == "Dashboard"
+    assert panel.header_title.text() == "Dashboard"
     win._notebook.setCurrentIndex(0)
-    assert host.window.windowTitle() == "Twitch Dashboard — chan"
+    assert host.window.windowTitle() == "Dashboard — chan"
 
 
 def test_ctrl_d_in_focused_detached_window_hides_it(win):
@@ -307,7 +311,7 @@ async def test_restart_detached_size_restored(qapp, tmp_path):
         assert _dock(b).isHidden()
         assert (host.window.width(), host.window.height()) == (500, 700)
         assert host.window.parent() is None
-        assert host.window.windowTitle() == "Twitch Dashboard — chan"
+        assert host.window.windowTitle() == "Dashboard — chan"
         assert host._panel.detach_button.text() == "Attach"
     finally:
         b.close()
@@ -489,7 +493,12 @@ def _go(w, index):
 
 
 def _page(w):
-    return PAGES[w._dashboard_host.panel._pages.currentIndex()]
+    """What the panel shows for the Twitch side: the Connect Twitch line
+    ("no_account"), the Twitch sections ("content"), or neither ("no_channel")."""
+    panel = w._dashboard_host.panel
+    if panel.twitch_connect.isVisibleTo(panel):
+        return "no_account"
+    return "content" if panel.stream_info.isVisibleTo(panel) else "no_channel"
 
 
 def _info(w):
@@ -611,7 +620,7 @@ async def test_account_change_swaps_page_without_restart(dwin):
     assert _page(dwin) == "no_channel"
     dwin._twitch.tokens = None
     dc.on_account_changed(dwin)
-    assert _page(dwin) == "no_account"  # whatever the tab
+    assert _page(dwin) == "no_channel"  # TDB-18: no Twitch channel, no Connect line
 
 
 async def test_unsaved_title_restored_after_tab_round_trip(dwin):
@@ -1326,7 +1335,7 @@ async def test_launch_with_saved_login_shows_content_not_connect_prompt(qapp, tm
         w._twitch = _LateStartService()
         await w._start_services()
         assert _page(w) == "content"
-        assert w._dashboard_host.panel.header_title.text() == "Twitch Dashboard — chan"
+        assert w._dashboard_host.panel.header_title.text() == "Dashboard — chan"
     finally:
         w.close()
 
@@ -1339,7 +1348,7 @@ async def test_stream_tab_bound_at_sign_in_updates_dashboard(qapp, tmp_path):
             feed.stop()
         w._notebook.setCurrentWidget(tab)
         w._dashboard_host.show_panel()
-        assert _page(w) == "no_account" and dc.shown_channel(w) == ""
+        assert _page(w) == "no_channel" and dc.shown_channel(w) == ""
         w._twitch = _LateStartService()
         await w._twitch.start()
         w._on_auth_state("twitch", True, "connected")
@@ -1347,7 +1356,7 @@ async def test_stream_tab_bound_at_sign_in_updates_dashboard(qapp, tmp_path):
         assert tab.twitch_channel == "chan"
         assert _page(w) == "content"
         assert dc._state(w).channel == "chan"
-        assert w._dashboard_host.panel.header_title.text() == "Twitch Dashboard — chan"
+        assert w._dashboard_host.panel.header_title.text() == "Dashboard — chan"
     finally:
         w.close()
 

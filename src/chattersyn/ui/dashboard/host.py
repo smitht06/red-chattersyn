@@ -41,7 +41,7 @@ class DashboardHost(QObject):
         self._win = win
         self._panel = panel
         self._qsettings = qsettings
-        self._dock = QDockWidget("Twitch Dashboard", win)
+        self._dock = QDockWidget("Dashboard", win)
         self._dock.setObjectName("twitch_dashboard")
         self._dock.setAllowedAreas(Qt.DockWidgetArea.RightDockWidgetArea)
         self._dock.setFeatures(QDockWidget.DockWidgetFeature.NoDockWidgetFeatures)

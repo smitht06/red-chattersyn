@@ -154,6 +154,14 @@ def _channel_author(channel_id: str) -> Author | None:
     return Author(name=channel_id, login=channel_id.lower(), user_id=channel_id)
 
 
+_MEMBERSHIP_DETAILS = {
+    "newSponsorEvent": "newSponsorDetails",
+    "memberMilestoneChatEvent": "memberMilestoneChatDetails",
+    "membershipGiftingEvent": "membershipGiftingDetails",
+    "giftMembershipReceivedEvent": "giftMembershipReceivedDetails",
+}
+
+
 def map_item(item: dict) -> Message:
     """Map a REST-shaped live chat item to a render Message."""
     snippet = item.get("snippet", {}) or {}
@@ -205,7 +213,10 @@ def map_item(item: dict) -> Message:
         "newSponsorEvent", "memberMilestoneChatEvent",
         "membershipGiftingEvent", "giftMembershipReceivedEvent",
     }:
-        return build(MessageFlags.MEMBERSHIP, display)
+        details = snippet.get(_MEMBERSHIP_DETAILS[event_type]) or {}
+        # The dashboard feed reads months, levels and gift counts from here.
+        return build(MessageFlags.MEMBERSHIP, display,
+                     extra={**extra, "membership": details})
 
     if event_type == "tombstone":
         # Deleted message: the API provides no author or text.

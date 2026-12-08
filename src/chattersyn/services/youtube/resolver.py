@@ -58,6 +58,8 @@ class Resolution:
         viewers: int = 0,
         started_at: dt.datetime | None = None,
         scheduled_starts: list[dt.datetime] | None = None,
+        category_id: str = "",
+        likes: int | None = None,
     ):
         self.state = state
         self.video_id = video_id
@@ -71,6 +73,8 @@ class Resolution:
         # Start times of every upcoming video seen (stale ones included; the
         # scheduler filters them).
         self.scheduled_starts: list[dt.datetime] = list(scheduled_starts or [])
+        self.category_id = category_id  # snippet.categoryId ("" when unknown)
+        self.likes = likes  # statistics.likeCount (None when not reported)
 
     @property
     def resolved(self) -> bool:
@@ -309,7 +313,18 @@ class LiveChatResolver:
             scheduled_starts=_starts([details.get("scheduledStartTime")]),
             viewers=int(details.get("concurrentViewers") or 0),
             started_at=_parse_dt(details.get("actualStartTime")),
+            category_id=snippet.get("categoryId", "") or "",
+            likes=like_count(video),
         )
+
+
+def like_count(video: dict) -> int | None:
+    """statistics.likeCount of a videos.list item, None when YouTube omits it."""
+    value = (video.get("statistics") or {}).get("likeCount")
+    try:
+        return int(value) if value not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _page_ids(page: dict) -> list[str]:

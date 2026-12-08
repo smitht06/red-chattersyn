@@ -126,17 +126,20 @@ uv run ruff check src/ tests/ && uv run pytest -q
 Releasing: [docs/releasing.md](docs/releasing.md).
 
 <!-- release-notes:start -->
-## Latest release: v0.10.15 (2026-12-04)
-
-### Action needed
-- **New Twitch permission:** to see channel-point redemptions and hype trains on your own channel, click **Grant permission** in the dashboard's Activity feed once, or sign in to Twitch again with "Chat + moderate + my channel".
+## Latest release: v0.10.16 (2026-12-08)
 
 ### New
-- **Follows in chat:** new follows appear as chat rows and in the dashboard's Activity feed on channels you own or moderate. Click the name to open the user card.
-- **Channel-point redemptions:** redemptions on your own channel, including automatic rewards and Power-ups, appear in chat and the Activity feed with the reward's name and cost.
-- **Hype trains:** the start and end of a hype train on your own channel, with the level reached, appear in chat and the Activity feed.
-- **Chat switches:** Settings → General has one switch each for follows, redemptions and hype trains in chat. The Activity feed always shows them, and they never appear in the OBS browser source.
-- **Feed status line:** if Twitch refuses an event or the connection drops, the Activity feed says which events are unavailable and why. ChatterSyn keeps retrying, and the line clears once events arrive again.
+- **YouTube in the Dashboard:** the Dashboard has a new collapsible YouTube section on tabs with a YouTube chat. It shows the channel, live state, viewers, uptime, likes and subscriber count. When you're not live, it shows a state such as "Scheduled for …", "Offline" or "Stream ended". When you're not signed in to YouTube, it shows a Connect YouTube link.
+- **Edit your YouTube stream:** on your own live or scheduled stream, you can change the title and category in the YouTube section. Use Save, Revert, or Enter to save. Your description, tags and audio language stay as they are. Each save uses about 51 units of the daily YouTube quota.
+- **YouTube events in the Activity feed:** these YouTube events now appear in the Activity feed alongside Twitch events, in time order with a platform logo:
+  - Super Chats and Super Stickers
+  - new members, membership upgrades and milestones
+  - gifted memberships
+
+  Click a name to open that viewer's YouTube user card.
+
+### Improved
+- **One Dashboard for every tab:** "Twitch Dashboard" is now called "Dashboard" in the View menu, on the tab button and in Settings → Hotkeys. Its button now also works on YouTube-only tabs. Without a Twitch account, a "Connect Twitch" line replaces only the Twitch sections, so the YouTube section and Activity feed still work.
 
 Older releases and downloads: [GitHub Releases](https://github.com/smitht06/red-chattersyn/releases).
 <!-- release-notes:end -->

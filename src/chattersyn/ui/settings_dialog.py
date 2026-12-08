@@ -78,7 +78,7 @@ HOTKEY_LABELS = {
     "zoom_in": "Zoom in",
     "zoom_out": "Zoom out",
     "zoom_reset": "Reset zoom",
-    "toggle_dashboard": "Twitch Dashboard",
+    "toggle_dashboard": "Dashboard",
 }
 
 _NAV_STYLE = """

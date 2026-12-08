@@ -35,6 +35,7 @@ QUOTA = {
     "insert": 20,
     "meta": 1,  # videos/channels/playlistItems/search
     "ban": 200,  # liveChatBans insert/delete
+    "update": 50,  # videos.update (the dashboard's title/category save)
 }
 
 # Reasons that mean the user's API key itself is unusable (bad, expired, restricted,
@@ -191,6 +192,9 @@ class YouTubeApi:
     async def _post(self, path: str, params: dict, body: dict, units: int) -> dict:
         return await self._request("POST", path, params, units, body=body)
 
+    async def _put(self, path: str, params: dict, body: dict, units: int) -> dict:
+        return await self._request("PUT", path, params, units, body=body)
+
     async def _delete(self, path: str, params: dict, units: int) -> dict:
         return await self._request("DELETE", path, params, units)
 
@@ -230,7 +234,8 @@ class YouTubeApi:
         try:
             return await self._get(
                 "/videos",
-                {"part": "liveStreamingDetails,snippet", "id": video_id},
+                # statistics (likes) rides on the same 1-unit read.
+                {"part": "liveStreamingDetails,snippet,statistics", "id": video_id},
                 QUOTA["meta"],
                 public=True, signin=signin,
             )
@@ -310,6 +315,23 @@ class YouTubeApi:
              "channelId": channel_id, "maxResults": "25"},
             QUOTA["meta"], public=True,
         )).get("items", [])
+
+    async def video_categories(self, region: str, hl: str) -> list[dict]:
+        """videoCategories.list for `region`, names in `hl` (YouTube answers in
+        English when it lacks that language). 1 unit, public."""
+        return (await self._get(
+            "/videoCategories",
+            {"part": "snippet", "regionCode": region, "hl": hl},
+            QUOTA["meta"], public=True,
+        )).get("items", [])
+
+    async def update_video_snippet(self, video_id: str, snippet: dict) -> dict:
+        """videos.update part=snippet: replaces the WHOLE snippet (title and
+        categoryId required; description/tags not sent are cleared), so the
+        caller sends the current snippet back with its edits. 50 units, sign-in."""
+        return await self._put(
+            "/videos", {"part": "snippet"}, {"id": video_id, "snippet": snippet},
+            QUOTA["update"])
 
     async def channels_mine(self) -> dict:
         """channels.list mine=true: the authorized account's own channel."""

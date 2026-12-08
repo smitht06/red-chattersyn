@@ -2,13 +2,15 @@
 
 ## Purpose
 
-Gives streamers and their moderators a Twitch dashboard inside ChatterSyn, beside the
-chat: the channel's live state, its title and category, quick actions and an activity
-feed, in a panel that can be hidden or detached into its own window.
+Gives streamers and their moderators a dashboard inside ChatterSyn, beside the chat:
+the Twitch channel's live state, its title and category, quick actions, and an activity
+feed of Twitch and YouTube events, in a panel that can be hidden or detached into its
+own window. The panel's YouTube section and YouTube feed events are specified in the
+youtube-dashboard capability.
 
 Terms:
 
-- The **panel** is the Twitch dashboard panel. It is **docked** when it sits on the
+- The **panel** is the dashboard panel ("Dashboard"). It is **docked** when it sits on the
   right side of the main window and **detached** when it is its own window.
 - The **shown channel** is the Twitch channel of the current tab (a tab has at most
   one).
@@ -17,12 +19,14 @@ Terms:
   moderator in that channel (Twitch sends this on joining and after each message the
   user sends).
 - The **panel header** is the panel's top row (see "Panel header").
-- The **sections**, top to bottom: **Stream info**, **Quick actions**, **Activity
-  feed**.
+- The **sections**, top to bottom: **Stream info**, **Quick actions**, **YouTube**
+  (see youtube-dashboard), **Activity feed**; a tab shows only the ones it has (see
+  "The panel follows the current tab").
 - A **status line** is the one-line result message inside a section (see "Action
   results").
 - The **header button** is the dashboard button in a tab header.
-- The **feed events** and the **feed text** of each, with the entry's user:
+- The Twitch **feed events** and the **feed text** of each, with the entry's user
+  (YouTube's are in the youtube-dashboard spec):
   - new sub: "subscribed (Tier N)", or "subscribed with Prime"; the subscriber
   - resub: "resubscribed, M months"; the subscriber
   - single gift: "gifted a sub to <recipient>"; the gifter ("Anonymous" when
@@ -46,11 +50,12 @@ Terms:
 ## Requirements
 
 ### Requirement: Showing and hiding the panel
-The View menu item "Twitch Dashboard" (checkable), the hotkey (default Ctrl+D,
-rebindable in Settings like the other hotkeys) and the header button SHALL each show
-the panel when it is hidden and hide it when it is shown. Hiding SHALL remove the
-panel entirely, so the chat takes the full width. The menu item's check mark and the
-header button's highlight SHALL show whether the panel is shown, docked or detached.
+The View menu item "Dashboard" (checkable), the hotkey (default Ctrl+D, named
+"Dashboard" and rebindable in Settings like the other hotkeys) and the header button
+SHALL each show the panel when it is hidden and hide it when it is shown. Hiding SHALL
+remove the panel entirely, so the chat takes the full width. The menu item's check
+mark and the header button's highlight SHALL show whether the panel is shown, docked or
+detached.
 
 #### Scenario: TDB-2 hotkey shows the panel docked
 - **WHEN** the panel is hidden and the user presses Ctrl+D
@@ -63,8 +68,14 @@ header button's highlight SHALL show whether the panel is shown, docked or detac
   is unchecked and the header button is not highlighted
 
 #### Scenario: TDB-4 rebinding the hotkey
-- **WHEN** the user binds Twitch Dashboard to Ctrl+Shift+D in Settings and presses it
+- **WHEN** the user binds Dashboard to Ctrl+Shift+D in Settings and presses it
 - **THEN** the panel is shown or hidden, and Ctrl+D no longer does that
+
+#### Scenario: YDB-56 binding kept after the rename
+- **WHEN** the user had bound the hotkey to Ctrl+Shift+D under its old name "Twitch
+  Dashboard" and updates ChatterSyn
+- **THEN** Settings lists it as "Dashboard" with Ctrl+Shift+D, and Ctrl+Shift+D still
+  shows or hides the panel
 
 ### Requirement: Hotkey in the detached window
 The dashboard hotkey SHALL also work while the detached window has focus; the other
@@ -79,35 +90,49 @@ hotkeys SHALL NOT.
 - **THEN** no new tab opens
 
 ### Requirement: Dashboard button in the tab header
-Every tab header SHALL have a dashboard button at its right end. On a tab with no
-Twitch channel the button SHALL be greyed out with a tooltip saying the tab has no
-Twitch channel. The button's accessible name SHALL be "Twitch Dashboard".
+Every tab header SHALL have a dashboard button at its right end, enabled on every tab,
+whether the tab has a Twitch channel, a YouTube chat or both. Its tooltip SHALL be
+"Dashboard" followed by the hotkey in brackets when one is bound, and its accessible
+name SHALL be "Dashboard".
 
 #### Scenario: TDB-5 YouTube-only tab
-- **WHEN** the current tab has no Twitch channel
-- **THEN** its header button is greyed out with a tooltip saying the tab has no
-  Twitch channel, and the menu item and hotkey still show or hide the panel
+- **WHEN** the current tab has only a YouTube chat
+- **THEN** its header button is enabled and shows or hides the panel like on any
+  other tab
 
 #### Scenario: TDB-6 screen reader name
 - **WHEN** a screen reader reads the header button
-- **THEN** it reads "Twitch Dashboard"
+- **THEN** it reads "Dashboard"
+
+#### Scenario: YDB-1 tooltip
+- **WHEN** the hotkey is Ctrl+D and the user hovers over the header button
+- **THEN** the tooltip reads "Dashboard (Ctrl+D)"
 
 ### Requirement: Panel header
-The panel header SHALL show "Twitch Dashboard — <shown channel>" ("Twitch Dashboard"
-when there is none), a Detach button (Attach while detached) and a ✕ that hides the
-panel like the toggle. The panel header SHALL stay visible in every state of the
-panel, including the "Connect Twitch" and "no Twitch channel" messages. The user
+The panel header SHALL show "Dashboard — <name>", where the name is the tab's Twitch
+channel, or on a tab without one the YouTube channel's name ("Dashboard" while no name
+is known), a Detach button (Attach while detached) and a ✕ that hides the panel like
+the toggle. The panel header SHALL stay visible in every state of the panel. The user
 SHALL be able to change the docked width by dragging the panel's edge, down to a
 minimum of 260 px.
 
 #### Scenario: TDB-55 header contents
 - **WHEN** the panel is docked and shows channel "alice"
-- **THEN** its header shows "Twitch Dashboard — alice", Detach and ✕
+- **THEN** its header shows "Dashboard — alice", Detach and ✕
 
 #### Scenario: TDB-56 ✕ hides
 - **WHEN** the user clicks the panel header's ✕
 - **THEN** the panel is hidden exactly as with the hotkey, and the menu item is
   unchecked
+
+#### Scenario: YDB-2 dual tab header
+- **WHEN** the current tab has Twitch channel "alice" and a YouTube chat of the
+  YouTube channel "Alice Live"
+- **THEN** the panel header shows "Dashboard — alice"
+
+#### Scenario: YDB-3 YouTube-only header
+- **WHEN** the current tab has only a YouTube chat of the YouTube channel "Alice Live"
+- **THEN** the panel header shows "Dashboard — Alice Live"
 
 ### Requirement: Detaching and attaching
 Detach SHALL move the panel into its own window titled like the panel header. That
@@ -139,8 +164,7 @@ showing it again SHALL bring the window back detached.
 #### Scenario: TDB-11 window title follows the tab
 - **WHEN** the panel is detached and the user switches from a tab for channel "alice"
   to a tab for channel "bob"
-- **THEN** the window title changes from "Twitch Dashboard — alice" to
-  "Twitch Dashboard — bob"
+- **THEN** the window title changes from "Dashboard — alice" to "Dashboard — bob"
 
 ### Requirement: Remembered layout
 ChatterSyn SHALL remember across restarts whether the panel is shown, its docked
@@ -167,10 +191,11 @@ The first time the panel is shown it SHALL be about 320 px wide.
 - **THEN** it is docked and about 320 px wide
 
 ### Requirement: The panel follows the current tab
-The panel SHALL show the shown channel's information, controls and feed, and SHALL
-switch to the new tab's channel when the user changes tabs. Tabs with the same Twitch
-channel SHALL show the same feed. When the current tab has no Twitch channel the panel
-SHALL show only the panel header and the message "This tab has no Twitch channel."
+The panel SHALL show the current tab's information, controls and feed, and SHALL
+switch to the new tab's when the user changes tabs. Stream info and Quick actions SHALL
+appear only when the tab has a Twitch channel, the YouTube section only when it has a
+YouTube chat, and the Activity feed on every tab. Tabs with the same Twitch channel
+SHALL show the same Twitch information.
 
 #### Scenario: TDB-16 switching tabs
 - **WHEN** the panel is shown for channel "alice" and the user switches to a tab for
@@ -179,33 +204,58 @@ SHALL show only the panel header and the message "This tab has no Twitch channel
 
 #### Scenario: TDB-17 tab without Twitch
 - **WHEN** the user switches to a tab that has only a YouTube chat
-- **THEN** the panel shows its header and "This tab has no Twitch channel." and
-  nothing else
+- **THEN** the panel shows the YouTube section and the Activity feed, and no Stream
+  info or Quick actions
+
+#### Scenario: YDB-4 tab without YouTube
+- **WHEN** the user switches to a tab that has only a Twitch channel
+- **THEN** the panel shows Stream info, Quick actions and the Activity feed, and no
+  YouTube section
+
+#### Scenario: YDB-5 dual tab
+- **WHEN** the user switches to a tab with a Twitch channel and a YouTube chat
+- **THEN** the panel shows Stream info, Quick actions, the YouTube section and the
+  Activity feed
 
 ### Requirement: Without a Twitch account
-When no Twitch account is connected the panel SHALL show only the panel header and
-the message "Connect your Twitch account to use the dashboard." with the link
-"Connect Twitch", whatever the current tab is. Once an account is connected the panel
-SHALL show the shown channel without a restart.
+When no Twitch account is connected and the current tab has a Twitch channel, the
+panel SHALL show, in place of Stream info and Quick actions, the message "Connect your
+Twitch account to use the Twitch sections." with the link "Connect Twitch"; the
+YouTube section and the Activity feed SHALL show as usual. Once an account is
+connected the panel SHALL show Stream info and Quick actions without a restart.
 
 #### Scenario: TDB-18 no account
 - **WHEN** the panel is shown, no Twitch account is connected and the current tab has
   only a YouTube chat
-- **THEN** it shows only its header, the message and the "Connect Twitch" link
+- **THEN** it shows the YouTube section and the Activity feed, and no "Connect Twitch"
+  message
 
 #### Scenario: TDB-19 after connecting
 - **WHEN** the user connects a Twitch account while the panel shows the "Connect
   Twitch" message
-- **THEN** the panel shows the shown channel's sections without a restart
+- **THEN** the panel shows Stream info and Quick actions in its place without a
+  restart
+
+#### Scenario: YDB-6 no account on a dual tab
+- **WHEN** no Twitch account is connected and the current tab has Twitch channel
+  "alice" and a YouTube chat
+- **THEN** the panel shows the "Connect Twitch" message where Stream info and Quick
+  actions would be, followed by the YouTube section and the Activity feed
 
 ### Requirement: Sections
-The panel SHALL show its three sections in the order Stream info, Quick actions,
-Activity feed. Clicking a section's header SHALL fold or unfold it. The Activity feed
-SHALL take all height the other sections leave.
+The panel SHALL show its sections in the order Stream info, Quick actions, YouTube,
+Activity feed, leaving out those the current tab does not have. Clicking a section's
+header SHALL fold or unfold it. The Activity feed SHALL take all height the other
+sections leave.
 
 #### Scenario: TDB-20 folding a section
 - **WHEN** the user clicks the Quick actions header
 - **THEN** its controls are hidden, its header stays, and the Activity feed grows into
+  the freed height
+
+#### Scenario: YDB-7 folding the YouTube section
+- **WHEN** the user clicks the YouTube section's header
+- **THEN** its contents are hidden, its header stays, and the Activity feed grows into
   the freed height
 
 ### Requirement: Stream info
@@ -504,11 +554,13 @@ dismisses it with its ✕, and SHALL give Twitch's reason when Twitch gives one.
 - **THEN** no row is added to the tab's chat
 
 ### Requirement: Activity feed
-The Activity feed SHALL list the shown channel's feed events as they arrive in chat,
-newest at the top. Each entry SHALL show the time (in the chat's timestamp format), the
-entry's user and the feed text.
-These events SHALL still appear in the chat as before. Clicking an entry SHALL open
-its user's card; an entry whose user is anonymous SHALL do nothing when clicked.
+The Activity feed SHALL list the current tab's feed events, from its Twitch channel and
+its YouTube chat, ordered by each event's own time (the time Twitch or YouTube stamped
+on it), newest at the top. Each entry SHALL
+show the platform's logo (Twitch or YouTube), the event's time (in the chat's timestamp
+format), the entry's user and the feed text. These events SHALL still appear in the
+chat as before. Clicking an entry SHALL open its user's card; an anonymous entry SHALL
+do nothing.
 
 #### Scenario: TDB-50 sub arrives
 - **WHEN** a user resubscribes for 12 months in the shown channel
@@ -524,6 +576,18 @@ its user's card; an entry whose user is anonymous SHALL do nothing when clicked.
 - **WHEN** an anonymous user gifts a sub
 - **THEN** an entry for "Anonymous" appears, and clicking it does nothing
 
+#### Scenario: YDB-8 both platforms in one feed
+- **WHEN** on a tab with Twitch channel "alice" and a YouTube chat, "dave" cheers 100
+  bits and then "Erin" sends a $5.00 Super Chat
+- **THEN** the feed shows Erin's entry with the YouTube logo above dave's entry with
+  the Twitch logo
+
+#### Scenario: YDB-43 late arrival keeps its time
+- **WHEN** a Super Chat sent at 20:00:05 reaches ChatterSyn after a cheer sent at
+  20:00:10
+- **THEN** the cheer's entry is above the Super Chat's, and the Super Chat's entry
+  shows 20:00:05
+
 ### Requirement: Gift bombs in the feed
 A gift bomb SHALL appear as one entry, "<gifter> gifted <N> subs". The individual gifts
 Twitch sends for that bomb SHALL NOT get entries of their own.
@@ -537,9 +601,11 @@ Twitch sends for that bomb SHALL NOT get entries of their own.
 - **THEN** carol's user card opens, the same card as clicking carol's name in chat
 
 ### Requirement: Feed history
-Each Twitch channel SHALL keep its own feed of its last 200 entries while ChatterSyn
-runs, and SHALL record each event once, however many tabs show that channel. Feeds
-SHALL NOT be saved, so they start empty after a restart.
+Each Twitch channel and each YouTube channel SHALL keep its own feed of its 200 newest
+entries by own time while ChatterSyn runs, and SHALL record each event once, however many tabs show
+it (a YouTube event by its YouTube message id). A tab's feed SHALL show the entries of
+its Twitch channel and of its YouTube stream's channel together. Feeds SHALL NOT be
+saved, so they start empty after a restart.
 
 #### Scenario: TDB-66 two tabs, one channel
 - **WHEN** two tabs show channel "alice" and a sub arrives there
@@ -557,6 +623,21 @@ SHALL NOT be saved, so they start empty after a restart.
 #### Scenario: TDB-53 restart
 - **WHEN** ChatterSyn is restarted
 - **THEN** every feed starts empty
+
+#### Scenario: YDB-9 separate limits
+- **WHEN** a dual tab's Twitch channel has 200 entries and its YouTube channel's 201st
+  event arrives
+- **THEN** the YouTube channel's oldest entry is dropped, the Twitch channel keeps its
+  200 entries, and the tab's feed shows 400 entries
+
+#### Scenario: YDB-44 two tabs, one YouTube chat
+- **WHEN** two tabs follow the same YouTube stream and a Super Chat arrives there
+- **THEN** the YouTube channel's feed gains one entry, seen from either tab
+
+#### Scenario: YDB-45 next stream continues the feed
+- **WHEN** a tab follows a YouTube channel whose stream ends and whose next stream
+  starts
+- **THEN** the feed keeps the first stream's entries and adds the next stream's
 
 ### Requirement: EventSub entries in the feed
 The Activity feed SHALL also list the shown channel's EventSub events (twitch-eventsub
