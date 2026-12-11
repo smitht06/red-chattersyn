@@ -6,7 +6,8 @@ import types
 
 import pytest
 from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QDialog, QWidget
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox, QWidget
 
 from chattersyn.config.settings import Settings
 from chattersyn.ui.main_window import MainWindow
@@ -211,7 +212,9 @@ class _FakeYouTubeAuth:
         return self._configured
 
 
-def _route(win, monkeypatch, configured: bool) -> list:
+def _prepare(win, monkeypatch, configured: bool, answer: bool | None = None) -> list:
+    """Fake YouTube account state; `answer` fakes the App Store YouTube message
+    (True = "Use Own Google Client…", False = "Close") and records it."""
     calls: list = []
     win._youtube = types.SimpleNamespace(auth=_FakeYouTubeAuth(configured))
     monkeypatch.setattr(win, "_use_own_youtube_client", lambda: calls.append("file dialog"))
@@ -220,6 +223,16 @@ def _route(win, monkeypatch, configured: bool) -> list:
         calls.append(("sign in", path))
 
     monkeypatch.setattr(win, "_run_youtube_auth", fake_run)
+    if answer is not None:
+        from chattersyn.ui import app_store_youtube
+
+        monkeypatch.setattr(app_store_youtube, "ask_use_own_client",
+                            lambda parent: calls.append("message") or answer)
+    return calls
+
+
+def _route(win, monkeypatch, configured: bool, answer: bool | None = None) -> list:
+    calls = _prepare(win, monkeypatch, configured, answer)
     win._connect_youtube()
     return calls
 
@@ -234,6 +247,114 @@ async def test_connect_youtube_without_any_client_asks_for_client_secrets(win, m
     calls = _route(win, monkeypatch, configured=False)
     await asyncio.sleep(0)
     assert calls == ["file dialog"]
+
+
+# -- App Store build: the App Store YouTube message --------------------------------------
+
+APP_STORE_MESSAGE = (
+    "YouTube sign-in isn't in the App Store version yet — it's coming in an update. "
+    "Until then, you can read public YouTube chats with your own Data API key, or sign "
+    "in through your own Google Cloud project."
+)
+
+
+async def test_app_store_without_client_shows_message(win, monkeypatch, app_store):
+    """MAS-15: File → Connect YouTube Account… shows the message, and nothing starts."""
+    calls = _prepare(win, monkeypatch, configured=False, answer=False)
+    action = next(a for a in win.findChildren(QAction) if a.text() == "Connect YouTube Account…")
+    action.trigger()
+    await asyncio.sleep(0)
+    assert calls == ["message"]
+
+
+async def test_app_store_every_entry_point_shows_message(win, monkeypatch, tmp_path, app_store):
+    """MAS-15: the Dashboard's and Settings → Accounts' Connect buttons show it too."""
+    from chattersyn.ui import dashboard_controller as dc
+    from chattersyn.ui.settings_dialog import SettingsDialog
+
+    calls = _prepare(win, monkeypatch, configured=False, answer=False)
+    dc._state(win)  # wires the Dashboard's signals
+    win._dashboard_host.panel.youtube.connect_clicked.emit()
+    dialog = SettingsDialog(Settings({}), tmp_path, connect_youtube=win._connect_youtube)
+    try:
+        dialog._on_connect_youtube()  # Settings → Accounts → YouTube "Connect Account…"
+        await asyncio.sleep(0)
+        assert calls == ["message", "message"]
+    finally:
+        dialog.deleteLater()
+
+
+async def test_app_store_closed_message_keeps_settings_status(win, monkeypatch, tmp_path,
+                                                              app_store):
+    """MAS-15: closing the message starts no sign-in, so the status doesn't claim one."""
+    from chattersyn.ui.settings_dialog import SettingsDialog
+
+    _prepare(win, monkeypatch, configured=False, answer=False)
+    dialog = SettingsDialog(Settings({}), tmp_path, connect_youtube=win._connect_youtube)
+    try:
+        dialog._on_connect_youtube()
+        assert dialog._youtube_status_label.text() == "Not connected"
+    finally:
+        dialog.deleteLater()
+
+
+async def test_app_store_message_button_opens_picker(win, monkeypatch, app_store):
+    """MAS-16."""
+    calls = _route(win, monkeypatch, configured=False, answer=True)
+    await asyncio.sleep(0)
+    assert calls == ["message", "file dialog"]
+
+
+async def test_app_store_with_saved_client_signs_in(win, monkeypatch, app_store):
+    """MAS-17: an own client is saved: Google sign-in starts, no message."""
+    calls = _route(win, monkeypatch, configured=True, answer=False)
+    await asyncio.sleep(0)
+    assert calls == [("sign in", None)]
+
+
+def test_app_store_message_box(qapp):
+    """MAS-15: the message's text and its two buttons."""
+    from chattersyn.ui import app_store_youtube
+
+    box = app_store_youtube.message_box(None)
+    try:
+        assert box.text() == APP_STORE_MESSAGE
+        roles = {b.text(): box.buttonRole(b) for b in box.buttons()}
+        assert roles == {"Use Own Google Client…": QMessageBox.ButtonRole.AcceptRole,
+                         "Close": QMessageBox.ButtonRole.RejectRole}
+    finally:
+        box.deleteLater()
+
+
+@pytest.mark.parametrize(("pressed", "expected"),
+                         [("Use Own Google Client…", True), ("Close", False)])
+def test_app_store_message_answer(qapp, monkeypatch, pressed, expected):
+    """MAS-16: only "Use Own Google Client…" goes on to the picker."""
+    from chattersyn.ui import app_store_youtube
+
+    def press(box):
+        next(b for b in box.buttons() if b.text() == pressed).click()
+        return 0
+
+    monkeypatch.setattr(QMessageBox, "exec", press)
+    assert app_store_youtube.ask_use_own_client(None) is expected
+
+
+async def test_app_store_own_client_button_signs_in_with_picked_file(win, monkeypatch,
+                                                                     app_store):
+    """MAS-12: Use Own Google Client… → the picked client_secrets.json → Google sign-in."""
+    calls = []
+    win._youtube = types.SimpleNamespace(auth=_FakeYouTubeAuth(False))
+    monkeypatch.setattr(QFileDialog, "getOpenFileName",
+                        lambda *args, **kwargs: ("/x/client_secrets.json", "JSON files (*.json)"))
+
+    async def fake_run(path):
+        calls.append(("sign in", path))
+
+    monkeypatch.setattr(win, "_run_youtube_auth", fake_run)
+    win._use_own_youtube_client()
+    await asyncio.sleep(0)
+    assert calls == [("sign in", "/x/client_secrets.json")]
 
 
 async def test_load_problem_shown_at_start(qapp, qsettings):

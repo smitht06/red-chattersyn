@@ -80,6 +80,7 @@ from ..services.youtube.service import (
     YoutubeState,
 )
 from . import (
+    app_store_youtube,
     dashboard_controller,
     eventsub_controller,
     pin_controller,
@@ -1730,22 +1731,31 @@ class MainWindow(QMainWindow):
 
     # -- YouTube account ---------------------------------------------------------------------
 
-    def _connect_youtube(self) -> None:
+    def _connect_youtube(self) -> bool:
+        """Every Connect YouTube (File menu, welcome panel, Dashboard, Settings).
+        True when a Google sign-in started."""
         if self._youtube is None:
-            return
+            return False
         if not self._youtube.auth.configured():
-            # A build without the built-in Google client: bring your own.
-            self._use_own_youtube_client()
-            return
+            # No client at all: the App Store build (no built-in client yet) first
+            # explains why; any build then asks for the user's own client.
+            if (edition.is_app_store()
+                    and not app_store_youtube.ask_use_own_client(self)):
+                return False
+            return bool(self._use_own_youtube_client())
         spawn(self._run_youtube_auth(None))
+        return True
 
-    def _use_own_youtube_client(self) -> None:
+    def _use_own_youtube_client(self) -> bool:
+        """Pick a client_secrets.json and sign in with it; True when one was picked."""
         if self._youtube is None:
-            return
+            return False
         path, _ = QFileDialog.getOpenFileName(
             self, "Select client_secrets.json", "", "JSON files (*.json)")
-        if path:
-            spawn(self._run_youtube_auth(path))
+        if not path:
+            return False
+        spawn(self._run_youtube_auth(path))
+        return True
 
     async def _run_youtube_auth(self, path: str | None) -> None:
         """Google sign-in in the browser; ``path`` first loads the user's own

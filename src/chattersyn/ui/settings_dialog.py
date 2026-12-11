@@ -232,7 +232,7 @@ class SettingsDialog(QDialog):
         on_youtube_api_key: Callable[[str], None] | None = None,
         connect_twitch: Callable[[], bool] | None = None,
         disconnect_twitch: Callable[[], None] | None = None,
-        connect_youtube: Callable[[], None] | None = None,
+        connect_youtube: Callable[[], bool] | None = None,
         disconnect_youtube: Callable[[], None] | None = None,
         use_own_youtube_client: Callable[[], None] | None = None,
         browser_source_status: str = "Off.",
@@ -1050,8 +1050,9 @@ class SettingsDialog(QDialog):
             self.set_twitch_status("Not connected")
 
     def _on_connect_youtube(self) -> None:
-        if self._connect_youtube is not None:
-            self._connect_youtube()
+        # Like Twitch: only a started sign-in (True) changes the status, not the
+        # App Store YouTube message or a cancelled client_secrets.json picker.
+        if self._connect_youtube is not None and self._connect_youtube():
             self.set_youtube_status("Sign-in started — complete it in your browser…")
 
     def _on_use_own_youtube_client(self) -> None:
