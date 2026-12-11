@@ -156,7 +156,10 @@ delete it) and that `git status --short` lists it again.
 
 1. Start `uv run python scripts/release_tools.py watch vX.Y.ZrcN` unsandboxed
    with `run_in_background`. Tell the developer it's running (up to ~45 min)
-   and wait for the notification instead of polling.
+   and wait for the notification instead of polling. The run includes the
+   **app-store job**: for an rc it uploads the build to App Store Connect for
+   TestFlight (internal testers get it once Apple has processed it) and never
+   prepares an App Store version. Its notices print under its line.
 2. **Success:** run `uv run python scripts/release_tools.py verify X.Y.ZrcN`.
    For an rc it checks four things:
    - the 4 assets;
@@ -166,13 +169,18 @@ delete it) and that `git status --short` lists it again.
    APT and the tap can lag a few minutes. If only they lag, re-check in the
    background
    (`for i in 1 2 3 4 5; do uv run python scripts/release_tools.py verify X.Y.ZrcN && break; sleep 120; done`).
+   verify also prints the app-store job's notices: "App Store upload" means
+   the rc is on TestFlight; "App Store skipped" (Apple secrets missing) is
+   information. An rc never gets the Submit for Review reminder. A failed
+   app-store job makes verify exit 1 while it still reports the other three.
 3. **Failure:** name the failed job(s) from the run URL, check the README's
    "Releasing" section for known causes, and **ask before** rewriting a
    published tag or re-running CI.
 
 ## 12. Wrap up
 
-Report the version, the commit, CI per job, and where it landed. Paste the
+Report the version, the commit, CI per job, and where it landed (including
+the TestFlight upload). Paste the
 approved notes for its GitHub release page (Releases → `vX.Y.ZrcN` → Edit).
 Then explain the next step:
 - **Another rc:** run `/prerelease` again (defaults to `rcN+1`).
