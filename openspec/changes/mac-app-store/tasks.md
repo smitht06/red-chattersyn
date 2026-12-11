@@ -63,7 +63,7 @@ distribution, public-docs); decisions in openspec/changes/mac-app-store/design.m
 
 ## 1. App Store edition in the app
 
-- [ ] 1.1 Edition switch, own Keychain service, fixed chat-log folder, no built-in Google client — verify: QT_QPA_PLATFORM=offscreen uv run pytest -q tests/test_edition.py tests/test_secrets.py tests/test_logger.py tests/test_youtube_auth.py tests/test_youtube_service.py passes
+- [x] 1.1 Edition switch, own Keychain service, fixed chat-log folder, no built-in Google client — verify: QT_QPA_PLATFORM=offscreen uv run pytest -q tests/test_edition.py tests/test_secrets.py tests/test_logger.py tests/test_youtube_auth.py tests/test_youtube_service.py passes
 
 Covers: MAS-8, MAS-9, MAS-10, MAS-11, MAS-13, MAS-14 · Test: scenario-first
 
