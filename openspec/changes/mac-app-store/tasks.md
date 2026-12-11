@@ -715,7 +715,7 @@ Interfaces:
    "Last updated" set to the day this task is done.
 4. Run the verify command. Expected: PASS.
 
-- [ ] 4.2 Listing kit, review notes and screenshots — verify: uv run pytest -q tests/test_appstore_listing.py passes
+- [x] 4.2 Listing kit, review notes and screenshots — verify: uv run pytest -q tests/test_appstore_listing.py passes
 
 Covers: MAS-49, MAS-50, MAS-51, MAS-52, MAS-53, MAS-54, MAS-55, MAS-56, MAS-57, MAS-58 · Test: scenario-first
 
