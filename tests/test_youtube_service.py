@@ -729,6 +729,36 @@ async def test_api_key_reads_from_secrets_store(service):
     assert svc.can_read()
 
 
+async def test_app_store_api_key_from_its_store(tmp_path, app_store):
+    """MAS-13: the key saved in the App Store build's own Keychain entries is read."""
+    from chattersyn.config.secrets import SecretsStore
+
+    class MemoryKeyring:
+        def __init__(self):
+            self.data = {}
+
+        def get_password(self, service, key):
+            return self.data.get((service, key))
+
+        def set_password(self, service, key, value):
+            self.data[(service, key)] = value
+
+        def delete_password(self, service, key):
+            self.data.pop((service, key), None)
+
+    keyring = MemoryKeyring()
+    store = SecretsStore(tmp_path)
+    store._keyring = keyring
+    store.set("youtube_api_key", "KEY")
+    svc = YouTubeService(Settings({}), store)
+    try:
+        assert svc._api_key == "KEY"
+        assert svc.can_read()
+        assert keyring.data == {("net.redcyberdragon.ChatterSyn", "youtube_api_key"): "KEY"}
+    finally:
+        await svc.stop()
+
+
 async def test_legacy_settings_api_key_migrates_to_store(tmp_path):
     """A pre-keyring plain-text key in settings.json is moved into the store
     and blanked on disk at first service construction."""

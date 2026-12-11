@@ -171,6 +171,27 @@ def test_nothing_configured_without_any_client(no_builtin_client):
     assert not auth.uses_builtin_client()
 
 
+def test_app_store_has_no_builtin_client(app_store, builtin_client):
+    """MAS-14: the App Store build never falls back to the relay's client."""
+    assert auth_module.builtin_client_config() is None
+    auth = YouTubeAuth(None, DictStore())
+    assert not auth.configured()
+    assert not auth.uses_builtin_client()
+
+
+async def test_app_store_own_client_skips_the_relay(fake_flow, app_store, builtin_client):
+    """MAS-14: signing in, and the saved grant later renewed, use Google's token URI."""
+    store = DictStore()
+    auth = YouTubeAuth(None, store)
+    auth.set_client_secrets(CLIENT_SECRETS)
+    await auth.begin_flow()
+    port = int(FakeFlow.last_config["redirect_uri"].rsplit(":", 1)[1])
+    await browser_get(f"http://localhost:{port}/?code=code-123&state=state-abc")
+    assert await auth.wait_for_code(timeout=2.0)
+    assert "chattersyn.redcyberdragon.net" not in json.dumps(FakeFlow.last_config["config"])
+    assert json.loads(store.data[TOKEN_KEY])["token_uri"] == "https://oauth2.googleapis.com/token"
+
+
 # -- loopback flow ----------------------------------------------------------------------
 
 

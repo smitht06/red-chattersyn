@@ -10,9 +10,19 @@ import os
 from collections.abc import Callable
 from pathlib import Path
 
+from .. import edition
+
 log = logging.getLogger(__name__)
 
 SERVICE = "red-chattersyn"
+# The App Store build keeps its own Keychain entries: it never reads, writes or
+# deletes the other builds' red-chattersyn entries (no Keychain prompt for them).
+APP_STORE_SERVICE = "net.redcyberdragon.ChatterSyn"
+
+
+def service_name() -> str:
+    """The Keychain service this build stores its sign-ins under."""
+    return APP_STORE_SERVICE if edition.is_app_store() else SERVICE
 
 
 class SecretsStore:
@@ -36,7 +46,7 @@ class SecretsStore:
     def get(self, key: str) -> str | None:
         if self._keyring is not None:
             try:
-                return self._keyring.get_password(SERVICE, key)
+                return self._keyring.get_password(service_name(), key)
             except Exception as exc:  # keyring errors -> fall through to file
                 log.warning("keyring get failed for %s: %s", key, exc)
         return self._file_get(key)
@@ -44,7 +54,7 @@ class SecretsStore:
     def set(self, key: str, value: str) -> None:
         if self._keyring is not None:
             try:
-                self._keyring.set_password(SERVICE, key, value)
+                self._keyring.set_password(service_name(), key, value)
             except Exception as exc:
                 log.warning("keyring set failed for %s: %s — using file fallback", key, exc)
             else:
@@ -68,7 +78,7 @@ class SecretsStore:
     def delete(self, key: str) -> None:
         if self._keyring is not None:
             with contextlib.suppress(Exception):
-                self._keyring.delete_password(SERVICE, key)
+                self._keyring.delete_password(service_name(), key)
         self._file_delete(key)
 
     def migrate_file_to_keyring(self) -> bool:
@@ -85,9 +95,9 @@ class SecretsStore:
             return False
         try:
             for key, value in entries.items():
-                self._keyring.set_password(SERVICE, key, value)
+                self._keyring.set_password(service_name(), key, value)
             for key, value in entries.items():
-                if self._keyring.get_password(SERVICE, key) != value:
+                if self._keyring.get_password(service_name(), key) != value:
                     raise RuntimeError(f"{key} did not read back from the keyring")
         except Exception as exc:
             log.warning("keeping %s: could not move it into the keyring (%s)", path, exc)

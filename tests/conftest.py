@@ -24,6 +24,14 @@ def qapp():
     yield app
 
 
+@pytest.fixture
+def app_store(monkeypatch):
+    """Run as the App Store build: the switch its bundle's runtime hook sets."""
+    from chattersyn import edition
+
+    monkeypatch.setattr(edition, "APP_STORE", True)
+
+
 @pytest.fixture(autouse=True)
 def _delete_leftover_windows(qapp):
     """Tests close() their MainWindows but never delete them, and lambdas on
