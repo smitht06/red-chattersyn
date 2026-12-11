@@ -254,7 +254,7 @@ Interfaces:
 
 ## 2. Sandboxed bundle
 
-- [ ] 2.1 App Store bundle: Info.plist, versions, entitlements, signing, checks and the local test build — verify: uv run pytest -q tests/test_appstore_bundle.py tests/test_gen_notices.py passes, and `uv run --group build python scripts/build.py --app-store` gives a sandboxed dist/appstore/ChatterSyn.app on this Mac
+- [x] 2.1 App Store bundle: Info.plist, versions, entitlements, signing, checks and the local test build — verify: uv run pytest -q tests/test_appstore_bundle.py tests/test_gen_notices.py passes, and `uv run --group build python scripts/build.py --app-store` gives a sandboxed dist/appstore/ChatterSyn.app on this Mac
 
 Covers: MAS-1, MAS-2, MAS-3, MAS-34, MAS-66, PRF-50, PRF-51, PRF-52 · Test: scenario-first
 
