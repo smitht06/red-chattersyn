@@ -790,7 +790,7 @@ Interfaces:
 
 ## 5. Release tools
 
-- [ ] 5.1 watch and verify report the App Store job; the release skills name it — verify: uv run pytest -q tests/test_release_tools.py passes
+- [x] 5.1 watch and verify report the App Store job; the release skills name it — verify: uv run pytest -q tests/test_release_tools.py passes
 
 Covers: MAS-59, MAS-60, MAS-61, MAS-62 · Test: scenario-first
 
