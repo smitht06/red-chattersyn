@@ -77,6 +77,21 @@ def test_privacy_policy_covers_this_release():
     assert updated != "1 November 2026"
 
 
+def test_privacy_app_store_section():
+    """MAS-71."""
+    page = _read("site/privacy.html")
+    match = re.search(r"<h2>([^<]*App Store[^<]*)</h2>(.*?)(?=<h2>)", page, flags=re.DOTALL)
+    assert match, "no App Store section"
+    section = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", match.group(2)))
+    assert "update check" in section
+    assert "~/Library/Containers/net.redcyberdragon.ChatterSyn" in section
+    assert "Keychain" in section and "net.redcyberdragon.ChatterSyn" in section.replace(
+        "~/Library/Containers/net.redcyberdragon.ChatterSyn", "")
+    assert "relay" in section
+    updated = re.search(r"Last updated: ([^<]+)<", page).group(1).strip()
+    assert updated not in ("1 November 2026", "30 November 2026")
+
+
 def test_youtube_daily_limit_note():
     """PRF-61."""
     for path in ("README.md", "site/index.html"):
