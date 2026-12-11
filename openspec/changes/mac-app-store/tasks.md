@@ -469,7 +469,7 @@ Interfaces:
 7. The `prepare-version` CLI prints one notice line each, exits 0 when there are only
    notices and 1 on AppStoreConnectError. Run the verify command. Expected: PASS.
 
-- [ ] 3.2 Setup checker for the Apple files — verify: uv run pytest -q tests/test_appstore_check.py passes
+- [x] 3.2 Setup checker for the Apple files — verify: uv run pytest -q tests/test_appstore_check.py passes
 
 Covers: MAS-41, MAS-42, MAS-43, MAS-44, MAS-45, MAS-46, MAS-47, MAS-48 · Test: scenario-first
 
