@@ -1,12 +1,18 @@
 """Release helpers: version bumps, CI watch loop, published-package checks
 (all network calls faked)."""
 
+import re
 from pathlib import Path
 
 import pytest
 from release_tools import (
+    APT_PACKAGES,
+    CASK,
     EXPECTED_ASSETS,
     REPO_API,
+    SUBMIT_REMINDER,
+    annotations_url,
+    appstore_report,
     apt_version,
     bump,
     cask_version,
@@ -14,6 +20,7 @@ from release_tools import (
     missing_assets,
     set_pyproject_version,
     verify,
+    verify_report,
     watch,
 )
 
@@ -225,3 +232,197 @@ def test_repo_metainfo_names_the_current_version():
 
     pyproject = tomllib.loads((METAINFO.parents[2] / "pyproject.toml").read_text())
     assert _newest_release(METAINFO.read_text())[0] == pyproject["project"]["version"]
+
+
+# -- App Store job (MAS-59..62) --------------------------------------------------------------
+
+CHECK_RUN = f"{REPO_API}/check-runs/77"
+
+
+def _store_job(status="completed", conclusion="success", steps=20):
+    return {"name": "app-store", "status": status, "conclusion": conclusion,
+            "check_run_url": CHECK_RUN, "html_url": "https://example/job/77",
+            "steps": [{"status": "completed"}] * steps}
+
+
+def _notice(title, message):
+    return {"annotation_level": "notice", "title": title, "message": message, "path": ".github"}
+
+
+UPLOAD = _notice("App Store upload", "Uploaded 0.10.17 build 530.1 (TestFlight)")
+PREPARED = _notice("App Store version", "Prepared 0.10.17")
+
+
+def _github(version, job, notes, *, tag_run=True):
+    """fetch_json for verify: the release, the tag's run, its jobs (`job` among them
+    unless None) and the app-store job's annotations."""
+    release = {"assets": [{"name": f"chattersyn-{version}-{s}"} for s in EXPECTED_ASSETS],
+               "prerelease": "rc" in version}
+
+    def fetch(url):
+        if url == f"{REPO_API}/releases/tags/v{version}":
+            return release
+        if url.endswith("/annotations"):
+            assert url == annotations_url(job) == f"{CHECK_RUN}/annotations"
+            return notes
+        if url == f"{REPO_API}/actions/runs/530/jobs":
+            other = {"name": "release", "status": "completed", "conclusion": "success"}
+            return {"jobs": [other] + ([job] if job else [])}
+        assert url.startswith(f"{REPO_API}/actions/runs?"), url
+        return {"workflow_runs": [{"id": 530, "head_branch": f"v{version}" if tag_run else "main",
+                                   "event": "push", "status": "completed",
+                                   "conclusion": "success"}]}
+    return fetch
+
+
+def _packages(apt, cask):
+    """fetch_text for verify, remembering which URLs it served."""
+    def fetch(url):
+        fetch.seen.append(url)
+        return f"Package: chattersyn\nVersion: {apt}\n" if url == APT_PACKAGES else f'  version "{cask}"\n'
+    fetch.seen = []
+    return fetch
+
+
+def test_watch_lists_app_store_job():
+    """MAS-59: the app-store job's state next to the other jobs, then its notices once
+    they exist."""
+    polls = {"n": 0}
+
+    def fetch(url):
+        done = polls["n"] >= 2
+        if url.endswith("/annotations"):
+            return [UPLOAD, PREPARED] if done else []
+        if "/jobs" in url:
+            return {"jobs": [
+                {"name": "build (ubuntu-latest)", "status": "completed", "conclusion": "success"},
+                _store_job() if done else _store_job("in_progress", None, 3),
+                {"name": "release", "status": "completed", "conclusion": "success"}]}
+        polls["n"] += 1
+        done = polls["n"] >= 2
+        return {"workflow_runs": [{"id": 530, "head_branch": "v0.10.17", "event": "push",
+                                   "status": "completed" if done else "in_progress",
+                                   "conclusion": "success" if done else None}]}
+
+    out: list[str] = []
+    assert watch("v0.10.17", fetch=fetch, sleep=lambda s: None, out=out.append) == 0
+    first, last = out[0].splitlines(), out[-1].splitlines()
+    assert "  build (ubuntu-latest): success" in first and "  app-store: in_progress" in first
+    assert not [line for line in first if line.startswith("    ")]  # no notices yet
+    at = last.index("  app-store: success")
+    assert last[at + 1:at + 4] == ["    App Store upload: Uploaded 0.10.17 build 530.1 (TestFlight)",
+                                   "    App Store version: Prepared 0.10.17",
+                                   "  release: success"]
+
+
+def test_watch_fetches_notices_only_when_the_job_changes():
+    """MAS-59: GitHub's public API allows 60 calls an hour, so the notices are read
+    again only when the app-store job's state or finished steps change."""
+    calls = {"runs": 0, "notes": 0}
+    jobs = [_store_job("in_progress", None, 3)] * 3 + [_store_job("in_progress", None, 9)] * 2
+
+    def fetch(url):
+        if url.endswith("/annotations"):
+            calls["notes"] += 1
+            return []
+        if "/jobs" in url:
+            return {"jobs": [jobs[min(calls["runs"], len(jobs)) - 1]]}
+        calls["runs"] += 1
+        done = calls["runs"] > len(jobs)
+        return {"workflow_runs": [{"id": 530, "head_branch": "v0.10.17", "event": "push",
+                                   "status": "completed" if done else "in_progress",
+                                   "conclusion": "failure" if done else None}]}
+
+    watch("v0.10.17", fetch=fetch, sleep=lambda s: None, out=lambda s: None)
+    assert calls["runs"] == 6 and calls["notes"] == 2
+
+
+def test_verify_stable_done():
+    """MAS-60: upload and version both reported, then the Submit for Review reminder."""
+    out: list[str] = []
+    code = verify_report("0.10.17", fetch_json=_github("0.10.17", _store_job(), [UPLOAD, PREPARED]),
+                         fetch_text=_packages("0.10.17", "0.10.17"), out=out.append)
+    assert code == 0
+    assert "App Store upload: Uploaded 0.10.17 build 530.1 (TestFlight)" in out
+    assert "App Store version: Prepared 0.10.17" in out
+    assert out[-1] == SUBMIT_REMINDER
+
+
+def test_verify_rc():
+    """MAS-61: a release candidate reports its TestFlight upload and never the Submit
+    reminder (rc tags never prepare a version)."""
+    upload = _notice("App Store upload", "Uploaded 0.10.17 build 531.1 (TestFlight)")
+    out: list[str] = []
+    code = verify_report("0.10.17rc1", fetch_json=_github("0.10.17rc1", _store_job(), [upload, PREPARED]),
+                         fetch_text=_packages("0.10.17~rc1", "0.10.17rc1"), out=out.append)
+    assert code == 0
+    assert "App Store upload: Uploaded 0.10.17 build 531.1 (TestFlight)" in out
+    assert SUBMIT_REMINDER not in out
+
+
+def test_verify_app_store_failed():
+    """MAS-62: a failed job is a problem (exit 1); the GitHub release, APT and Homebrew
+    are still checked and reported."""
+    packages = _packages("0.10.16", "0.10.17")
+    out: list[str] = []
+    code = verify_report("0.10.17", fetch_json=_github("0.10.17", _store_job("completed", "failure"), [UPLOAD]),
+                         fetch_text=packages, out=out.append)
+    assert code == 1
+    assert any(line.startswith("- App Store job failed") for line in out)
+    assert "- APT index is at 0.10.16, expected 0.10.17" in out
+    assert packages.seen == [APT_PACKAGES, CASK]
+    assert SUBMIT_REMINDER not in out
+
+
+def test_verify_skipped_secrets():
+    """MAS-21: with Apple secrets missing the job still succeeds; its notice is shown as
+    information."""
+    skipped = _notice("App Store skipped", "Missing Apple secrets: APPSTORE_API_KEY_ID")
+    out: list[str] = []
+    code = verify_report("0.10.17", fetch_json=_github("0.10.17", _store_job(), [skipped]),
+                         fetch_text=_packages("0.10.17", "0.10.17"), out=out.append)
+    assert code == 0
+    assert "App Store skipped: Missing Apple secrets: APPSTORE_API_KEY_ID" in out
+    assert SUBMIT_REMINDER not in out
+
+
+def test_verify_job_running_or_missing():
+    """MAS-20: the App Store job never holds up a release: still running, absent, or no
+    tag run found is information, not a problem."""
+    for job, tag_run, line in ((_store_job("in_progress", None), True, "App Store job still running"),
+                               (None, True, "No App Store job in this run"),
+                               (_store_job(), False, "No CI run found for v0.10.17")):
+        out: list[str] = []
+        code = verify_report("0.10.17", fetch_json=_github("0.10.17", job, [UPLOAD], tag_run=tag_run),
+                             fetch_text=_packages("0.10.17", "0.10.17"), out=out.append)
+        assert code == 0, line
+        assert line in out
+    info, problems = appstore_report("0.10.17", fetch_json=_github("0.10.17", None, []))
+    assert (info, problems) == (["No App Store job in this run"], [])
+
+
+def test_verify_notices_skip_warnings():
+    """MAS-59..62: only notices are reported, not GitHub's warnings."""
+    warning = {"annotation_level": "warning", "title": "", "message": "Node.js 20 is deprecated"}
+    info, problems = appstore_report("0.10.17", fetch_json=_github("0.10.17", _store_job(), [warning, UPLOAD]))
+    assert info == ["App Store upload: Uploaded 0.10.17 build 530.1 (TestFlight)"] and problems == []
+
+
+def test_notice_titles_match_the_ci_job():
+    """The titles release_tools reads are the ones the app-store job writes."""
+    import appstore_ci
+    import release_tools
+
+    assert release_tools.VERSION_NOTICE == appstore_ci.VERSION_NOTICE
+    workflow = (Path(__file__).resolve().parent.parent / ".github" / "workflows" / "build.yml").read_text()
+    assert "::notice title=App Store upload::" in workflow
+
+
+def test_release_skills_name_the_app_store_step():
+    """The requirement of MAS-59: /release and /prerelease name the App Store step."""
+    skills = Path(__file__).resolve().parent.parent / ".claude" / "skills"
+    release = re.sub(r"\s+", " ", (skills / "release" / "SKILL.md").read_text(encoding="utf-8"))
+    prerelease = re.sub(r"\s+", " ", (skills / "prerelease" / "SKILL.md").read_text(encoding="utf-8"))
+    for text in (release, prerelease):
+        assert "app-store job" in text and "TestFlight" in text
+    assert "Submit for Review" in release and "about 80 minutes" in release

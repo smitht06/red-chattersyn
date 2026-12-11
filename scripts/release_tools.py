@@ -10,16 +10,21 @@ Usage::
     release_tools.py verify X.Y.Z
 
 ``watch`` follows the GitHub Actions run of a pushed tag (build → release →
-apt-repo + homebrew) until it finishes. It prints each job state change and
-exits 0 on success, 1 on failure, 3 on timeout. ``verify`` checks that the
-version actually landed everywhere users get it: the GitHub release assets
-(and its pre-release flag), the APT index and the Homebrew cask. It exits 0
-when all three match. Release candidates (``X.Y.ZrcN``) are published to APT
-as ``X.Y.Z~rcN`` (see build_deb.debian_version).
+apt-repo + homebrew, and the app-store job) until it finishes. It prints each job
+state change, with the app-store job's notices under its line, and exits 0 on
+success, 1 on failure, 3 on timeout. ``verify`` checks that the version actually
+landed everywhere users get it: the GitHub release assets (and its pre-release
+flag), the APT index and the Homebrew cask. It also reports the tag run's app-store
+job: its notices (TestFlight upload, App Store version, skips), and a failed job as
+a problem. It exits 0 when everything matches, and on a stable tag whose App Store
+version was prepared it ends with the reminder to press Submit for Review.
+Release candidates (``X.Y.ZrcN``) are published to APT as ``X.Y.Z~rcN`` (see
+build_deb.debian_version).
 
-Everything reads public endpoints, so no ``gh`` CLI is needed. Unauthenticated
-GitHub API calls are capped at 60/hour, so ``watch`` polls slowly (default
-every 180 s, two calls per poll). Set GITHUB_TOKEN to raise the cap.
+Everything reads public endpoints, so no ``gh`` CLI and no App Store Connect key is
+needed. Unauthenticated GitHub API calls are capped at 60/hour, so ``watch`` polls
+slowly (default every 180 s, two calls per poll, plus one for the app-store job's
+notices when that job changes). Set GITHUB_TOKEN to raise the cap.
 """
 
 from __future__ import annotations
@@ -33,7 +38,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from build_deb import debian_version  # same directory: the .deb's own version mapping
@@ -42,6 +47,12 @@ ROOT = Path(__file__).resolve().parent.parent
 REPO_API = "https://api.github.com/repos/smitht06/red-chattersyn"
 APT_PACKAGES = "https://chattersyn-apt.pages.dev/dists/stable/main/binary-amd64/Packages"
 CASK = "https://raw.githubusercontent.com/smitht06/homebrew-chattersyn/main/Casks/chattersyn.rb"
+RUNS = f"{REPO_API}/actions/runs?event=push&per_page=20"
+# The Mac App Store job of build.yml and the notice title of a prepared version
+# (scripts/appstore_ci.py writes it; tests keep the two equal).
+APP_STORE_JOB = "app-store"
+VERSION_NOTICE = "App Store version"
+SUBMIT_REMINDER = "Next: press Submit for Review in App Store Connect — https://appstoreconnect.apple.com/apps"
 # Artifact suffixes the release job attaches (chattersyn-<version>-<suffix>).
 EXPECTED_ASSETS = (
     "linux-x86_64.deb", "linux-x86_64.tar.gz", "linux-x86_64.flatpak",
@@ -126,6 +137,10 @@ def get_json(url: str):
     return json.loads(http_get(url))
 
 
+def get_text(url: str) -> str:
+    return http_get(url).decode()
+
+
 def find_tag_run(runs: list[dict], tag: str) -> dict | None:
     """Newest push-triggered run for `tag` (a tag push's head_branch is the tag)."""
     for run in runs:
@@ -141,12 +156,37 @@ def run_outcome(run: dict) -> str:
     return "success" if run.get("conclusion") == "success" else "failure"
 
 
-def job_lines(jobs: list[dict]) -> list[str]:
+def job_lines(jobs: list[dict], notices: Sequence[str] = ()) -> list[str]:
+    """One line per job; `notices` (the app-store job's) go under that job's line."""
     lines = []
     for job in jobs:
         state = job.get("conclusion") or job.get("status") or "?"
         lines.append(f"  {job.get('name', '?')}: {state}")
+        if job.get("name") == APP_STORE_JOB:
+            lines += [f"    {notice}" for notice in notices]
     return lines
+
+
+def app_store_job(jobs: list[dict]) -> dict | None:
+    return next((job for job in jobs if job.get("name") == APP_STORE_JOB), None)
+
+
+def annotations_url(job: dict) -> str:
+    """The job's annotations: its ::notice:: lines, which the public API serves
+    (job summaries it doesn't)."""
+    return job["check_run_url"] + "/annotations"
+
+
+def notice_lines(annotations: list[dict]) -> list[str]:
+    """'<title>: <message>' for each notice, in order; GitHub's warnings are left out."""
+    return [f"{note['title']}: {note.get('message', '')}" if note.get("title") else note.get("message", "")
+            for note in annotations if note.get("annotation_level") == "notice"]
+
+
+def _job_progress(job: dict) -> tuple:
+    """What changes when the job moves on: its state and how many steps finished."""
+    done = sum(1 for step in job.get("steps") or [] if step.get("status") == "completed")
+    return job.get("status"), job.get("conclusion"), done
 
 
 def watch(tag: str, *, interval: float = 180, timeout: float = 4 * 3600,
@@ -156,16 +196,22 @@ def watch(tag: str, *, interval: float = 180, timeout: float = 4 * 3600,
           out=print) -> int:
     deadline = clock() + timeout
     last: list[str] | None = None
+    store_progress: tuple | None = None  # the app-store job when its notices were read
+    notices: list[str] = []
     while True:
         try:
-            runs = fetch(f"{REPO_API}/actions/runs?event=push&per_page=20")["workflow_runs"]
+            runs = fetch(RUNS)["workflow_runs"]
             run = find_tag_run(runs, tag)
             if run is None:
                 lines = [f"{tag}: no CI run yet (waiting for GitHub to start it)"]
             else:
                 jobs = fetch(f"{REPO_API}/actions/runs/{run['id']}/jobs")["jobs"]
+                store = app_store_job(jobs)
+                if store is not None and _job_progress(store) != store_progress:
+                    notices = notice_lines(fetch(annotations_url(store)))
+                    store_progress = _job_progress(store)
                 lines = [f"{tag}: run {run['id']} {run_outcome(run)} — {run.get('html_url', '')}"]
-                lines += job_lines(jobs)
+                lines += job_lines(jobs, notices)
         except (urllib.error.URLError, OSError, KeyError, ValueError) as exc:
             run, lines = None, [f"{tag}: GitHub API error ({exc}); retrying"]
         if lines != last:
@@ -202,7 +248,7 @@ def missing_assets(release: dict, version: str) -> list[str]:
 
 
 def verify(version: str, *, fetch_json: Callable[[str], object] = get_json,
-           fetch_text: Callable[[str], str] = lambda url: http_get(url).decode()) -> list[str]:
+           fetch_text: Callable[[str], str] = get_text) -> list[str]:
     """Problems found (empty = the release is fully published)."""
     problems: list[str] = []
     prerelease = is_prerelease(version)
@@ -227,6 +273,49 @@ def verify(version: str, *, fetch_json: Callable[[str], object] = get_json,
         if found != expected:
             problems.append(f"{label} is at {found or 'unknown'}, expected {expected}")
     return problems
+
+
+def appstore_report(version: str, *, fetch_json: Callable[[str], object] = get_json
+                    ) -> tuple[list[str], list[str]]:
+    """(information, problems) about the tag run's app-store job. Its notices are
+    information; a job still running, absent or not found never holds a release up,
+    while a job that ended without success is a problem."""
+    tag = f"v{version}"
+    try:
+        run = find_tag_run(fetch_json(RUNS)["workflow_runs"], tag)
+        if run is None:
+            return [f"No CI run found for {tag}"], []
+        job = app_store_job(fetch_json(f"{REPO_API}/actions/runs/{run['id']}/jobs")["jobs"])
+        if job is None:
+            return ["No App Store job in this run"], []
+        info = notice_lines(fetch_json(annotations_url(job)))
+    except (urllib.error.URLError, OSError, KeyError, TypeError, ValueError) as exc:
+        return [], [f"App Store job: GitHub API error ({exc})"]
+    if job.get("status") != "completed":
+        return [*info, "App Store job still running"], []
+    conclusion = job.get("conclusion") or "unknown"
+    if conclusion != "success":
+        state = "failed" if conclusion == "failure" else conclusion.replace("_", " ")
+        return info, [f"App Store job {state} — {job.get('html_url', '')}"]
+    return info, []
+
+
+def verify_report(version: str, *, fetch_json: Callable[[str], object] = get_json,
+                  fetch_text: Callable[[str], str] = get_text, out=print) -> int:
+    """`verify` for the CLI: the App Store job's information, every problem, the
+    verdict, and on a stable tag with a prepared version the Submit reminder last.
+    0 when nothing is wrong, else 1."""
+    problems = verify(version, fetch_json=fetch_json, fetch_text=fetch_text)
+    info, store_problems = appstore_report(version, fetch_json=fetch_json)
+    problems += store_problems
+    for line in info:
+        out(line)
+    for problem in problems:
+        out(f"- {problem}")
+    out("all published" if not problems else "not fully published yet")
+    if not is_prerelease(version) and any(line.startswith(f"{VERSION_NOTICE}: Prepared") for line in info):
+        out(SUBMIT_REMINDER)
+    return 0 if not problems else 1
 
 
 # -- CLI -------------------------------------------------------------------------------
@@ -285,11 +374,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "watch":
             return watch(args.tag if args.tag.startswith("v") else f"v{args.tag}",
                          interval=args.interval, timeout=args.timeout)
-        problems = verify(args.version.removeprefix("v"))
-        for problem in problems:
-            print(f"- {problem}")
-        print("all published" if not problems else "not fully published yet")
-        return 0 if not problems else 1
+        return verify_report(args.version.removeprefix("v"))
     except (ValueError, subprocess.CalledProcessError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
