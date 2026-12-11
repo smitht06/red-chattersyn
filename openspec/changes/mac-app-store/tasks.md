@@ -147,7 +147,7 @@ Interfaces:
    build. The save dict holds "updates.check" only when the checkbox exists.
 4. Run the verify command. Expected: PASS. The PRF-23..27 tests are unchanged.
 
-- [ ] 1.3 App Store YouTube message on Connect YouTube — verify: QT_QPA_PLATFORM=offscreen uv run pytest -q tests/test_main_window_settings.py tests/test_welcome_panel.py passes
+- [x] 1.3 App Store YouTube message on Connect YouTube — verify: QT_QPA_PLATFORM=offscreen uv run pytest -q tests/test_main_window_settings.py tests/test_welcome_panel.py passes
 
 Covers: MAS-12, MAS-15, MAS-16, MAS-17, MAS-65, PRF-21 · Test: scenario-first
 
