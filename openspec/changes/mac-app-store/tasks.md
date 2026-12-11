@@ -359,7 +359,7 @@ Interfaces:
 
 ## 3. Apple pipeline
 
-- [ ] 3.1 What's New text and App Store version preparation — verify: uv run pytest -q tests/test_appstore_ci.py passes
+- [x] 3.1 What's New text and App Store version preparation — verify: uv run pytest -q tests/test_appstore_ci.py passes
 
 Covers: MAS-22, MAS-23, MAS-24, MAS-25, MAS-26, MAS-27, MAS-28, MAS-29, MAS-30, MAS-31 · Test: scenario-first
 
