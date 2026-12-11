@@ -670,7 +670,7 @@ Interfaces:
 
 ## 4. Paperwork
 
-- [ ] 4.1 Setup checklist and the privacy policy's App Store section — verify: uv run pytest -q tests/test_appstore_docs.py tests/test_public_docs.py passes
+- [x] 4.1 Setup checklist and the privacy policy's App Store section — verify: uv run pytest -q tests/test_appstore_docs.py tests/test_public_docs.py passes
 
 Covers: MAS-35, MAS-36, MAS-37, MAS-38, MAS-39, MAS-40, MAS-71 · Test: scenario-first
 
