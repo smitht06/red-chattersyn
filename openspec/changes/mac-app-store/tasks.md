@@ -194,7 +194,7 @@ Interfaces:
    call `_use_own_youtube_client()`. Other builds still open the picker directly.
 4. Run the verify command. Expected: PASS. The PRF-21 test is unchanged.
 
-- [ ] 1.4 Ko-fi links: Settings → About with the storefront check, README, site, FUNDING.yml — verify: QT_QPA_PLATFORM=offscreen uv run pytest -q tests/test_storefront.py tests/test_settings_dialog.py tests/test_public_docs.py passes
+- [x] 1.4 Ko-fi links: Settings → About with the storefront check, README, site, FUNDING.yml — verify: QT_QPA_PLATFORM=offscreen uv run pytest -q tests/test_storefront.py tests/test_settings_dialog.py tests/test_public_docs.py passes
 
 Covers: MAS-67, MAS-68, MAS-69, MAS-70, MAS-72, MAS-73 · Test: scenario-first
 
