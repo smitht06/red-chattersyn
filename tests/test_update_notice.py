@@ -147,6 +147,54 @@ async def test_turning_the_setting_off_hides_the_notice(win):
     assert not _notice(win).isVisibleTo(win)
 
 
+async def test_app_store_never_checks(qapp, tmp_path, monkeypatch, app_store):
+    """MAS-63: a real (non-demo) start of the App Store build sends no update request."""
+    from chattersyn.ui import main_window as mw
+
+    async def started(self):
+        self._mark_services_started()
+
+    monkeypatch.setattr(mw.MainWindow, "_start_services", started)
+    w = MainWindow(Settings({"updates": {"check": True, "last_check": 0.0}}), demo=False,
+                   qsettings=QSettings(str(tmp_path / "qt.ini"), QSettings.Format.IniFormat))
+    try:
+        for service in (w._youtube, w._twitch):
+            if service is not None:
+                await service.stop()
+        w._twitch = None
+        w._youtube = None
+        started_loop = w._update_task
+        if started_loop is not None:
+            started_loop.cancel()  # no update request from a test, even in RED
+        assert started_loop is None
+        net = _Net(w, [[_release(NEWER)]], now=NOW + 25 * 3600)
+        await w._check_for_update()
+        assert net.calls == 0
+        assert not _notice(w).isVisibleTo(w)
+    finally:
+        w.close()
+
+
+def test_app_store_hides_the_switch(qapp, tmp_path, app_store):
+    """MAS-64."""
+    dialog = SettingsDialog(Settings({}), tmp_path)
+    try:
+        boxes = [b for b in dialog.findChildren(QCheckBox) if b.text() == "Check for new versions"]
+        assert boxes == []
+    finally:
+        dialog.deleteLater()
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_app_store_save_keeps_updates_check(qapp, tmp_path, app_store, stored):
+    """MAS-64: with the switch hidden, OK leaves the stored value as it was."""
+    settings = Settings({"updates": {"check": stored}})
+    dialog = SettingsDialog(settings, tmp_path)
+    dialog.accept()
+    assert settings.get("updates.check") is stored
+    dialog.deleteLater()
+
+
 def test_general_page_has_the_switch(qapp, tmp_path):
     settings = Settings({})
     dialog = SettingsDialog(settings, tmp_path)

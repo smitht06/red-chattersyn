@@ -38,7 +38,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import version
+from .. import edition, version
 from ..config import links
 from ..config.paths import diagnostics_dir, notices_path
 from ..config.settings import Settings
@@ -370,11 +370,15 @@ class SettingsDialog(QDialog):
             "newest messages and follows them again.")
         form.addRow("", self._idle_jump)
 
-        self._check_updates = QCheckBox("Check for new versions", page)
-        self._check_updates.setChecked(bool(self._settings.get("updates.check", True)))
-        self._check_updates.setToolTip(
-            "Once a day, ask GitHub whether a newer ChatterSyn has been released.")
-        form.addRow("", self._check_updates)
+        # The App Store build makes no update check (its updates come from the
+        # App Store), so it has no switch for one.
+        self._check_updates: QCheckBox | None = None
+        if not edition.is_app_store():
+            self._check_updates = QCheckBox("Check for new versions", page)
+            self._check_updates.setChecked(bool(self._settings.get("updates.check", True)))
+            self._check_updates.setToolTip(
+                "Once a day, ask GitHub whether a newer ChatterSyn has been released.")
+            form.addRow("", self._check_updates)
 
         self._chat_logs = QCheckBox("Save chat logs to files", page)
         self._chat_logs.setChecked(bool(self._settings.get("logging.enabled", True)))
@@ -1075,7 +1079,7 @@ class SettingsDialog(QDialog):
         return commands
 
     def accept(self) -> None:  # noqa: D102 (Qt override)
-        self._settings.set_batch({
+        values = {
             "theme": self._theme.currentText(),
             "ui_scale": round(self._scale.value(), 2),
             "scrollback": self._scrollback.value(),
@@ -1093,7 +1097,6 @@ class SettingsDialog(QDialog):
             "general.restore_tabs": self._restore_tabs.isChecked(),
             "general.jump_to_latest_when_idle": self._idle_jump.isChecked(),
             "logging.enabled": self._chat_logs.isChecked(),
-            "updates.check": self._check_updates.isChecked(),
             "highlights": self._highlights,
             "moderation_actions": self._moderation_actions,
             "notifications.mentions": self._notify_mentions.isChecked(),
@@ -1101,7 +1104,10 @@ class SettingsDialog(QDialog):
             "notifications.live": self._notify_live.isChecked(),
             "hotkeys": self._hotkeys,
             "browser_source": self._browser_source_values(),
-        })
+        }
+        if self._check_updates is not None:  # absent in the App Store build: keep the stored value
+            values["updates.check"] = self._check_updates.isChecked()
+        self._settings.set_batch(values)
         if self._on_youtube_api_key is not None:
             self._on_youtube_api_key(self._api_key.text().strip())
         save_user_commands(self._config_dir, self._commands_snapshot())

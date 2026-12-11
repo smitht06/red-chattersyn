@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
     QStackedWidget,
 )
 
-from .. import version
+from .. import edition, version
 from ..config import links
 from ..config.paths import config_dir
 from ..config.secrets import SecretsStore
@@ -276,7 +276,8 @@ class MainWindow(QMainWindow):
             bridge.connection_state.connect(self._on_connection_state)
             bridge.send_result.connect(self._on_send_result)
             spawn(self._start_services())
-            self._update_task = spawn(self._update_loop())
+            if not edition.is_app_store():  # App Store updates come from the App Store
+                self._update_task = spawn(self._update_loop())
 
         saved_tabs = self._settings.get("tabs") or []
         if saved_tabs and self._settings.get("general.restore_tabs", True):
@@ -704,7 +705,7 @@ class MainWindow(QMainWindow):
             await self._update_sleep(max(60.0, wait))
 
     async def _check_for_update(self) -> None:
-        if not self._settings.get("updates.check", True):
+        if edition.is_app_store() or not self._settings.get("updates.check", True):
             return
         now = self._update_clock()
         if not updates.due(float(self._settings.get("updates.last_check", 0.0) or 0.0), now):
