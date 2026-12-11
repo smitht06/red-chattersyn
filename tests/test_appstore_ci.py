@@ -12,11 +12,13 @@ import httpx
 import pytest
 from appstore_bundle import BUNDLE_ID
 from appstore_ci import (
+    APPLE_SECRETS,
     EDITABLE,
     RELEASED,
     AppStoreConnect,
     AppStoreConnectError,
     Version,
+    missing_secrets,
     notice,
     prepare_version,
     whats_new,
@@ -475,3 +477,58 @@ def test_cli_needs_the_key(cli, monkeypatch, capsys):
 def test_cli_whats_new(cli, capsys):
     assert appstore_ci.main(["whats-new", cli[-1]]) == 0
     assert capsys.readouterr().out == "New\n• one\n"
+
+
+def test_missing_secrets_named():
+    """MAS-21: the missing ones, in APPLE_SECRETS order."""
+    assert len(APPLE_SECRETS) == 8
+    env = {name: "x" for name in APPLE_SECRETS[::3]}  # 3 of 8 set
+    assert len(env) == 3
+    assert missing_secrets(env) == [name for name in APPLE_SECRETS if name not in env]
+    assert missing_secrets({**env, APPLE_SECRETS[1]: ""}) == missing_secrets(env)
+
+
+def test_check_secrets_output(tmp_path, monkeypatch, capsys):
+    """MAS-21."""
+    output = tmp_path / "github_output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    for name in APPLE_SECRETS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("APPSTORE_API_KEY_ID", "KEY123")
+    assert appstore_ci.main(["check-secrets"]) == 0
+    assert output.read_text() == "ready=false\n"
+    [line] = capsys.readouterr().out.splitlines()
+    assert line.startswith("::notice title=App Store skipped::Missing Apple secrets: APPSTORE_DIST_CERT_P12, ")
+    assert "APPSTORE_API_KEY_ID" not in line and "KEY123" not in line
+
+
+def test_all_secrets_ready(tmp_path, monkeypatch, capsys):
+    output = tmp_path / "github_output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    for name in APPLE_SECRETS:
+        monkeypatch.setenv(name, f"value-of-{name}")
+    assert appstore_ci.main(["check-secrets"]) == 0
+    assert output.read_text() == "ready=true\n"
+    assert capsys.readouterr().out == ""
+
+
+def test_cert_name(tmp_path, monkeypatch, capsys):
+    """The workflow signs with the names of the certificates in the secrets."""
+    import datetime as dt
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives.serialization import BestAvailableEncryption, pkcs12
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Apple Distribution: Red (TEAM123456)")])
+    now = dt.datetime.now(dt.UTC)
+    certificate = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+                   .public_key(key.public_key()).serial_number(1).not_valid_before(now)
+                   .not_valid_after(now + dt.timedelta(days=1)).sign(key, hashes.SHA256()))
+    p12 = tmp_path / "dist.p12"
+    p12.write_bytes(pkcs12.serialize_key_and_certificates(
+        b"k", key, certificate, None, BestAvailableEncryption(b"pw")))
+    monkeypatch.setenv("P12_PASSWORD", "pw")
+    assert appstore_ci.main(["cert-name", str(p12)]) == 0
+    assert capsys.readouterr().out == "Apple Distribution: Red (TEAM123456)\n"

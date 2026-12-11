@@ -5,6 +5,8 @@ Usage::
 
     appstore_ci.py whats-new README.md
     appstore_ci.py prepare-version --version X.Y.Z --build-number N --readme README.md
+    appstore_ci.py check-secrets        # ready=true/false into $GITHUB_OUTPUT
+    appstore_ci.py cert-name FILE.p12   # the certificate's name; password in P12_PASSWORD
 
 prepare-version reads the API key from the environment: APPSTORE_API_KEY_P8 (the .p8
 text), APPSTORE_API_KEY_ID and APPSTORE_API_ISSUER_ID. It prints GitHub Actions notices
@@ -21,12 +23,14 @@ import os
 import re
 import sys
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
 import httpx
 from appstore_bundle import BUNDLE_ID
+from appstore_files import load_p12
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
@@ -270,6 +274,35 @@ class AppStoreConnect:
             "type": "appStoreVersionLocalizations", "id": english, "attributes": {"whatsNew": text}}})
 
 
+# The GitHub Actions secrets the App Store upload needs (docs/app-store-setup.md). The
+# .p12 files and the profile are base64-encoded; APPSTORE_API_KEY_P8 is the .p8 text.
+APPLE_SECRETS = (
+    "APPSTORE_DIST_CERT_P12", "APPSTORE_DIST_CERT_PASSWORD",
+    "APPSTORE_INSTALLER_CERT_P12", "APPSTORE_INSTALLER_CERT_PASSWORD",
+    "APPSTORE_PROFILE", "APPSTORE_API_KEY_P8", "APPSTORE_API_KEY_ID", "APPSTORE_API_ISSUER_ID",
+)
+SKIPPED_NOTICE = "App Store skipped"
+
+
+def missing_secrets(env: Mapping[str, str]) -> list[str]:
+    """The Apple secrets that are unset or empty, in APPLE_SECRETS order."""
+    return [name for name in APPLE_SECRETS if not env.get(name)]
+
+
+def _check_secrets() -> int:
+    """ready=true/false into $GITHUB_OUTPUT; a notice names what's missing (MAS-21)."""
+    missing = missing_secrets(os.environ)
+    line = f"ready={'false' if missing else 'true'}\n"
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            output.write(line)
+    else:
+        print(line, end="")
+    if missing:
+        print(notice(SKIPPED_NOTICE, f"Missing Apple secrets: {', '.join(missing)}"))
+    return 0
+
+
 _KEY_VARIABLES = ("APPSTORE_API_KEY_P8", "APPSTORE_API_KEY_ID", "APPSTORE_API_ISSUER_ID")
 
 
@@ -282,8 +315,16 @@ def main(argv: list[str] | None = None) -> int:
     prepare.add_argument("--version", required=True)
     prepare.add_argument("--build-number", required=True)
     prepare.add_argument("--readme", required=True, type=Path)
+    commands.add_parser("check-secrets", help="ready=true/false into $GITHUB_OUTPUT (Apple secrets set?)")
+    name = commands.add_parser("cert-name", help="print a .p12 certificate's name (password in P12_PASSWORD)")
+    name.add_argument("p12", type=Path)
     args = parser.parse_args(argv)
 
+    if args.command == "check-secrets":
+        return _check_secrets()
+    if args.command == "cert-name":
+        print(load_p12(args.p12.read_bytes(), os.environ.get("P12_PASSWORD", "")).common_name)
+        return 0
     notes = whats_new(args.readme.read_text(encoding="utf-8"))
     if args.command == "whats-new":
         print(notes)
