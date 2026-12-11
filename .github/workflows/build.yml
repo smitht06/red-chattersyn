@@ -160,6 +160,164 @@ jobs:
           name: chattersyn-${{ env.APP_VERSION }}-${{ matrix.artifact }}
           path: dist/chattersyn-*
 
+  # Mac App Store build (docs/app-store-setup.md). Every run builds the sandboxed
+  # ChatterSyn.app, signs it ad hoc with its sandbox entitlements and smoke-tests it
+  # under the App Sandbox. A pushed v* tag with every Apple secret set also signs it
+  # for distribution, validates and uploads it to App Store Connect (TestFlight), and a
+  # stable tag prepares the App Store version (never submitted). No job needs this
+  # one: the GitHub release, APT and Homebrew never wait for it (MAS-20). Its notices
+  # ("App Store upload", "App Store version", "What's New", "App Store skipped") are
+  # read by scripts/release_tools.py through GitHub's public API.
+  app-store:
+    runs-on: macos-15
+    timeout-minutes: 100  # the build, then up to 60 minutes of Apple processing
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.13"
+
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - run: uv sync --group build --locked
+
+      - name: Stamp version and build number
+        run: |
+          echo "APP_VERSION=$(python -c "import tomllib, pathlib; print(tomllib.loads(pathlib.Path('pyproject.toml').read_text())['project']['version'])")" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=${{ github.run_number }}.${{ github.run_attempt }}" >> "$GITHUB_ENV"
+
+      - name: Generate icons
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: uv run python scripts/make_icon.py
+
+      - name: Build (App Store)
+        env:
+          CHATTERSYN_APP_STORE: "1"
+        run: |
+          CHATTERSYN_BUILD_NUMBER="$BUILD_NUMBER" uv run pyinstaller --noconfirm \
+            --distpath dist/appstore --workpath build/appstore chattersyn.spec
+
+      - name: Sign ad hoc (sandbox entitlements)
+        run: uv run python scripts/appstore_bundle.py sign-adhoc dist/appstore/ChatterSyn.app
+
+      - name: Check the bundle
+        run: uv run python scripts/appstore_bundle.py check dist/appstore/ChatterSyn.app
+
+      - name: Smoke test under the sandbox (12s --demo, container, second copy, browser source)
+        run: uv run python scripts/appstore_smoke.py dist/appstore/ChatterSyn.app
+
+      - name: Apple secrets
+        id: secrets
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          APPSTORE_DIST_CERT_P12: ${{ secrets.APPSTORE_DIST_CERT_P12 }}
+          APPSTORE_DIST_CERT_PASSWORD: ${{ secrets.APPSTORE_DIST_CERT_PASSWORD }}
+          APPSTORE_INSTALLER_CERT_P12: ${{ secrets.APPSTORE_INSTALLER_CERT_P12 }}
+          APPSTORE_INSTALLER_CERT_PASSWORD: ${{ secrets.APPSTORE_INSTALLER_CERT_PASSWORD }}
+          APPSTORE_PROFILE: ${{ secrets.APPSTORE_PROFILE }}
+          APPSTORE_API_KEY_P8: ${{ secrets.APPSTORE_API_KEY_P8 }}
+          APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
+          APPSTORE_API_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
+        run: uv run python scripts/appstore_ci.py check-secrets
+
+      - name: Decode the Apple files
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && steps.secrets.outputs.ready == 'true'
+        env:
+          APPSTORE_DIST_CERT_P12: ${{ secrets.APPSTORE_DIST_CERT_P12 }}
+          APPSTORE_INSTALLER_CERT_P12: ${{ secrets.APPSTORE_INSTALLER_CERT_P12 }}
+          APPSTORE_PROFILE: ${{ secrets.APPSTORE_PROFILE }}
+        run: |
+          printf '%s' "$APPSTORE_DIST_CERT_P12" | base64 --decode > "$RUNNER_TEMP/dist.p12"
+          printf '%s' "$APPSTORE_INSTALLER_CERT_P12" | base64 --decode > "$RUNNER_TEMP/installer.p12"
+          printf '%s' "$APPSTORE_PROFILE" | base64 --decode > "$RUNNER_TEMP/ChatterSyn.provisionprofile"
+
+      - name: Temporary keychain with both certificates
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && steps.secrets.outputs.ready == 'true'
+        env:
+          APPSTORE_DIST_CERT_PASSWORD: ${{ secrets.APPSTORE_DIST_CERT_PASSWORD }}
+          APPSTORE_INSTALLER_CERT_PASSWORD: ${{ secrets.APPSTORE_INSTALLER_CERT_PASSWORD }}
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/appstore.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$KEYCHAIN_PASSWORD"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/dist.p12" -k "$KEYCHAIN" -f pkcs12 \
+            -P "$APPSTORE_DIST_CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productbuild
+          security import "$RUNNER_TEMP/installer.p12" -k "$KEYCHAIN" -f pkcs12 \
+            -P "$APPSTORE_INSTALLER_CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productbuild
+          # Apple's WWDR G3 intermediate, so codesign and productbuild can build the
+          # certificate chain whatever the runner image ships.
+          curl -fsSL https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer -o "$RUNNER_TEMP/AppleWWDRCAG3.cer"
+          security import "$RUNNER_TEMP/AppleWWDRCAG3.cer" -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          echo "KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV"
+
+      - name: Certificate names
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && steps.secrets.outputs.ready == 'true'
+        env:
+          APPSTORE_DIST_CERT_PASSWORD: ${{ secrets.APPSTORE_DIST_CERT_PASSWORD }}
+          APPSTORE_INSTALLER_CERT_PASSWORD: ${{ secrets.APPSTORE_INSTALLER_CERT_PASSWORD }}
+        run: |
+          DIST_CN="$(P12_PASSWORD="$APPSTORE_DIST_CERT_PASSWORD" uv run python scripts/appstore_ci.py cert-name "$RUNNER_TEMP/dist.p12")"
+          INSTALLER_CN="$(P12_PASSWORD="$APPSTORE_INSTALLER_CERT_PASSWORD" uv run python scripts/appstore_ci.py cert-name "$RUNNER_TEMP/installer.p12")"
+          echo "DIST_CN=$DIST_CN" >> "$GITHUB_ENV"
+          echo "INSTALLER_CN=$INSTALLER_CN" >> "$GITHUB_ENV"
+
+      - name: Sign for the App Store
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && steps.secrets.outputs.ready == 'true'
+        run: |
+          uv run python scripts/appstore_bundle.py sign-distribution dist/appstore/ChatterSyn.app \
+            --identity "$DIST_CN" --profile "$RUNNER_TEMP/ChatterSyn.provisionprofile"
+          uv run python scripts/appstore_bundle.py check dist/appstore/ChatterSyn.app
+
+      - name: Package (.pkg)
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && steps.secrets.outputs.ready == 'true'
+        run: |
+          productbuild --component dist/appstore/ChatterSyn.app /Applications \
+            --sign "$INSTALLER_CN" "dist/appstore/ChatterSyn-$APP_VERSION.pkg"
+
+      - name: Validate and upload to App Store Connect (TestFlight)
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && steps.secrets.outputs.ready == 'true'
+        env:
+          APPSTORE_API_KEY_P8: ${{ secrets.APPSTORE_API_KEY_P8 }}
+          APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
+          APPSTORE_API_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
+        run: |
+          mkdir -p ~/.appstoreconnect/private_keys
+          printf '%s\n' "$APPSTORE_API_KEY_P8" > ~/.appstoreconnect/private_keys/AuthKey_$APPSTORE_API_KEY_ID.p8
+          PKG="dist/appstore/ChatterSyn-$APP_VERSION.pkg"
+          xcrun altool --validate-app -f "$PKG" -t macos --apiKey "$APPSTORE_API_KEY_ID" --apiIssuer "$APPSTORE_API_ISSUER_ID"
+          xcrun altool --upload-app -f "$PKG" -t macos --apiKey "$APPSTORE_API_KEY_ID" --apiIssuer "$APPSTORE_API_ISSUER_ID"
+          SHORT_VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" dist/appstore/ChatterSyn.app/Contents/Info.plist)"
+          echo "::notice title=App Store upload::Uploaded $SHORT_VERSION build $BUILD_NUMBER (TestFlight)"
+
+      - name: Prepare the App Store version (stable tags; never submitted)
+        if: >-
+          github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+          && steps.secrets.outputs.ready == 'true'
+          && !contains(github.ref_name, 'rc')
+        env:
+          APPSTORE_API_KEY_P8: ${{ secrets.APPSTORE_API_KEY_P8 }}
+          APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
+          APPSTORE_API_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
+        run: |
+          uv run python scripts/appstore_ci.py prepare-version --version "$APP_VERSION" \
+            --build-number "$BUILD_NUMBER" --readme README.md
+
+      - name: Remove the keychain and the Apple files
+        if: always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        run: |
+          if [ -n "${KEYCHAIN:-}" ]; then security delete-keychain "$KEYCHAIN" || true; fi
+          rm -rf ~/.appstoreconnect/private_keys "$RUNNER_TEMP/dist.p12" "$RUNNER_TEMP/installer.p12" \
+            "$RUNNER_TEMP/ChatterSyn.provisionprofile" "$RUNNER_TEMP/AppleWWDRCAG3.cer"
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [build, flatpak]
