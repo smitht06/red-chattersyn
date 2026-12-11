@@ -38,7 +38,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import edition, version
+from .. import edition, storefront, version
 from ..config import links
 from ..config.paths import diagnostics_dir, notices_path
 from ..config.settings import Settings
@@ -1013,6 +1013,12 @@ class SettingsDialog(QDialog):
         about_links.setOpenExternalLinks(True)
         about_links.setWordWrap(True)
         layout.addWidget(about_links)
+        # Read each time Settings opens: the App Store build shows it only on the
+        # US storefront (App Review 3.1.1(a)); every other build always does.
+        if storefront.kofi_allowed():
+            kofi = QLabel(f'<a href="{links.KOFI}">Support ChatterSyn on Ko-fi</a>', page)
+            kofi.setOpenExternalLinks(True)
+            layout.addWidget(kofi)
         layout.addWidget(QLabel(
             "Settings live in settings.json and commands.json next to the app "
             "data directory.", page))

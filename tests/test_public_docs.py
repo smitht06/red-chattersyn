@@ -25,6 +25,17 @@ def _required(block: str) -> bool:
     return re.search(r"\n      required: true", block) is not None
 
 
+def test_kofi_in_readme_and_site():
+    """MAS-72."""
+    for path in ("README.md", "site/index.html"):
+        assert "https://ko-fi.com/redcyberdragon" in _read(path), path
+
+
+def test_funding_yml():
+    """MAS-73: GitHub's Sponsor button leads to Ko-fi."""
+    assert re.search(r"^ko_fi: redcyberdragon$", _read(".github/FUNDING.yml"), re.MULTILINE)
+
+
 def test_security_policy():
     """PRF-57."""
     policy = _read("SECURITY.md")
