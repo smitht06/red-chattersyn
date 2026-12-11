@@ -13,6 +13,7 @@ Hazards this spec exists to handle (see packaging notes):
   Path(__file__) relative -> datas entries so they resolve inside the bundle.
 """
 
+import os
 import re
 import sys
 import tomllib
@@ -24,6 +25,23 @@ ROOT = Path(SPECPATH)
 VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
 BUNDLE_VERSION = re.match(r"\d+(?:\.\d+)*", VERSION).group(0)
 SRC = ROOT / "src"
+
+# Mac App Store build (scripts/build.py --app-store; CI job app-store): the sandboxed
+# ChatterSyn.app with its own name, bundle ID and Info.plist (scripts/appstore_bundle.py),
+# an arm64-only main executable, and the runtime hook that turns on the App Store
+# edition. Every other build ignores it.
+APP_STORE = os.environ.get("CHATTERSYN_APP_STORE") == "1"
+if APP_STORE:
+    if sys.platform != "darwin":
+        raise SystemExit("the App Store build (CHATTERSYN_APP_STORE=1) is macOS-only")
+    BUILD_NUMBER = os.environ.get("CHATTERSYN_BUILD_NUMBER", "")
+    if not BUILD_NUMBER:
+        raise SystemExit(
+            "CHATTERSYN_BUILD_NUMBER isn't set: the App Store build needs a build number "
+            "(scripts/build.py --app-store uses 0; CI uses <run number>.<run attempt>)"
+        )
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import appstore_bundle  # noqa: E402
 
 datas = [
     (str(SRC / "chattersyn" / "assets" / "ping.wav"), "chattersyn/assets"),
@@ -91,6 +109,7 @@ a = Analysis(
     datas=datas,
     hiddenimports=hiddenimports,
     excludes=excludes,
+    runtime_hooks=[str(appstore_bundle.RUNTIME_HOOK)] if APP_STORE else [],
 )
 pyz = PYZ(a.pure)
 
@@ -101,11 +120,22 @@ exe = EXE(
     name="chattersyn",
     console=False,
     icon=icon,
+    # PyInstaller's bootloader is universal (x86_64 + arm64); the App Store build is
+    # arm64-only, so it is thinned. Other builds keep it as it is.
+    target_arch="arm64" if APP_STORE else None,
 )
 
 coll = COLLECT(exe, a.binaries, a.datas, name="chattersyn")
 
-if sys.platform == "darwin":
+if sys.platform == "darwin" and APP_STORE:
+    app = BUNDLE(
+        coll,
+        name=appstore_bundle.APP_NAME,
+        icon=icon,
+        bundle_identifier=appstore_bundle.BUNDLE_ID,
+        info_plist=appstore_bundle.info_plist(VERSION, BUILD_NUMBER),
+    )
+elif sys.platform == "darwin":
     app = BUNDLE(
         coll,
         name="chattersyn.app",
@@ -141,7 +171,8 @@ if write_notices([str(NOTICES)]) != 0:
     raise SystemExit("licence notices are incomplete — see the message above")
 targets = [Path(DISTPATH) / "chattersyn"]
 if sys.platform == "darwin":
-    targets.append(Path(DISTPATH) / "chattersyn.app" / "Contents" / "Resources")
+    app_name = appstore_bundle.APP_NAME if APP_STORE else "chattersyn.app"
+    targets.append(Path(DISTPATH) / app_name / "Contents" / "Resources")
 for target in targets:
     target.mkdir(parents=True, exist_ok=True)
     shutil.copy2(NOTICES, target / "THIRD-PARTY-NOTICES.txt")
