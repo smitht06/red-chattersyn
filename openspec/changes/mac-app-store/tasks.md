@@ -122,7 +122,7 @@ Interfaces:
 5. Add the `app_store` fixture to tests/conftest.py.
 6. Run the verify command, then the full suite and ruff. Expected: PASS.
 
-- [ ] 1.2 No update check in the App Store build — verify: QT_QPA_PLATFORM=offscreen uv run pytest -q tests/test_update_notice.py passes
+- [x] 1.2 No update check in the App Store build — verify: QT_QPA_PLATFORM=offscreen uv run pytest -q tests/test_update_notice.py passes
 
 Covers: PRF-23, PRF-24, PRF-25, PRF-26, PRF-27, MAS-63, MAS-64 · Test: scenario-first
 
