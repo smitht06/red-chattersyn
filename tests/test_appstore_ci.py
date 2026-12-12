@@ -512,8 +512,8 @@ def test_all_secrets_ready(tmp_path, monkeypatch, capsys):
     assert capsys.readouterr().out == ""
 
 
-def test_cert_name(tmp_path, monkeypatch, capsys):
-    """The workflow signs with the names of the certificates in the secrets."""
+def _p12(path, common_name):
+    """A .p12 file with password "pw"; returns its certificate."""
     import datetime as dt
 
     from cryptography import x509
@@ -521,14 +521,30 @@ def test_cert_name(tmp_path, monkeypatch, capsys):
     from cryptography.x509.oid import NameOID
 
     key = ec.generate_private_key(ec.SECP256R1())
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Apple Distribution: Red (TEAM123456)")])
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
     now = dt.datetime.now(dt.UTC)
     certificate = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
                    .public_key(key.public_key()).serial_number(1).not_valid_before(now)
                    .not_valid_after(now + dt.timedelta(days=1)).sign(key, hashes.SHA256()))
-    p12 = tmp_path / "dist.p12"
-    p12.write_bytes(pkcs12.serialize_key_and_certificates(
+    path.write_bytes(pkcs12.serialize_key_and_certificates(
         b"k", key, certificate, None, BestAvailableEncryption(b"pw")))
+    return certificate
+
+
+def test_cert_name(tmp_path, monkeypatch, capsys):
+    """The workflow signs with the names of the certificates in the secrets."""
+    p12 = tmp_path / "dist.p12"
+    _p12(p12, "Apple Distribution: Red (TEAM123456)")
     monkeypatch.setenv("P12_PASSWORD", "pw")
     assert appstore_ci.main(["cert-name", str(p12)]) == 0
     assert capsys.readouterr().out == "Apple Distribution: Red (TEAM123456)\n"
+
+
+def test_cert_der(tmp_path, monkeypatch):
+    """The keychain step imports the installer certificate on its own: when both
+    certificates share a private key, macOS 15 refuses the installer .p12's copy of it."""
+    p12, cer = tmp_path / "installer.p12", tmp_path / "installer.cer"
+    certificate = _p12(p12, "3rd Party Mac Developer Installer: Red (TEAM123456)")
+    monkeypatch.setenv("P12_PASSWORD", "pw")
+    assert appstore_ci.main(["cert-der", str(p12), str(cer)]) == 0
+    assert cer.read_bytes() == certificate.public_bytes(serialization.Encoding.DER)
