@@ -25,6 +25,63 @@ def qapp():
 
 
 @pytest.fixture(autouse=True)
+def _memory_keyring():
+    """Tests never read or write the developer's real Keychain. A test that builds a
+    real (non-demo) window reads its sign-ins through keyring; macOS asked the
+    developer for access to the App Store build's items, and the suite waited until
+    they answered. Every test gets an empty in-memory keyring instead."""
+    import keyring
+    import keyring.backend
+    import keyring.errors
+
+    class _MemoryKeyring(keyring.backend.KeyringBackend):
+        priority = 1
+
+        def __init__(self):
+            super().__init__()
+            self._data: dict[tuple[str, str], str] = {}
+
+        def get_password(self, service, username):
+            return self._data.get((service, username))
+
+        def set_password(self, service, username, password):
+            self._data[(service, username)] = password
+
+        def delete_password(self, service, username):
+            if self._data.pop((service, username), None) is None:
+                raise keyring.errors.PasswordDeleteError(username)
+
+    previous = keyring.get_keyring()
+    keyring.set_keyring(_MemoryKeyring())
+    yield
+    keyring.set_keyring(previous)
+
+
+@pytest.fixture
+def app_store(monkeypatch):
+    """Run as the App Store build: the switch its bundle's runtime hook sets."""
+    from chattersyn import edition
+
+    monkeypatch.setattr(edition, "APP_STORE", True)
+
+
+@pytest.fixture(autouse=True)
+def _restore_app_look(qapp):
+    """theme.apply sets the style, palette and font for the whole app, and many tests
+    apply the dark theme without undoing it. On macOS the dark theme makes some
+    windows taller, so a later size check depended on test order. Put the app's
+    look back after each test."""
+    style, palette, font = qapp.style().name(), qapp.palette(), qapp.font()
+    yield
+    if qapp.style().name() != style:
+        qapp.setStyle(style)
+    if qapp.palette() != palette:
+        qapp.setPalette(palette)
+    if qapp.font() != font:
+        qapp.setFont(font)
+
+
+@pytest.fixture(autouse=True)
 def _delete_leftover_windows(qapp):
     """Tests close() their MainWindows but never delete them, and lambdas on
     child signals keep them alive; every live window is restyled on each

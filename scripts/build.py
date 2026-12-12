@@ -4,10 +4,13 @@ Usage::
 
     uv sync --group build   # once, to install pyinstaller + pillow
     uv run python scripts/build.py
+    uv run python scripts/build.py --app-store   # macOS: the App Store test build
 
 Outputs dist/chattersyn.app (macOS) or dist/chattersyn/ (Windows/Linux),
 plus a .deb on Linux. Mirrors .github/workflows/build.yml so local builds
-match CI output.
+match CI output. --app-store builds dist/appstore/ChatterSyn.app instead: the
+sandboxed Mac App Store build with build number 0, signed ad hoc with its sandbox
+entitlements so it runs under the App Sandbox on this Mac. It uploads nothing.
 
 Robust against the sandboxed dev shell's UF_HIDDEN quirk: the venv self-heal
 runs first (best effort), and the icon step needs no Qt platform plugin.
@@ -15,6 +18,7 @@ runs first (best effort), and the icon step needs no Qt platform plugin.
 
 from __future__ import annotations
 
+import argparse
 import os
 import re
 import subprocess
@@ -24,6 +28,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 sys.path.insert(0, str(ROOT / "scripts"))
+import appstore_bundle  # noqa: E402
 from _venv_fix import unhide_venv_files  # noqa: E402
 from build_deb import main as build_deb_main  # noqa: E402
 
@@ -62,8 +67,36 @@ _APP_INSTALL_TIP = (
 )
 
 
-def main() -> int:
+def _build_app_store(env: dict[str, str]) -> int:
+    """The Mac App Store test build (app-store spec, local test builds)."""
+    env = {**env, "CHATTERSYN_APP_STORE": "1", "CHATTERSYN_BUILD_NUMBER": "0"}
+    if _run("icons", ["uv", "run", "python", "scripts/make_icon.py"], env):
+        return 1
+    if _run("pyinstaller", ["uv", "run", "pyinstaller", "--noconfirm",
+                            "--distpath", "dist/appstore", "--workpath", "build/appstore",
+                            "chattersyn.spec"], env):
+        return 1
+    app = ROOT / "dist" / "appstore" / appstore_bundle.APP_NAME
+    print("== codesign (ad hoc, sandbox entitlements)")
+    try:
+        appstore_bundle.sign(app, "-", appstore_bundle.ENTITLEMENTS)
+    except subprocess.CalledProcessError as exc:
+        print(f"codesign failed: {exc}")
+        return 1
+    print(f"built {app}")
+    print("check it: uv run python scripts/appstore_bundle.py check dist/appstore/ChatterSyn.app")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Build ChatterSyn for this OS, as CI does.")
+    parser.add_argument("--app-store", action="store_true",
+                        help="macOS: build the sandboxed Mac App Store test build in "
+                             "dist/appstore (build number 0; uploads nothing)")
+    args = parser.parse_args(argv)
     env = {**os.environ, "QT_QPA_PLATFORM": "offscreen"}
+    if args.app_store:
+        return _build_app_store(env)
     if _run("icons", ["uv", "run", "python", "scripts/make_icon.py"], env):
         return 1
     if _run("pyinstaller", ["uv", "run", "pyinstaller", "--noconfirm", "chattersyn.spec"], env):

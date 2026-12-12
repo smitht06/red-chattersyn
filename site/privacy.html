@@ -15,7 +15,7 @@
 
 <main>
   <h1>Privacy policy</h1>
-  <p class="updated">Last updated: 30 November 2026</p>
+  <p class="updated">Last updated: 10 December 2026</p>
 
   <p>ChatterSyn is a desktop app that runs on your computer. It has no user accounts of its own, and it sends no analytics, telemetry or advertising data. Its only server is a sign-in relay for Google, described below, which stores nothing. The developer of ChatterSyn never receives your data.</p>
 
@@ -44,6 +44,15 @@
     <li><strong>Your settings</strong>, open tabs and window size.</li>
     <li><strong>The OBS browser source.</strong> When you turn it on (Settings → Browser Sources), ChatterSyn serves your Stream tab's chat as a web page only to your own computer (<code>localhost</code>), for OBS to show. Nothing from it is stored or sent anywhere else.</li>
     <li><strong>A diagnostic log</strong> of technical events, with sign-in tokens and keys removed, for troubleshooting. It never leaves your computer unless you choose to share it (Settings → About → Open Diagnostic Log Folder).</li>
+  </ul>
+
+  <h2>The App Store version</h2>
+  <p>ChatterSyn from the Mac App Store (ChatterSyn.app) works like the other versions, with these differences:</p>
+  <ul>
+    <li><strong>No update check.</strong> The App Store keeps it up to date, so it never asks GitHub for new versions.</li>
+    <li><strong>Its own folder.</strong> It keeps its settings, chat logs, image cache and diagnostic log in <code>~/Library/Containers/net.redcyberdragon.ChatterSyn</code>. Removing that folder deletes them.</li>
+    <li><strong>Its own Keychain entries.</strong> It keeps its sign-in tokens in the macOS Keychain under the name <code>net.redcyberdragon.ChatterSyn</code>, apart from other versions of ChatterSyn.</li>
+    <li><strong>No sign-in relay.</strong> It doesn't use the Google sign-in relay: you connect YouTube with your own YouTube API key or your own Google app.</li>
   </ul>
 
   <h2>Removing your data and revoking access</h2>

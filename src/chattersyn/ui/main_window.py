@@ -20,7 +20,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import httpx
-from PySide6.QtCore import QEvent, QSettings, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QFile, QIODevice, QSettings, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
     QStackedWidget,
 )
 
-from .. import version
+from .. import edition, version
 from ..config import links
 from ..config.paths import config_dir
 from ..config.secrets import SecretsStore
@@ -80,6 +80,7 @@ from ..services.youtube.service import (
     YoutubeState,
 )
 from . import (
+    app_store_youtube,
     dashboard_controller,
     eventsub_controller,
     pin_controller,
@@ -130,6 +131,19 @@ def _chat_mode_text(state: dict) -> str:
 def _format_resume(resume_at: dt.datetime) -> str:
     """A quota resume time (aware UTC from the service) as local "HH:MM"."""
     return resume_at.astimezone().strftime("%H:%M")
+
+
+def _read_picked_file(path: str) -> str:
+    """The text of a file the user picked in a file dialog, read through QFile: in
+    the App Store build's sandbox, Qt hands the file panel's access over to its own
+    security-scoped file engine, and a plain Python read is refused (EPERM)."""
+    file = QFile(path)
+    if not file.open(QIODevice.OpenModeFlag.ReadOnly):
+        raise OSError(f"{file.errorString()}: {path}")
+    try:
+        return file.readAll().data().decode("utf-8")
+    finally:
+        file.close()
 
 
 def _tab_title(twitch_channel: str, youtube_target: str) -> str:
@@ -201,6 +215,8 @@ class MainWindow(QMainWindow):
         # The last announced Twitch sign-in problem; shown in the Settings
         # account row until chat next connects signed in.
         self._twitch_auth_problem = ""
+        # The Settings dialog while it is open: its account rows follow sign-ins.
+        self._settings_dialog: SettingsDialog | None = None
 
         self.setWindowTitle(f"ChatterSyn {version()}")
         self.resize(1080, 720)
@@ -276,7 +292,8 @@ class MainWindow(QMainWindow):
             bridge.connection_state.connect(self._on_connection_state)
             bridge.send_result.connect(self._on_send_result)
             spawn(self._start_services())
-            self._update_task = spawn(self._update_loop())
+            if not edition.is_app_store():  # App Store updates come from the App Store
+                self._update_task = spawn(self._update_loop())
 
         saved_tabs = self._settings.get("tabs") or []
         if saved_tabs and self._settings.get("general.restore_tabs", True):
@@ -543,15 +560,30 @@ class MainWindow(QMainWindow):
             return f"Not connected — {self._twitch_auth_problem}"
         return "Not connected"
 
+    def _youtube_account_status(self) -> str:
+        """The YouTube account row of Settings → Accounts."""
+        if self._youtube is not None and self._youtube.tokens is not None:
+            return "Connected"
+        if (self._youtube is not None and self._youtube.auth.configured()
+                and not self._youtube.auth.uses_builtin_client()):
+            return "Own Google client loaded — not connected"
+        return "Not connected"
+
+    def _update_settings_account_row(self, platform: str) -> None:
+        """An open Settings dialog follows sign-ins: a sign-in started from Settings →
+        Accounts finishes while it is still open (MAS-12)."""
+        if self._settings_dialog is None:
+            return
+        if platform == "youtube":
+            self._settings_dialog.set_youtube_status(self._youtube_account_status())
+        elif platform == "twitch":
+            self._settings_dialog.set_twitch_status(self._twitch_account_status())
+
     def _open_settings(self) -> None:
         twitch_status, youtube_status = "Not connected", "Not connected"
         if not self._demo:
             twitch_status = self._twitch_account_status()
-            if self._youtube is not None and self._youtube.tokens is not None:
-                youtube_status = "Connected"
-            elif (self._youtube is not None and self._youtube.auth.configured()
-                  and not self._youtube.auth.uses_builtin_client()):
-                youtube_status = "Own Google client loaded — not connected"
+            youtube_status = self._youtube_account_status()
         dialog = SettingsDialog(
             self._settings, config_dir(),
             twitch_status=twitch_status,
@@ -569,7 +601,12 @@ class MainWindow(QMainWindow):
             use_own_youtube_client=None if self._demo else self._use_own_youtube_client,
             parent=self,
         )
-        if dialog.exec() == QDialog.DialogCode.Accepted:
+        self._settings_dialog = dialog
+        try:
+            accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        finally:
+            self._settings_dialog = None
+        if accepted:
             self._apply_settings()
 
     def _save_youtube_api_key(self, value: str) -> None:
@@ -704,7 +741,7 @@ class MainWindow(QMainWindow):
             await self._update_sleep(max(60.0, wait))
 
     async def _check_for_update(self) -> None:
-        if not self._settings.get("updates.check", True):
+        if edition.is_app_store() or not self._settings.get("updates.check", True):
             return
         now = self._update_clock()
         if not updates.due(float(self._settings.get("updates.last_check", 0.0) or 0.0), now):
@@ -1301,6 +1338,7 @@ class MainWindow(QMainWindow):
                 # 60-120 s poll sleep of the existing watch loop.
                 self._rewatch_streamer_tabs()
                 youtube_dashboard_controller.on_account_changed(self)
+            self._update_settings_account_row(platform)
             return
         text = detail if detail == NO_ACCOUNT_HINT else f"{platform}: {detail}"
         if platform == "twitch":
@@ -1325,6 +1363,7 @@ class MainWindow(QMainWindow):
             tab.add_message(Message.system(
                 Platform.TWITCH if platform == "twitch" else Platform.SYSTEM,
                 tab.twitch_channel, text))
+        self._update_settings_account_row(platform)
 
     # -- send path ------------------------------------------------------------------------
 
@@ -1729,22 +1768,44 @@ class MainWindow(QMainWindow):
 
     # -- YouTube account ---------------------------------------------------------------------
 
-    def _connect_youtube(self) -> None:
-        if self._youtube is None:
-            return
-        if not self._youtube.auth.configured():
-            # A build without the built-in Google client: bring your own.
-            self._use_own_youtube_client()
-            return
-        spawn(self._run_youtube_auth(None))
+    def _warn(self, title: str, text: str) -> None:
+        """A warning box that doesn't block, for code running in an asyncio task.
+        QMessageBox.warning runs a nested event loop: inside a coroutine, that loop
+        resumes other tasks while this one is still running, asyncio refuses them
+        ("Cannot enter into task"), they never run again, and quitting then waits
+        for them forever (MAS-74). An open modal dialog (Settings) owns the box:
+        owned by the main window, it opened behind Settings and blocked it."""
+        parent = QApplication.activeModalWidget() or self
+        box = QMessageBox(QMessageBox.Icon.Warning, title, text,
+                          QMessageBox.StandardButton.Ok, parent)
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        box.open()
 
-    def _use_own_youtube_client(self) -> None:
+    def _connect_youtube(self) -> bool:
+        """Every Connect YouTube (File menu, welcome panel, Dashboard, Settings).
+        True when a Google sign-in started."""
         if self._youtube is None:
-            return
+            return False
+        if not self._youtube.auth.configured():
+            # No client at all: the App Store build (no built-in client yet) first
+            # explains why; any build then asks for the user's own client.
+            if (edition.is_app_store()
+                    and not app_store_youtube.ask_use_own_client(self)):
+                return False
+            return bool(self._use_own_youtube_client())
+        spawn(self._run_youtube_auth(None))
+        return True
+
+    def _use_own_youtube_client(self) -> bool:
+        """Pick a client_secrets.json and sign in with it; True when one was picked."""
+        if self._youtube is None:
+            return False
         path, _ = QFileDialog.getOpenFileName(
             self, "Select client_secrets.json", "", "JSON files (*.json)")
-        if path:
-            spawn(self._run_youtube_auth(path))
+        if not path:
+            return False
+        spawn(self._run_youtube_auth(path))
+        return True
 
     async def _run_youtube_auth(self, path: str | None) -> None:
         """Google sign-in in the browser; ``path`` first loads the user's own
@@ -1752,12 +1813,11 @@ class MainWindow(QMainWindow):
         assert self._youtube is not None
         try:
             if path is not None:
-                with open(path, encoding="utf-8") as fh:
-                    self._youtube.auth.set_client_secrets(json.load(fh))
+                self._youtube.auth.set_client_secrets(json.loads(_read_picked_file(path)))
             auth_url = await self._youtube.auth.begin_flow()
         except (YouTubeAuthError, OSError, json.JSONDecodeError) as exc:
             what = "load client_secrets.json" if path is not None else "start Google sign-in"
-            QMessageBox.warning(self, "YouTube", f"Could not {what}:\n{exc}")
+            self._warn("YouTube", f"Could not {what}:\n{exc}")
             return
         QDesktopServices.openUrl(QUrl(auth_url))
         self.statusBar().showMessage("Complete sign-in in your browser…")
@@ -1794,20 +1854,18 @@ class MainWindow(QMainWindow):
         try:
             auth_url = await self._twitch.auth.begin_flow(scopes)
         except TwitchAuthError as exc:
-            QMessageBox.warning(self, "Twitch", str(exc))
+            self._warn("Twitch", str(exc))
             return
         QDesktopServices.openUrl(QUrl(auth_url))
         self.statusBar().showMessage("Complete Twitch sign-in in your browser…")
         try:
             tokens = await self._twitch.auth.wait_for_code()
         except TwitchAuthError as exc:
-            QMessageBox.warning(self, "Twitch", f"Twitch sign-in failed: {exc}")
+            self._warn("Twitch", f"Twitch sign-in failed: {exc}")
             return
         except Exception as exc:  # network hiccup in validate/exchange plumbing
             log.exception("Twitch sign-in failed after the browser callback")
-            QMessageBox.warning(
-                self, "Twitch",
-                f"Twitch sign-in failed after the browser callback: {exc}")
+            self._warn("Twitch", f"Twitch sign-in failed after the browser callback: {exc}")
             return
         if tokens is None:
             if grant is not None or from_dashboard:
@@ -1825,8 +1883,7 @@ class MainWindow(QMainWindow):
             connected = await self._twitch.reconnect()
         except Exception as exc:
             log.exception("Twitch reconnect failed after sign-in")
-            QMessageBox.warning(
-                self, "Twitch", f"Twitch connection failed after sign-in: {exc}")
+            self._warn("Twitch", f"Twitch connection failed after sign-in: {exc}")
             return
         if connected:
             bridge.auth_state.emit("twitch", True, "connected")
@@ -2077,6 +2134,12 @@ class MainWindow(QMainWindow):
             # Ctrl+Q closes every window in no fixed order: the detached
             # dashboard window must not read its close as an Attach.
             self._dashboard_host.quitting()
+            # Qt's own handling would close every window and then stop the event
+            # loop at once, before app._main's async shutdown has run. Close the
+            # windows only: lastWindowClosed starts the shutdown, and its end
+            # stops the loop (MAS-74).
+            QApplication.closeAllWindows()
+            return True
         if event.type() == QEvent.Type.Wheel and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
             delta = event.angleDelta().y()
             if delta:

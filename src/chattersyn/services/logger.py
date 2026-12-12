@@ -19,6 +19,7 @@ import re
 from pathlib import Path
 from typing import TextIO
 
+from .. import edition
 from ..config.paths import config_dir
 from ..config.settings import Settings
 from ..core.bus import bridge
@@ -62,9 +63,24 @@ def format_timestamp(ts: dt.datetime, fmt: str) -> str:
 YOUTUBE_LOG_DAYS = 30
 
 
+# Set once the App Store build has said that logging.path is ignored.
+_path_notice_logged = False
+
+
 def logs_root(settings: Settings) -> Path:
-    """The chat log folder: Settings' logging.path, else config_dir()/logs."""
+    """The chat log folder: Settings' logging.path, else config_dir()/logs.
+
+    The App Store build always uses config_dir()/logs, inside its sandbox
+    container, and says once per launch that a set logging.path is ignored."""
+    global _path_notice_logged
     configured = str(settings.get("logging.path", "") or "").strip()
+    if edition.is_app_store():
+        root = config_dir() / "logs"
+        if configured and not _path_notice_logged:
+            _path_notice_logged = True
+            log.info("logging.path is ignored in the App Store version; chat logs go to %s",
+                     root)
+        return root
     return Path(configured) if configured else config_dir() / "logs"
 
 

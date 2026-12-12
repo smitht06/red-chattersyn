@@ -1,0 +1,75 @@
+# The Mac App Store listing (English (U.S.)): scripts/appstore_listing.py sends it to App Store Connect.
+# README.md in this folder says where each value goes. Customer text uses American
+# spelling and never mentions Ko-fi; the keywords name no other company or app
+# (guideline 2.3.7). tests/test_appstore_listing.py checks Apple's limits.
+# Multi-line values are pasted as they are: each paragraph is one line.
+
+primary_language = "English (U.S.)"
+name = "ChatterSyn"
+subtitle = "Twitch and YouTube chat in one"
+keywords = "live,stream,streamer,streaming,multistream,simulcast,moderation,mod,emotes,overlay,dashboard"
+description = '''
+ChatterSyn puts your Twitch and YouTube live chats in one window: both chats in one feed, and one input box that sends to both. It's made for streamers and moderators who go live on Twitch and YouTube at the same time.
+
+ONE FEED, ONE INPUT
+• Twitch and YouTube messages in one feed, each marked with its platform, or side by side in two columns.
+• Press Return to send to both chats, with a switch for each platform, character counters and built-in rate limits.
+• Open a tab for each channel you follow.
+
+YOUR STREAM TAB
+• Follows your own channel and joins your YouTube live chat as soon as you go live.
+• Live status and viewer counts for both platforms.
+
+DASHBOARD
+• Your stream's title and category on Twitch and YouTube, edited in place.
+• Quick actions for Twitch: run an ad, add a marker, start a raid, Shield Mode and chat modes.
+• An activity feed of follows, subscriptions, gifts, raids, cheers, Super Chats and memberships.
+
+EMOTES AND MODERATION
+• Twitch, 7TV, BTTV and FFZ emotes, animated, with a picker and autocomplete.
+• Click a name for a user card with account details, recent messages and, where you moderate, ban, timeout and delete buttons.
+• Moderation commands such as /ban, /timeout, /slow, /vip, /announce, /raid and /shoutout, with suggestions as you type.
+• Pinned messages, highlights and mentions, search, chat logs, custom commands and hotkeys.
+
+CHAT ON STREAM
+• Show your Stream tab's chat in OBS Studio as a browser source, with your own font, colors and fade-out.
+
+NO ACCOUNT NEEDED TO READ
+Twitch chats can be read without signing in. Sign in to Twitch to send messages and moderate.
+
+YOUTUBE IN THIS VERSION
+The built-in YouTube sign-in isn't in the App Store version yet; it's coming in an update. Until then, read public YouTube chats with your own YouTube Data API key, or sign in through your own Google Cloud project to send messages, follow your own YouTube stream and use the YouTube parts of the Dashboard.
+
+Dark and light themes. ChatterSyn collects no data: your sign-ins stay in your Mac's keychain, and your chats go only between your Mac and the services you use.
+
+ChatterSyn is not affiliated with or endorsed by Twitch, YouTube or Google.
+'''
+primary_category = "Social Networking"
+secondary_category = "Entertainment"
+price = "Free"
+
+support_url = "https://chattersyn.redcyberdragon.net"
+marketing_url = "https://chattersyn.redcyberdragon.net"
+privacy_policy_url = "https://chattersyn.redcyberdragon.net/privacy"
+copyright = "2026 RedCyberDragon"
+app_privacy = "Data Not Collected"
+content_rights = "Yes: it contains, shows or accesses third-party content (Twitch and YouTube chats; Twitch, BTTV, FFZ and 7TV emotes)"
+availability = "All storefronts except China mainland"
+trader = "Non-trader"
+
+# The age-rating questionnaire (answered like Twitch's app). Apple's tiers put
+# infrequent alcohol, tobacco or drug references and infrequent realistic violence
+# at 13+, and nothing here higher.
+[age_rating]
+user_generated_content = "Yes"
+messaging_and_chat = "Yes"
+social_media = "No"
+unrestricted_web_access = "No"
+advertising = "No"
+profanity_or_crude_humor = "Infrequent/Mild"
+mature_or_suggestive_themes = "Infrequent/Mild"
+alcohol_tobacco_or_drug_references = "Infrequent/Mild"
+cartoon_or_fantasy_violence = "Infrequent/Mild"
+realistic_violence = "Infrequent/Mild"
+every_other_content_question = "None"
+expected_rating = "13+"
