@@ -105,6 +105,26 @@ async def test_panel_buttons(fresh, monkeypatch):
     assert calls == ["twitch", "youtube", "channel"]
 
 
+async def test_app_store_welcome_connect_youtube_shows_message(fresh, monkeypatch, app_store):
+    """MAS-65: no own Google client saved → the App Store YouTube message, no browser."""
+    import types
+
+    from chattersyn.ui import app_store_youtube
+
+    calls = []
+    fresh._youtube = types.SimpleNamespace(auth=types.SimpleNamespace(configured=lambda: False))
+    monkeypatch.setattr(app_store_youtube, "ask_use_own_client",
+                        lambda parent: calls.append("message") or False)
+    monkeypatch.setattr(fresh, "_use_own_youtube_client", lambda: calls.append("file dialog"))
+    monkeypatch.setattr(fresh, "_run_youtube_auth", lambda path: calls.append("sign in"))
+    try:
+        buttons = {b.text(): b for b in fresh._tabs[0].welcome.findChildren(QPushButton)}
+        buttons["Connect YouTube"].click()
+        assert calls == ["message"]
+    finally:
+        fresh._youtube = None
+
+
 async def test_hint_shows_without_prefix(fresh):
     """PRF-22 in the window: the status bar and the tab read the hint itself."""
     bridge.auth_state.emit("youtube", False, NO_ACCOUNT_HINT)

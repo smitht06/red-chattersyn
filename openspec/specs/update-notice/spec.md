@@ -3,7 +3,8 @@
 ## Purpose
 
 Tells users of every install method when a newer ChatterSyn has been released, with
-one small request a day that can be turned off.
+one small request a day that can be turned off. The App Store build is the exception:
+the App Store brings its updates.
 
 Terms:
 
@@ -26,8 +27,8 @@ With the setting on (the default), ChatterSyn SHALL request the release list at
 most once per 24 hours, counted across restarts: shortly after start when the last
 check is at least 24 hours old, and every 24 hours while it runs. The request SHALL
 identify itself only as "ChatterSyn/<version>". A failed request SHALL show nothing
-and change nothing; the next daily check tries again. With the setting off, and
-in demo mode (`--demo`), ChatterSyn SHALL send no update request.
+and change nothing; the next daily check tries again. With the setting off, in demo
+mode (`--demo`) and in the App Store build, ChatterSyn SHALL send no update request.
 
 #### Scenario: PRF-23 first start
 - **WHEN** ChatterSyn starts for the first time with the setting on
@@ -103,3 +104,18 @@ a newer release SHALL show it again.
 #### Scenario: PRF-34 dismissed
 - **WHEN** the user presses ✕ on the 0.10.13 notice and restarts ChatterSyn
 - **THEN** no notice shows until a release newer than 0.10.13 is found
+
+### Requirement: No update check in the App Store build
+The App Store build (ChatterSyn.app from the Mac App Store, bundle ID
+net.redcyberdragon.ChatterSyn) gets its updates from the App Store. It SHALL send no
+update request even when the setting was saved as on, and Settings → General SHALL NOT
+show the setting.
+
+#### Scenario: MAS-63 no request
+- **WHEN** the App Store build runs for more than 24 hours with "Check for new
+  versions" saved as on
+- **THEN** no update request is sent and no update notice appears
+
+#### Scenario: MAS-64 setting hidden
+- **WHEN** the user opens Settings → General in the App Store build
+- **THEN** "Check for new versions" is not shown

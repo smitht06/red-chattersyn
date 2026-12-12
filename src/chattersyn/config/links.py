@@ -17,3 +17,7 @@ GOOGLE_PRIVACY = "https://policies.google.com/privacy"
 # Where users revoke ChatterSyn's access.
 GOOGLE_CONNECTIONS = "https://myaccount.google.com/connections"
 TWITCH_CONNECTIONS = "https://www.twitch.tv/settings/connections"
+
+# Support ChatterSyn (Settings → About, README, site, GitHub's Sponsor button). The
+# App Store build shows it only on the US storefront (App Review guideline 3.1.1(a)).
+KOFI = "https://ko-fi.com/redcyberdragon"

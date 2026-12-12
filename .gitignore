@@ -17,3 +17,6 @@ packaging/icon.icns
 packaging/icon.ico
 packaging/icon.iconset/
 .grillspec/state.json
+
+# App Store Connect API keys: never committed (scripts/release.sh stages with git add -A)
+*.p8

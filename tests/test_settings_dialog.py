@@ -50,6 +50,52 @@ def test_about_page_shows_the_running_version_and_required_links(qapp, tmp_path)
     assert "Open Diagnostic Log Folder" in [b.text() for b in page.findChildren(QPushButton)]
 
 
+KOFI_LINK = '<a href="https://ko-fi.com/redcyberdragon">Support ChatterSyn on Ko-fi</a>'
+
+
+def _about_html(dialog):
+    page = dialog._stack.widget(9)
+    return " ".join(label.text() for label in page.findChildren(QLabel))
+
+
+def _all_text(dialog):
+    widgets = dialog.findChildren(QLabel) + dialog.findChildren(QPushButton)
+    return " ".join(w.text() + " " + w.toolTip() for w in widgets)
+
+
+def test_about_kofi_in_other_builds(qapp, tmp_path):
+    """MAS-67."""
+    assert KOFI_LINK in _about_html(_dialog(Settings({}), tmp_path))
+
+
+def test_about_kofi_app_store_us(qapp, tmp_path, monkeypatch, app_store):
+    """MAS-68."""
+    from chattersyn import storefront
+
+    monkeypatch.setattr(storefront, "country_code", lambda: "USA")
+    assert KOFI_LINK in _about_html(_dialog(Settings({}), tmp_path))
+
+
+@pytest.mark.parametrize("country", ["GBR", None], ids=["MAS-69-gbr", "MAS-70-unknown"])
+def test_about_no_kofi_app_store_elsewhere(qapp, tmp_path, monkeypatch, app_store, country):
+    """MAS-69, MAS-70: no text or link in the dialog mentions Ko-fi."""
+    from chattersyn import storefront
+
+    monkeypatch.setattr(storefront, "country_code", lambda: country)
+    assert "ko-fi" not in _all_text(_dialog(Settings({}), tmp_path)).lower()
+
+
+def test_storefront_read_each_open(qapp, tmp_path, monkeypatch, app_store):
+    """MAS-68: the App Store build reads the storefront each time Settings opens."""
+    from chattersyn import storefront
+
+    reads = []
+    monkeypatch.setattr(storefront, "country_code", lambda: reads.append("read") or "USA")
+    _dialog(Settings({}), tmp_path)
+    _dialog(Settings({}), tmp_path)
+    assert reads == ["read", "read"]
+
+
 def test_nav_row_switches_stack_page(qapp, tmp_path):
     dialog = _dialog(Settings({}), tmp_path)
     dialog._nav.setCurrentRow(2)

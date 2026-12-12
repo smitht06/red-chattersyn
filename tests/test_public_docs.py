@@ -25,6 +25,17 @@ def _required(block: str) -> bool:
     return re.search(r"\n      required: true", block) is not None
 
 
+def test_kofi_in_readme_and_site():
+    """MAS-72."""
+    for path in ("README.md", "site/index.html"):
+        assert "https://ko-fi.com/redcyberdragon" in _read(path), path
+
+
+def test_funding_yml():
+    """MAS-73: GitHub's Sponsor button leads to Ko-fi."""
+    assert re.search(r"^ko_fi: redcyberdragon$", _read(".github/FUNDING.yml"), re.MULTILINE)
+
+
 def test_security_policy():
     """PRF-57."""
     policy = _read("SECURITY.md")
@@ -64,6 +75,21 @@ def test_privacy_policy_covers_this_release():
     assert REPORT in _read("site/privacy.html")
     updated = re.search(r"Last updated: ([^<]+)<", _read("site/privacy.html")).group(1).strip()
     assert updated != "1 November 2026"
+
+
+def test_privacy_app_store_section():
+    """MAS-71."""
+    page = _read("site/privacy.html")
+    match = re.search(r"<h2>([^<]*App Store[^<]*)</h2>(.*?)(?=<h2>)", page, flags=re.DOTALL)
+    assert match, "no App Store section"
+    section = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", match.group(2)))
+    assert "update check" in section
+    assert "~/Library/Containers/net.redcyberdragon.ChatterSyn" in section
+    assert "Keychain" in section and "net.redcyberdragon.ChatterSyn" in section.replace(
+        "~/Library/Containers/net.redcyberdragon.ChatterSyn", "")
+    assert "relay" in section
+    updated = re.search(r"Last updated: ([^<]+)<", page).group(1).strip()
+    assert updated not in ("1 November 2026", "30 November 2026")
 
 
 def test_youtube_daily_limit_note():

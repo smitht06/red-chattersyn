@@ -115,6 +115,11 @@ Chat logs are one file per channel per day in `logs/` next to it; YouTube logs
 are deleted after 30 days, as YouTube's rules require. Settings → About opens
 the diagnostic log.
 
+## Support ChatterSyn
+
+ChatterSyn is free. If it helps your streams, you can support its development on
+[Ko-fi](https://ko-fi.com/redcyberdragon).
+
 ## Development
 
 ```sh

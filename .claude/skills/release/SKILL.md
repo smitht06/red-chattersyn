@@ -164,25 +164,43 @@ delete it) and that `git status --short` lists it again.
    `uv run python scripts/release_tools.py watch vX.Y.Z`
    unsandboxed with `run_in_background`. It polls GitHub every 3 minutes
    (no `gh` needed), prints each job state change, and exits 0 on success,
-   1 on failure, 3 on timeout. Tell the developer it's running and that the
-   build takes up to ~45 min. Don't poll it yourself: you're notified when
-   it exits. If they ask in the meantime, read its output.
+   1 on failure, 3 on timeout. The run includes the **app-store job** (the
+   Mac App Store build): on a stable tag it uploads the build to App Store
+   Connect (TestFlight), then waits up to 60 minutes for Apple to process it
+   before it prepares the App Store version, so the run can take about 80
+   minutes; watch waits for it. Its notices print under its line. No other
+   job waits for it. Tell the developer it's running and how long it takes.
+   Don't poll it yourself: you're notified when it exits. If they ask in the
+   meantime, read its output.
 2. **Success:** run
    `uv run python scripts/release_tools.py verify X.Y.Z`. The APT index
    (Cloudflare Pages) and the Homebrew tap (raw GitHub) can lag a few
    minutes behind CI. If only those two lag, re-check in the background
    (`for i in 1 2 3 4 5; do uv run python scripts/release_tools.py verify X.Y.Z && break; sleep 120; done`
-   with `run_in_background`).
+   with `run_in_background`). verify also prints the app-store job's notices:
+   - "App Store upload": the build is on TestFlight;
+   - "App Store version: Prepared X.Y.Z": verify then ends with the
+     **Submit for Review** reminder. Pass it on: the developer presses Submit
+     for Review in App Store Connect themselves, and CI never submits. Until
+     the chat-safety change is released, the first submission waits (step 15
+     of docs/app-store-setup.md);
+   - "App Store version: Not prepared: …" (another version is waiting for
+     review, or Apple hadn't processed the build within 60 minutes) and
+     "App Store skipped" (Apple secrets missing): information, not failures.
 3. **Failure:** open the run URL it printed, name the failed job(s), and
    check the README's "Releasing" section for known causes (for example
    every OS failing at `uv sync --locked` means a stale lockfile). Explain
    the fix and **ask before** anything that rewrites a published tag
-   (`git tag -f` / `git push -f`) or re-runs CI.
+   (`git tag -f` / `git push -f`) or re-runs CI. A failed app-store job
+   makes watch and verify exit 1, but the GitHub release, APT and Homebrew
+   don't depend on it: verify still reports them.
 
 ## 12. Wrap up
 
 Report the version, the commit, the CI result per job, and where it landed
-(GitHub release assets, APT version, Homebrew cask version). Paste the
+(GitHub release assets, APT version, Homebrew cask version, and the App Store:
+TestFlight upload, version prepared or why not, and the Submit for Review
+reminder). Paste the
 approved notes for the GitHub release page (Releases → `vX.Y.Z` → Edit),
 since this machine has no `gh` to set them. If the local `CLAUDE.md`
 exists, add the release to its "Session handoff" section.

@@ -36,10 +36,75 @@ class _MemoryKeyring:
         self.data.pop((service, key), None)
 
 
+class _RecordingKeyring(_MemoryKeyring):
+    """A memory keyring that also records (operation, service, key)."""
+
+    def __init__(self):
+        super().__init__()
+        self.calls = []
+
+    def get_password(self, service, key):
+        self.calls.append(("get", service, key))
+        return super().get_password(service, key)
+
+    def set_password(self, service, key, value):
+        self.calls.append(("set", service, key))
+        super().set_password(service, key, value)
+
+    def delete_password(self, service, key):
+        self.calls.append(("delete", service, key))
+        super().delete_password(service, key)
+
+
 def _store(tmp_path, keyring, reports):
     store = SecretsStore(tmp_path, on_fallback=reports.append)
     store._keyring = keyring
     return store
+
+
+APP_STORE_SERVICE = "net.redcyberdragon.ChatterSyn"
+
+
+def test_app_store_uses_its_own_keychain_service(tmp_path, app_store):
+    """MAS-9."""
+    keyring = _RecordingKeyring()
+    store = _store(tmp_path, keyring, [])
+    store.set("twitch_tokens", "abc")
+    assert store.get("twitch_tokens") == "abc"
+    store.delete("twitch_tokens")
+    assert keyring.calls == [
+        ("set", APP_STORE_SERVICE, "twitch_tokens"),
+        ("get", APP_STORE_SERVICE, "twitch_tokens"),
+        ("delete", APP_STORE_SERVICE, "twitch_tokens"),
+    ]
+    assert keyring.data == {}
+
+
+def test_app_store_migrates_into_its_own_service(tmp_path, app_store):
+    """MAS-9: a leftover secrets.json in the container moves into the App Store entries."""
+    (tmp_path / "secrets.json").write_text(json.dumps({"twitch_tokens": "abc"}))
+    keyring = _RecordingKeyring()
+    assert _store(tmp_path, keyring, []).migrate_file_to_keyring()
+    assert keyring.data == {(APP_STORE_SERVICE, "twitch_tokens"): "abc"}
+
+
+def test_app_store_never_touches_red_chattersyn(tmp_path, app_store):
+    """MAS-8."""
+    keyring = _RecordingKeyring()
+    keyring.data[("red-chattersyn", "twitch_tokens")] = "homebrew-login"
+    store = _store(tmp_path, keyring, [])
+    assert store.get("twitch_tokens") is None
+    store.set("youtube_api_key", "key")
+    store.delete("youtube_api_key")
+    assert keyring.data == {("red-chattersyn", "twitch_tokens"): "homebrew-login"}
+    assert [call for call in keyring.calls if call[1] == "red-chattersyn"] == []
+
+
+def test_other_builds_keep_red_chattersyn(tmp_path):
+    keyring = _RecordingKeyring()
+    store = _store(tmp_path, keyring, [])
+    store.set("twitch_tokens", "abc")
+    assert keyring.data == {("red-chattersyn", "twitch_tokens"): "abc"}
 
 
 def test_working_keyring_never_writes_the_file(tmp_path):
@@ -168,3 +233,13 @@ def test_unreadable_file_is_not_deleted(tmp_path):
     store = _store(tmp_path, _MemoryKeyring(), [])
     assert store.migrate_file_to_keyring() is False
     assert path.exists()
+
+
+def test_tests_never_touch_the_real_keychain():
+    """Test isolation (live check 6.1): tests that build a real (non-demo) window read
+    sign-ins through keyring. Against the developer's real Keychain, the App Store
+    build's items made macOS ask them for access, and the suite waited until they
+    answered. Every test runs on an in-memory keyring instead."""
+    import keyring
+
+    assert type(keyring.get_keyring()).__name__ == "_MemoryKeyring"

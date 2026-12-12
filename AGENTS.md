@@ -36,4 +36,12 @@ This repository uses grillspec phases (grill → spec → plan → execute); run
 - [gotcha] YouTube videos.update part=snippet replaces the whole snippet: send title + categoryId and re-send description/tags or they are cleared; 50 units (youtube-dashboard-section)
 - [gotcha] grillspec archive merges requirement blocks only: a modified capability's Purpose/Terms never change, so put definitions a change needs in requirements (youtube-dashboard-section)
 - [gotcha] YouTube channels.list subscriberCount is rounded to 3 significant figures and absent when hiddenSubscriberCount is true; never show it as 0 (youtube-dashboard-section)
+- [gotcha] App Store Connect: one open version per app (a new app starts with an open 1.0; reuse it, PATCH versionString); whatsNew is refused (409) before a first release (mac-app-store)
+- [constraint] Mac App Store build: no own update check (2.4.5(vii)); ship new features only as App Store updates, never behind a remote switch (2.3.1 hidden features) (mac-app-store)
+- [constraint] Mac App Store build: Ko-fi or any payment link only while the storefront is the United States (3.1.1(a)); App Store metadata never mentions Ko-fi (mac-app-store)
+- [gotcha] GitHub's public REST API returns Actions job steps and annotations but not job summaries: CI facts release_tools reads must be ::notice:: annotations (mac-app-store)
+- [gotcha] Under qasync a modal Qt dialog inside a task (exec(), QMessageBox statics, a slot error → sys.excepthook) wedges other tasks; use MainWindow._warn or show() (mac-app-store)
+- [gotcha] App Store sandbox: Qt bookmarks each picked file, opening it read-write, so pickers need files.user-selected.read-write; read them via QFile, not open() (mac-app-store)
+- [gotcha] Frozen builds: the bundled OpenSSL looks for CA certificates at the build machine's OPENSSLDIR; set SSL_CERT_FILE to certifi.where() at startup or TLS fails (mac-app-store)
+- [gotcha] scripts/release.sh stages with git add -A: an untracked key or certificate in the repo folder gets committed publicly; keep secrets outside the repo (appstore-listing-push)
 <!-- grillspec:memory:end -->

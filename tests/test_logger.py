@@ -2,6 +2,7 @@
 
 import asyncio
 import datetime as dt
+import logging
 
 import pytest
 
@@ -125,6 +126,29 @@ def test_logs_root_default_is_config_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(logger_mod, "config_dir", lambda: tmp_path / "conf")
     logger_inst = ChatLogger(Settings({}))
     assert logger_inst.logs_root == tmp_path / "conf" / "logs"
+
+
+def test_app_store_ignores_logging_path(tmp_path, monkeypatch, caplog, app_store):
+    """MAS-10."""
+    from chattersyn.services import logger as logger_mod
+
+    monkeypatch.setattr(logger_mod, "config_dir", lambda: tmp_path / "conf")
+    monkeypatch.setattr(logger_mod, "_path_notice_logged", False, raising=False)
+    settings = Settings({"logging": {"path": str(tmp_path / "Documents")}})
+    with caplog.at_level(logging.INFO, logger=logger_mod.__name__):
+        assert logger_mod.logs_root(settings) == tmp_path / "conf" / "logs"
+        assert ChatLogger(settings).logs_root == tmp_path / "conf" / "logs"
+    notes = [r for r in caplog.records if "logging.path" in r.getMessage()]
+    assert len(notes) == 1
+
+
+def test_other_builds_use_logging_path(tmp_path, monkeypatch):
+    """MAS-11."""
+    from chattersyn.services import logger as logger_mod
+
+    monkeypatch.setattr(logger_mod, "config_dir", lambda: tmp_path / "conf")
+    settings = Settings({"logging": {"path": str(tmp_path / "Documents")}})
+    assert logger_mod.logs_root(settings) == tmp_path / "Documents"
 
 
 # -- file writing ------------------------------------------------------------------------

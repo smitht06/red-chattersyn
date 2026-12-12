@@ -10,10 +10,11 @@ import os
 import platform
 import shutil
 import sys
+from collections.abc import Awaitable
 from pathlib import Path
 
 import qasync
-from PySide6.QtCore import QCoreApplication, QStandardPaths, qVersion
+from PySide6.QtCore import QCoreApplication, QStandardPaths, Qt, qVersion
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -38,6 +39,10 @@ _LEGACY_ORG = "ChatterSync"
 
 # Rendered from packaging/icon.svg by scripts/replace_logo.py (/replace-logo).
 ICON_PATH = Path(__file__).resolve().parent / "assets" / "icon.png"
+
+# Quitting: the shutdown (closing chat connections, draining the chat log) gets this
+# long after the last window closes; still running then, the process ends anyway.
+QUIT_DEADLINE_S = 15.0
 
 
 def _desktop_file_name() -> str:
@@ -65,11 +70,40 @@ def _migrate_legacy_config(old_dir: Path, new_dir: Path) -> None:
             log.info("migrated %s from %s", name, old_dir)
 
 
+# The open crash box. It has no parent window, so this keeps it alive until closed.
+_crash_boxes: set[QMessageBox] = set()
+
+
+def _event_loop_running() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+def _show_crash_box(text: str) -> None:
+    """The session's first unhandled error (PRF-39). While the event loop runs, the
+    error can come from a slot that a task's emit() called, inside that task. A modal
+    box's own event loop would resume other tasks there; asyncio refuses them, they
+    never run again, chat stops and quitting hangs (MAS-74). So the box opens without
+    one. Before or after the loop nothing else runs, and the box waits to be read."""
+    if not _event_loop_running():
+        QMessageBox.critical(None, "ChatterSyn", text)
+        return
+    box = QMessageBox(QMessageBox.Icon.Critical, "ChatterSyn", text,
+                      QMessageBox.StandardButton.Ok)
+    box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    _crash_boxes.add(box)
+    box.finished.connect(lambda _result: _crash_boxes.discard(box))
+    box.show()
+
+
 def _install_excepthook() -> ErrorReporter:
     """Unhandled errors: one dialog per session, everything in crash.log (redacted)."""
     def dialog(text: str) -> None:
         with contextlib.suppress(Exception):  # pragma: no cover - dialog unavailable
-            QMessageBox.critical(None, "ChatterSyn", text)
+            _show_crash_box(text)
 
     reporter = ErrorReporter(config_dir() / "crash.log", show_dialog=dialog)
     sys.excepthook = reporter.report
@@ -89,6 +123,37 @@ def _prune_disk_cache(disk: DiskCache) -> None:
         disk.prune()
     except OSError as exc:
         logging.getLogger(__name__).debug("image disk cache prune failed: %s", exc)
+
+
+def _exit_now() -> None:
+    """The quit deadline passed with the shutdown still running: write the
+    diagnostics log out and end the process at once (MAS-74)."""
+    log.warning("Shutdown still running after %g s; exiting now", QUIT_DEADLINE_S)
+    logging.shutdown()
+    os._exit(0)
+
+
+async def _shutdown_with_deadline(shutdown: Awaitable[None]) -> None:
+    """Await the shutdown. One still running after QUIT_DEADLINE_S (a task that never
+    wakes again) ends the process, so quitting always finishes instead of leaving a
+    ChatterSyn with no windows that only Force Quit can end (MAS-74)."""
+    deadline = asyncio.get_running_loop().call_later(QUIT_DEADLINE_S, _exit_now)
+    try:
+        await shutdown
+    finally:
+        deadline.cancel()
+
+
+async def _shut_down(window: MainWindow) -> None:
+    """Stop network services while the loop still runs (they need it), then cancel
+    whatever is left."""
+    await window.shutdown()
+    await background_jobs.cancel_all()  # background jobs still waiting (revokes, checks …)
+
+    tasks = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def _main(app: QApplication, settings: Settings, demo: bool,
@@ -119,15 +184,7 @@ async def _main(app: QApplication, settings: Settings, demo: bool,
     quit_event = asyncio.Event()
     app.lastWindowClosed.connect(quit_event.set)
     await quit_event.wait()
-
-    # Stop network services before the loop closes (they need a running loop).
-    await window.shutdown()
-    await background_jobs.cancel_all()  # background jobs still waiting (revokes, checks …)
-
-    tasks = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
-    for task in tasks:
-        task.cancel()
-    await asyncio.gather(*tasks, return_exceptions=True)
+    await _shutdown_with_deadline(_shut_down(window))
 
 
 def run(argv: list[str] | None = None) -> int:
