@@ -244,17 +244,36 @@ jobs:
           KEYCHAIN="$RUNNER_TEMP/appstore.keychain-db"
           KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
           echo "::add-mask::$KEYCHAIN_PASSWORD"
+          # security import, where an item the keychain already holds is fine; any other
+          # error stops the step.
+          import_item() {
+            local output
+            if output="$(security import "$@" 2>&1)"; then
+              if [ -n "$output" ]; then echo "$output"; fi
+            else
+              case "$output" in
+                *"already exists in the keychain"*) echo "already in the keychain: ${1##*/}" ;;
+                *) echo "$output" >&2; return 1 ;;
+              esac
+            fi
+          }
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
           security set-keychain-settings -lut 21600 "$KEYCHAIN"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          security import "$RUNNER_TEMP/dist.p12" -k "$KEYCHAIN" -f pkcs12 \
+          import_item "$RUNNER_TEMP/dist.p12" -k "$KEYCHAIN" -f pkcs12 \
             -P "$APPSTORE_DIST_CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productbuild
-          security import "$RUNNER_TEMP/installer.p12" -k "$KEYCHAIN" -f pkcs12 \
+          import_item "$RUNNER_TEMP/installer.p12" -k "$KEYCHAIN" -f pkcs12 \
             -P "$APPSTORE_INSTALLER_CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productbuild
+          # Both certificates may come from one certificate request and share a private key.
+          # macOS 15 then refuses the installer .p12's copy of the key, and that import stops
+          # before its certificate: import the certificate on its own as well.
+          P12_PASSWORD="$APPSTORE_INSTALLER_CERT_PASSWORD" uv run python scripts/appstore_ci.py \
+            cert-der "$RUNNER_TEMP/installer.p12" "$RUNNER_TEMP/installer.cer"
+          import_item "$RUNNER_TEMP/installer.cer" -k "$KEYCHAIN"
           # Apple's WWDR G3 intermediate, so codesign and productbuild can build the
           # certificate chain whatever the runner image ships.
           curl -fsSL https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer -o "$RUNNER_TEMP/AppleWWDRCAG3.cer"
-          security import "$RUNNER_TEMP/AppleWWDRCAG3.cer" -k "$KEYCHAIN"
+          import_item "$RUNNER_TEMP/AppleWWDRCAG3.cer" -k "$KEYCHAIN"
           security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
           security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
           echo "KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV"
@@ -316,7 +335,7 @@ jobs:
         run: |
           if [ -n "${KEYCHAIN:-}" ]; then security delete-keychain "$KEYCHAIN" || true; fi
           rm -rf ~/.appstoreconnect/private_keys "$RUNNER_TEMP/dist.p12" "$RUNNER_TEMP/installer.p12" \
-            "$RUNNER_TEMP/ChatterSyn.provisionprofile" "$RUNNER_TEMP/AppleWWDRCAG3.cer"
+            "$RUNNER_TEMP/installer.cer" "$RUNNER_TEMP/ChatterSyn.provisionprofile" "$RUNNER_TEMP/AppleWWDRCAG3.cer"
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')

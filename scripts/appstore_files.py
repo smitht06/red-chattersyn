@@ -1,7 +1,7 @@
 """The Apple files behind the App Store build: the two .p12 certificates (Apple
 Distribution, Mac Installer Distribution) and the Mac App Store provisioning profile.
 Read by scripts/appstore_check.py (before the files go into GitHub) and the app-store
-CI job (cert-name)."""
+CI job (cert-name, cert-der)."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding, pkcs12
 from cryptography.x509.oid import NameOID
 
@@ -48,11 +49,21 @@ def _sha1(der: bytes) -> str:
     return hashlib.sha1(der).hexdigest().upper()
 
 
-def load_p12(data: bytes, password: str) -> CertInfo:
-    """The certificate in a .p12 file. ValueError for a wrong password or no certificate."""
+def _certificate(data: bytes, password: str) -> x509.Certificate:
     _key, certificate, _chain = pkcs12.load_key_and_certificates(data, password.encode())
     if certificate is None:
         raise ValueError("the .p12 file holds no certificate")
+    return certificate
+
+
+def certificate_der(data: bytes, password: str) -> bytes:
+    """The certificate in a .p12 file, DER-encoded, to import it on its own. ValueError as load_p12."""
+    return _certificate(data, password).public_bytes(Encoding.DER)
+
+
+def load_p12(data: bytes, password: str) -> CertInfo:
+    """The certificate in a .p12 file. ValueError for a wrong password or no certificate."""
+    certificate = _certificate(data, password)
     subject = certificate.subject
     common_name = str(subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value)
     units = subject.get_attributes_for_oid(NameOID.ORGANIZATIONAL_UNIT_NAME)

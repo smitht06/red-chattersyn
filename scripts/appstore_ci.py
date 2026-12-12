@@ -7,6 +7,7 @@ Usage::
     appstore_ci.py prepare-version --version X.Y.Z --build-number N --readme README.md
     appstore_ci.py check-secrets        # ready=true/false into $GITHUB_OUTPUT
     appstore_ci.py cert-name FILE.p12   # the certificate's name; password in P12_PASSWORD
+    appstore_ci.py cert-der FILE.p12 OUT.cer  # the certificate alone, DER; password in P12_PASSWORD
 
 prepare-version reads the API key from the environment: APPSTORE_API_KEY_P8 (the .p8
 text), APPSTORE_API_KEY_ID and APPSTORE_API_ISSUER_ID. It prints GitHub Actions notices
@@ -30,7 +31,7 @@ from typing import Protocol
 
 import httpx
 from appstore_bundle import BUNDLE_ID
-from appstore_files import load_p12
+from appstore_files import certificate_der, load_p12
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
@@ -318,12 +319,18 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("check-secrets", help="ready=true/false into $GITHUB_OUTPUT (Apple secrets set?)")
     name = commands.add_parser("cert-name", help="print a .p12 certificate's name (password in P12_PASSWORD)")
     name.add_argument("p12", type=Path)
+    der = commands.add_parser("cert-der", help="write a .p12 certificate alone, DER (password in P12_PASSWORD)")
+    der.add_argument("p12", type=Path)
+    der.add_argument("out", type=Path)
     args = parser.parse_args(argv)
 
     if args.command == "check-secrets":
         return _check_secrets()
     if args.command == "cert-name":
         print(load_p12(args.p12.read_bytes(), os.environ.get("P12_PASSWORD", "")).common_name)
+        return 0
+    if args.command == "cert-der":
+        args.out.write_bytes(certificate_der(args.p12.read_bytes(), os.environ.get("P12_PASSWORD", "")))
         return 0
     notes = whats_new(args.readme.read_text(encoding="utf-8"))
     if args.command == "whats-new":
