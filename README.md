@@ -131,20 +131,19 @@ uv run ruff check src/ tests/ && uv run pytest -q
 Releasing: [docs/releasing.md](docs/releasing.md).
 
 <!-- release-notes:start -->
-## Latest release: v0.10.16 (2026-12-08)
+## Latest release: v0.10.17 (2026-12-13)
 
 ### New
-- **YouTube in the Dashboard:** the Dashboard has a new collapsible YouTube section on tabs with a YouTube chat. It shows the channel, live state, viewers, uptime, likes and subscriber count. When you're not live, it shows a state such as "Scheduled for …", "Offline" or "Stream ended". When you're not signed in to YouTube, it shows a Connect YouTube link.
-- **Edit your YouTube stream:** on your own live or scheduled stream, you can change the title and category in the YouTube section. Use Save, Revert, or Enter to save. Your description, tags and audio language stay as they are. Each save uses about 51 units of the daily YouTube quota.
-- **YouTube events in the Activity feed:** these YouTube events now appear in the Activity feed alongside Twitch events, in time order with a platform logo:
-  - Super Chats and Super Stickers
-  - new members, membership upgrades and milestones
-  - gifted memberships
-
-  Click a name to open that viewer's YouTube user card.
+- **Mac App Store version**: a Mac App Store version of ChatterSyn is now in testing on TestFlight. It isn't on the App Store yet.
+- **Ko-fi link**: Settings → About now has a "Support ChatterSyn on Ko-fi" link.
 
 ### Improved
-- **One Dashboard for every tab:** "Twitch Dashboard" is now called "Dashboard" in the View menu, on the tab button and in Settings → Hotkeys. Its button now also works on YouTube-only tabs. Without a Twitch account, a "Connect Twitch" line replaces only the Twitch sections, so the YouTube section and Activity feed still work.
+- **Settings follows sign-ins**: while Settings is open, its Twitch and YouTube account rows update as soon as a sign-in finishes, and sign-in errors open on top of Settings instead of behind it.
+
+### Fixed
+- **YouTube sign-in after a restart**: after a restart, once ChatterSyn's YouTube access had expired (it lasts an hour), it couldn't renew it. It signed you out of YouTube ("re-authorization required") and you had to connect YouTube again. Renewal now works after a restart. If ChatterSyn signed you out, connect YouTube once more.
+- **Quitting the app**: quitting with Cmd-Q or Ctrl+Q could end with an error box, and after a sign-in error it could hang, leaving ChatterSyn running without a window. Quitting now waits for chat to close and always finishes.
+- **Frozen chat after errors**: when ChatterSyn showed an unexpected-error box, chat could stop updating. The box no longer freezes the app.
 
 Older releases and downloads: [GitHub Releases](https://github.com/smitht06/red-chattersyn/releases).
 <!-- release-notes:end -->

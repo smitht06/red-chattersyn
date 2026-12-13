@@ -156,10 +156,19 @@ class YouTubeAuth:
         if not blob:
             return False
         try:
-            self._creds = Credentials.from_authorized_user_info(json.loads(blob))
+            info = json.loads(blob)
+            creds = Credentials.from_authorized_user_info(info)
         except (json.JSONDecodeError, ValueError, KeyError) as exc:
             log.warning("stored token invalid: %s", exc)
             return False
+        if info.get("client_secret") == RELAY_CLIENT_SECRET:
+            # google-auth points every loaded grant at Google's token endpoint, but
+            # only the sign-in relay can renew the built-in client's grant: it adds
+            # the real client secret. with_token_uri's copy drops the expiry.
+            relayed = creds.with_token_uri(RELAY_TOKEN_URI)
+            relayed.expiry = creds.expiry
+            creds = relayed
+        self._creds = creds
         return True
 
     def _save_token(self) -> None:
