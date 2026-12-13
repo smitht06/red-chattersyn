@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+import time
 import urllib.parse
+from types import SimpleNamespace
 
 import pytest
 from google.auth.exceptions import RefreshError
@@ -254,6 +256,50 @@ async def test_begin_flow_without_secrets_raises(no_builtin_client):
 
 
 # -- token lifecycle ---------------------------------------------------------------------
+
+
+async def test_builtin_sign_in_renews_through_the_relay(monkeypatch, builtin_client):
+    """The built-in sign-in, and its renewal after a restart, both go through the
+    sign-in relay: google-auth points a grant loaded from storage at Google's token
+    endpoint, which refuses the relay's placeholder secret and signs the user out. The
+    real OAuth flow runs; only its network calls are faked."""
+    from requests_oauthlib import OAuth2Session
+
+    exchanged = []
+
+    def fetch_token(session, token_url, **kwargs):
+        exchanged.append(token_url)
+        session.token = {"access_token": "acc-1", "refresh_token": "ref-1", "token_type": "Bearer",
+                         "expires_in": 3600, "expires_at": time.time() + 3600}
+        return session.token
+
+    monkeypatch.setattr(OAuth2Session, "fetch_token", fetch_token)
+    store = DictStore()
+    auth = YouTubeAuth(None, store)
+    url = await auth.begin_flow()
+    state = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)["state"][0]
+    await browser_get(f"http://localhost:{auth._port}/?code=code-123&state={state}")
+    assert await auth.wait_for_code(timeout=2.0)
+    assert exchanged == [auth_module.RELAY_TOKEN_URI]
+    saved = json.loads(store.data[TOKEN_KEY])
+    assert saved["token_uri"] == auth_module.RELAY_TOKEN_URI
+    await auth.close()
+
+    # After a restart the grant has expired; renewing it goes to the relay too.
+    saved["expiry"] = "2020-01-01T00:00:00Z"
+    store.data[TOKEN_KEY] = json.dumps(saved)
+    renewed = []
+
+    def request(url, method="GET", body=None, headers=None, **kwargs):
+        renewed.append(url)
+        data = json.dumps({"access_token": "acc-2", "expires_in": 3600}).encode()
+        return SimpleNamespace(status=200, headers={}, data=data)
+
+    later = YouTubeAuth(None, store)
+    monkeypatch.setattr(later, "_request", lambda: request)
+    creds = await later.ensure_valid()
+    assert creds is not None and creds.token == "acc-2"
+    assert renewed == [auth_module.RELAY_TOKEN_URI]
 
 
 async def test_ensure_valid_refreshes_expired(monkeypatch):
