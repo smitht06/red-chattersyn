@@ -157,7 +157,7 @@ the setup checker (step 7).
    ```
 
    It asks for the App Review values without showing what you type. Leave them all
-   empty for now: they come in step 14.
+   empty for now: they come in step 15.
 2. Run it again with `--apply` added. It writes the name, subtitle, description,
    keywords, URLs, copyright, categories, content rights, age rating and screenshots,
    then lists what it changed.
@@ -189,13 +189,28 @@ every release.
 App Review signs in with its own account, not yours. At
 [twitch.tv/signup](https://www.twitch.tv/signup), create an account such as
 `chattersyn_review` and verify its email. Its user name and password go only in App
-Review Information (step 14).
+Review Information (step 15).
 
-### 12. Create a YouTube API key for App Review
+### 12. Create a Google account for App Review
 
-App Review reads YouTube chat with an API key, because the App Store version has no
-built-in YouTube sign-in yet. Give the key its own Google Cloud project, so its quota
-is separate from ChatterSyn's and you can delete it later:
+App Review also signs in to YouTube with its own account, so it can follow a live chat
+and send a message there:
+1. At [accounts.google.com/signup](https://accounts.google.com/signup), create a Google
+   account for App Review. Don't turn on 2-Step Verification for it: App Review can't
+   receive its codes.
+2. Sign in to [youtube.com](https://www.youtube.com) with it and create its YouTube
+   channel (your picture → **Create a channel**). Without a channel, YouTube doesn't
+   let the account send chat messages.
+
+Its email address and password go only in App Review Information, through the listing
+push (step 15).
+
+### 13. Create a YouTube API key for App Review
+
+The key is App Review's fallback: with it, App Review can still read public YouTube
+chats when Google asks the demo account for a verification code, or when ChatterSyn's
+shared YouTube quota is used up. Give the key its own Google Cloud project, so its
+quota is separate from ChatterSyn's and you can delete it later:
 1. In the [Google Cloud console](https://console.cloud.google.com/projectcreate),
    create the project `ChatterSyn App Review`.
 2. Open **APIs & Services → Library**, find **YouTube Data API v3**, and click
@@ -204,49 +219,61 @@ is separate from ChatterSyn's and you can delete it later:
 4. Edit the key. Under **API restrictions**, choose **Restrict key**, select only
    **YouTube Data API v3**, and click **Save**.
 
-### 13. Make the screen recording
+### 14. Make the screen recording
 
 The review notes link to a short screen recording of the TestFlight build. Record it
 with ⌘⇧5. Show:
 - connecting the review Twitch account in Settings → Accounts;
 - reading and sending Twitch chat;
+- signing in to YouTube with the Google review account (File → Connect YouTube
+  Account…), opening a live YouTube chat and sending a message there;
 - adding the YouTube API key and opening a live YouTube chat;
 - turning on the OBS browser source.
 
 Upload the recording somewhere a link can open it without signing in, such as an
 unlisted YouTube video, and copy the link.
 
-### 14. Fill in App Review Information
+### 15. Fill in App Review Information
 
-Once steps 11 to 13 are done, run the listing push from step 9
+Once steps 11 to 14 are done, run the listing push from step 9
 (`scripts/appstore_listing.py`) again with `--apply`, and answer its App Review
 questions. Nothing you type is shown, saved or printed:
 - the Twitch account's user name and password, which also turns on **Sign-in
   required**;
 - your contact details: first name, last name, phone and email;
-- the YouTube API key and the recording's link. The push writes the notes from
-  `packaging/appstore/review-notes.md` into **Notes**, with the key and the link where
-  the notes say. The file in the repository doesn't change.
+- the Google review account's email and password, the YouTube API key and the
+  recording's link. The push writes the notes from `packaging/appstore/review-notes.md`
+  into **Notes**, with each of them where the notes say, and only when all four are
+  given. The file in the repository doesn't change.
 
 An empty answer keeps what App Store Connect already has, so later runs can leave them
 all empty, with one exception: after `packaging/appstore/review-notes.md` changes,
-answer the YouTube API key and the recording's link again, or the push can't write the
-new notes (it says the review notes differ). You can check the result in App Store
-Connect → **ChatterSyn** → the version being prepared → **App Review Information**.
+answer the Google review account's email and password, the YouTube API key and the
+recording's link again, or the push can't write the new notes (it says the review notes
+differ). You can check the result in App Store Connect → **ChatterSyn** → the version
+being prepared → **App Review Information**.
 
-The account, its password and the key go only in App Review Information. Never put
+The accounts, their passwords and the key go only in App Review Information. Never put
 them in the repository, an issue or a chat.
 
-### 15. Submit for Review, only after chat-safety
+### 16. Submit for Review, only after chat-safety and Google's verification
 
-Don't press **Submit for Review** the first time until the **chat-safety** change has
-been released. That change adds reporting and blocking in chat, which App Review asks
-of apps that show what other people write (guideline 1.2). Until then, use TestFlight.
-CI prepares each stable version up to this button. You press it yourself.
+Don't press **Submit for Review** the first time until all of these are true:
+- the **chat-safety** change has been released. It adds reporting and blocking in
+  chat, which App Review asks of apps that show what other people write (guideline
+  1.2);
+- Google has verified the app ([docs/google-verification.md](google-verification.md));
+- the sign-in relay's rate-limit rule is applied
+  ([docs/relay-rate-limit.md](relay-rate-limit.md));
+- the build of the version being prepared comes from a stable release with the
+  built-in Google sign-in.
+
+Until then, use TestFlight. CI prepares each stable version up to this button. You
+press it yourself.
 
 ## After approval, and upkeep
 
-### 16. Add the App Store to the README and the site
+### 17. Add the App Store to the README and the site
 
 After the first version is approved and released, replace the **macOS** part of the
 README's Install section with the first block below, and the macOS lines of the site's
@@ -255,41 +282,47 @@ Connect → **App Information** → **Apple ID**.
 
 ```markdown
 **macOS** (Apple silicon, macOS 14.4 or later): install either the Mac App Store
-version or the Homebrew version, not both.
+version or chattersyn.app (from the DMG or Homebrew), not both.
 
 - **Mac App Store:** [ChatterSyn on the Mac App Store](https://apps.apple.com/app/id<Apple ID>).
-  It updates through the App Store. For YouTube, add your own YouTube API key or
-  Google app in Settings → Accounts; the built-in YouTube sign-in comes in an update.
+  It updates through the App Store.
+- **DMG:** download
+  [ChatterSyn.dmg](https://github.com/smitht06/red-chattersyn/releases/latest/download/ChatterSyn.dmg),
+  open it and drag chattersyn to Applications.
 - **Homebrew:**
 
       brew tap smitht06/chattersyn
       brew trust smitht06/chattersyn
       brew install --cask chattersyn
 
-To switch from Homebrew to the Mac App Store, run `brew uninstall --cask chattersyn`,
-install ChatterSyn from the Mac App Store, and sign in again in the App Store version.
-It keeps its own settings and sign-ins.
+To switch to the Mac App Store, remove chattersyn.app first: run
+`brew uninstall --cask chattersyn` if you installed it with Homebrew, or move
+chattersyn.app to the Trash if you installed it from the DMG. Then install ChatterSyn
+from the Mac App Store and sign in again in the App Store version. It keeps its own
+settings and sign-ins.
 ```
 
 ```html
-<p><strong>macOS</strong> (Apple silicon, macOS 14.4 or later): install either the Mac App Store version or the Homebrew version, not both.</p>
-<p><strong>Mac App Store:</strong> <a href="https://apps.apple.com/app/id<Apple ID>">ChatterSyn on the Mac App Store</a>. It updates through the App Store. For YouTube, add your own YouTube API key or Google app in Settings → Accounts; the built-in YouTube sign-in comes in an update.</p>
+<p><strong>macOS</strong> (Apple silicon, macOS 14.4 or later): install either the Mac App Store version or chattersyn.app (from the DMG or Homebrew), not both.</p>
+<p><strong>Mac App Store:</strong> <a href="https://apps.apple.com/app/id<Apple ID>">ChatterSyn on the Mac App Store</a>. It updates through the App Store.</p>
+<p><strong>DMG:</strong></p>
+<p><a class="download" href="https://github.com/smitht06/red-chattersyn/releases/latest/download/ChatterSyn.dmg">Download for Mac</a></p>
+<p>Open ChatterSyn.dmg and drag chattersyn to Applications.</p>
 <p><strong>Homebrew:</strong></p>
 <pre>brew tap smitht06/chattersyn
 brew trust smitht06/chattersyn
 brew install --cask chattersyn</pre>
-<p>To switch from Homebrew to the Mac App Store, run <code>brew uninstall --cask chattersyn</code>, install ChatterSyn from the Mac App Store, and sign in again in the App Store version. It keeps its own settings and sign-ins.</p>
+<p>To switch to the Mac App Store, remove chattersyn.app first: run <code>brew uninstall --cask chattersyn</code> if you installed it with Homebrew, or move chattersyn.app to the Trash if you installed it from the DMG. Then install ChatterSyn from the Mac App Store and sign in again in the App Store version. It keeps its own settings and sign-ins.</p>
 ```
 
-### 17. Keep the review key until the YouTube sign-in ships
+### 18. Keep the review key and the Google review account
 
-Keep the review YouTube key and its Google Cloud project until the built-in YouTube
-sign-in ships in an App Store update. App Review uses the key for every update until
-then. Afterwards, delete the key from App Review Information and shut down the
-`ChatterSyn App Review` project (Google Cloud console → **IAM & Admin → Settings → Shut
-down**).
+App Review uses the Google review account, the review YouTube key and its Google Cloud
+project (`ChatterSyn App Review`) for every update, so keep them all. If you change the
+account's password or replace the key, answer all four notes answers again in the
+listing push (step 15).
 
-### 18. Renew the certificates and the profile
+### 19. Renew the certificates and the profile
 
 Both certificates and the profile last about a year. The checker's `expires:` lines
 show the dates. An expired file only stops CI from uploading new builds; the app stays

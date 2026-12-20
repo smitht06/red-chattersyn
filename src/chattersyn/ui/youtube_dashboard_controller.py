@@ -57,6 +57,7 @@ class TabYouTube:
     likes: int | None = None
     scheduled_start: dt.datetime | None = None
     resume_at: dt.datetime | None = None
+    shared_limit: bool = False  # the wait is the built-in client's shared quota
     editable: bool = False  # the user's own stream, live or scheduled
     settled: WatchState | None = None  # last state that was not a check/wait/hiccup
 
@@ -150,6 +151,7 @@ def on_state(win, tab, event: YoutubeState) -> None:
         record.scheduled_start = event.scheduled_start
     if event.state is WatchState.QUOTA_EXHAUSTED:
         record.resume_at = event.resume_at
+        record.shared_limit = event.shared_limit
     youtube = getattr(win, "_youtube", None)
     own = youtube is not None and youtube.owns_channel(record.channel_id)
     was_editable = record.editable
@@ -274,7 +276,7 @@ def paint(win) -> None:
         scheduled = format_when(record.scheduled_start) if record.scheduled_start else ""
         resume = _format_time(record.resume_at) if record.resume_at else ""
         text = "" if connect and state is WatchState.AUTH_REQUIRED else state_text(
-            state, scheduled=scheduled, resume=resume)
+            state, scheduled=scheduled, resume=resume, shared=record.shared_limit)
         section.set_state_text(text)
     count, hidden = _state(win).subscribers.get(record.channel_id, (None, False))
     section.set_subscribers(subscribers_text(count, hidden) if record.channel_id else "")
@@ -381,7 +383,8 @@ async def save(win) -> None:
         return
     resume = youtube.pool_resume_at(Pool.SHARED)
     if resume is not None:
-        section.status.show_error(f"YouTube quota used up until {_format_time(resume)}.")
+        quota = "Shared YouTube quota" if youtube.shared_limit_reached() else "YouTube quota"
+        section.status.show_error(f"{quota} used up until {_format_time(resume)}.")
         return
     key: EditKey = (tab.tab_key, record.video_id)
     video_id = record.video_id

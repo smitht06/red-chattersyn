@@ -47,7 +47,7 @@ from ...core.bus import bridge
 from ...core.tasks import spawn
 from ...models.message import Author, Message, Platform
 from .api import QUOTA, QuotaTracker, YouTubeApi, YoutubeApiError
-from .auth import YouTubeAuth
+from .auth import YouTubeAuth, is_builtin_client_id
 from .mapper import map_item
 from .names import YouTubeNames
 from .quota import Pool
@@ -123,6 +123,9 @@ class YoutubeState:
     started_at: dt.datetime | None = None
     detail: str = ""
     resume_at: dt.datetime | None = None  # with QUOTA_EXHAUSTED: when the wait ends
+    quota_pool: Pool | None = None  # with QUOTA_EXHAUSTED: the pool the tab waits for
+    # With QUOTA_EXHAUSTED: a shared-pool run-out under the built-in Google client.
+    shared_limit: bool = False
     likes: int | None = None  # statistics.likeCount (None when not reported)
     category_id: str = ""  # snippet.categoryId ("" when unknown)
     scheduled_start: dt.datetime | None = None  # with UPCOMING
@@ -131,10 +134,12 @@ class YoutubeState:
 @dataclass
 class QuotaPoolState:
     """Emitted on bridge.event when a quota pool runs out (resume_at = when it
-    is usable again) and once more with resume_at=None when it is."""
+    is usable again) and once more with resume_at=None when it is. shared_limit:
+    the run-out is the shared pool's under ChatterSyn's built-in Google client."""
 
     pool: Pool
     resume_at: dt.datetime | None
+    shared_limit: bool = False
 
 
 class _QuotaWait(Exception):
@@ -218,6 +223,9 @@ class YouTubeService:
         self.quota.on_exhausted = self._on_pool_exhausted
         self._pool_resume: dict[Pool, dt.datetime] = {}  # reset not yet announced
         self._pool_timers: dict[Pool, _PoolTimer] = {}
+        # The Google client the shared pool's latest run-out belongs to (None:
+        # unknown); a sign-in with another client ends that run-out's wait.
+        self._shared_run_out_client: str | None = None
         self._closed = False
         self.api = YouTubeApi(self.auth.access_token, self.quota,
                               get_key=lambda: self._api_key or None)
@@ -392,6 +400,41 @@ class YouTubeService:
     def pool_resume_at(self, pool: Pool) -> dt.datetime | None:
         """When a used-up `pool` is usable again; None while it is usable."""
         return self.quota.resume_at(pool) if self.quota.exhausted(pool) else None
+
+    def shared_limit_reached(self) -> bool:
+        """The shared pool is used up, and its run-out belongs to the built-in
+        Google client (ChatterSyn's daily quota, shared by all its users)."""
+        return (self.quota.exhausted(Pool.SHARED)
+                and is_builtin_client_id(self._shared_run_out_client))
+
+    def _sign_in_client(self) -> str | None:
+        """The Google client the sign-in in use was granted to (its stored grant's
+        client, which a saved but unfinished own client doesn't change); None without a
+        sign-in. Never raises: a run-out records it inside mark_exhausted."""
+        try:
+            return getattr(self.tokens, "client_id", None) or None
+        except Exception:
+            log.exception("YouTube sign-in: reading its Google client failed")
+            return None
+
+    def sign_in_completed(self) -> None:
+        """A Google sign-in completed. A shared-pool run-out under another Google
+        client belongs to that client's project: its wait ends at once, and the
+        shared pool's estimate starts again from 0."""
+        if not self.quota.exhausted(Pool.SHARED):
+            return
+        client = self._sign_in_client()
+        if client is None or client == self._shared_run_out_client:
+            return  # unknown, or the same client: keep the wait
+        log.info("YouTube shared quota: signed in with another Google client, "
+                 "the wait ends")
+        self.quota.clear(Pool.SHARED)
+        self._stop_pool_timer(Pool.SHARED)
+        self._pool_resume.pop(Pool.SHARED, None)
+        self._shared_run_out_client = None
+        for watch in self._watches.values():
+            watch.wake.set()
+        bridge.event.emit(QuotaPoolState(Pool.SHARED, None))
 
     def can_read(self) -> bool:
         return bool(self.api.has_usable_key() or self.tokens)
@@ -686,6 +729,11 @@ class YouTubeService:
         """QuotaTracker.on_exhausted (first mark per reset). Runs inside
         mark_exhausted, often inside YouTubeApi._parse — it must not raise."""
         self._pool_resume[pool] = resume_at
+        shared_limit = False
+        if pool is Pool.SHARED:
+            # The run-out belongs to the Google client of the sign-in in use.
+            self._shared_run_out_client = self._sign_in_client()
+            shared_limit = is_builtin_client_id(self._shared_run_out_client)
         for watch in self._watches.values():
             watch.wake.set()  # watches on this pool wait at once, not at their next check
         try:
@@ -693,16 +741,19 @@ class YouTubeService:
         except Exception:
             log.exception("YouTube %s quota: reset timer failed", pool.value)
         try:
-            bridge.event.emit(QuotaPoolState(pool, resume_at))
+            bridge.event.emit(QuotaPoolState(pool, resume_at, shared_limit))
         except Exception:
             log.exception("YouTube %s quota: announcing it failed", pool.value)
 
-    def _arm_pool_timer(self, pool: Pool, resume_at: dt.datetime) -> None:
+    def _stop_pool_timer(self, pool: Pool) -> None:
         old = self._pool_timers.pop(pool, None)
         if old is not None:  # an earlier reset's timer that has not run yet
             old.stopped = True
             if old.task is not None:
                 old.task.cancel()
+
+    def _arm_pool_timer(self, pool: Pool, resume_at: dt.datetime) -> None:
+        self._stop_pool_timer(pool)
         if self._closed:
             return
         loop = asyncio.get_running_loop()
@@ -747,16 +798,17 @@ class YouTubeService:
         """Wait for `pool`'s reset, keeping the watch; then start afresh as if
         the tab had just been opened (a deep first check). The wait ends
         early when, after a wake, the watch's calls no longer need `pool`
-        (e.g. an API key was added during a sign-in quota wait)."""
+        (e.g. an API key was added during a sign-in quota wait, or a sign-in
+        with another Google client ended the shared pool's run-out). The main
+        window adds the tab's quota row."""
         resume = self.quota.resume_at(pool)
         if resume is None:
             return  # usable again already
         log.info("YouTube %s quota used up: %s waits until %s",
                  pool.value, watch.target, resume.isoformat())
         self._emit(watch_key, WatchState.QUOTA_EXHAUSTED, resume_at=resume,
-                   detail="YouTube quota used up")
-        self._system_row(watch, "YouTube quota used up · resumes at "
-                         f"{resume.astimezone():%H:%M}")
+                   detail="YouTube quota used up", quota_pool=pool,
+                   shared_limit=pool is Pool.SHARED and self.shared_limit_reached())
         await self._wait_until(
             watch, lambda: self.quota.resume_at(pool) or self._now(),
             quota_wait=True, quota_pool=pool)

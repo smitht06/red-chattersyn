@@ -81,7 +81,9 @@ jobs:
           - os: windows-latest
             artifact: windows-x86_64
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # A pushed tag's macOS leg waits for Apple's notary service twice, 30 minutes at most
+    # each (docs/developer-id-setup.md).
+    timeout-minutes: ${{ matrix.artifact == 'macos-arm64' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && 120 || 45 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
@@ -120,9 +122,69 @@ jobs:
       - name: Build
         run: uv run pyinstaller --noconfirm chattersyn.spec
 
+      # The Mac download (docs/developer-id-setup.md): a pushed v* tag signs chattersyn.app
+      # with the Developer ID and the hardened runtime, notarizes and staples it and the
+      # DMG, and checks both with Gatekeeper; any failure fails the release. Every other
+      # run signs ad hoc and reads no Apple secret.
       - name: Sign (macOS ad-hoc)
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
         run: codesign --force --deep --sign - dist/chattersyn.app
+
+      - name: Developer ID secrets
+        if: runner.os == 'macOS' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          DEVELOPER_ID_CERT_P12: ${{ secrets.DEVELOPER_ID_CERT_P12 }}
+          DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.DEVELOPER_ID_CERT_PASSWORD }}
+          APPSTORE_API_KEY_P8: ${{ secrets.APPSTORE_API_KEY_P8 }}
+          APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
+          APPSTORE_API_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
+        run: uv run python scripts/mac_download.py check-secrets
+
+      - name: Developer ID keychain
+        if: runner.os == 'macOS' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          DEVELOPER_ID_CERT_P12: ${{ secrets.DEVELOPER_ID_CERT_P12 }}
+          DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.DEVELOPER_ID_CERT_PASSWORD }}
+          APPSTORE_API_KEY_P8: ${{ secrets.APPSTORE_API_KEY_P8 }}
+        run: |
+          printf '%s' "$DEVELOPER_ID_CERT_P12" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
+          printf '%s\n' "$APPSTORE_API_KEY_P8" > "$RUNNER_TEMP/notary_key.p8"
+          KEYCHAIN="$RUNNER_TEMP/developer-id.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$KEYCHAIN_PASSWORD"
+          # security import, where an item the keychain already holds is fine; any other
+          # error stops the step.
+          import_item() {
+            local output
+            if output="$(security import "$@" 2>&1)"; then
+              if [ -n "$output" ]; then echo "$output"; fi
+            else
+              case "$output" in
+                *"already exists in the keychain"*) echo "already in the keychain: ${1##*/}" ;;
+                *) echo "$output" >&2; return 1 ;;
+              esac
+            fi
+          }
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          import_item "$RUNNER_TEMP/developer-id.p12" -k "$KEYCHAIN" -f pkcs12 \
+            -P "$DEVELOPER_ID_CERT_PASSWORD" -T /usr/bin/codesign
+          # Both Developer ID intermediates: G2 issues today's certificates, the previous
+          # sub-CA older ones. codesign then builds the chain whatever the runner ships.
+          curl -fsSL https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer -o "$RUNNER_TEMP/DeveloperIDG2CA.cer"
+          curl -fsSL https://www.apple.com/certificateauthority/DeveloperIDCA.cer -o "$RUNNER_TEMP/DeveloperIDCA.cer"
+          import_item "$RUNNER_TEMP/DeveloperIDG2CA.cer" -k "$KEYCHAIN"
+          import_item "$RUNNER_TEMP/DeveloperIDCA.cer" -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          DEVID_CN="$(P12_PASSWORD="$DEVELOPER_ID_CERT_PASSWORD" uv run python scripts/appstore_ci.py cert-name "$RUNNER_TEMP/developer-id.p12")"
+          echo "DEVID_CN=$DEVID_CN" >> "$GITHUB_ENV"
+          echo "DEVID_KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV"
+
+      - name: Sign (Developer ID)
+        if: runner.os == 'macOS' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        run: uv run python scripts/mac_download.py sign dist/chattersyn.app --identity "$DEVID_CN"
 
       - name: Smoke test (12s --demo, must stay alive)
         env:
@@ -138,9 +200,37 @@ jobs:
           kill $APP_PID; wait $APP_PID 2>/dev/null || true
           echo "smoke OK"
 
-      - name: Package (macOS)
+      - name: Notarize the app
+        if: runner.os == 'macOS' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
+          APPSTORE_API_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
+        run: |
+          uv run python scripts/mac_download.py notarize dist/chattersyn.app --key "$RUNNER_TEMP/notary_key.p8" \
+            --key-id "$APPSTORE_API_KEY_ID" --issuer "$APPSTORE_API_ISSUER_ID"
+
+      - name: Package (macOS DMG)
         if: runner.os == 'macOS'
-        run: ditto -c -k --keepParent dist/chattersyn.app "dist/chattersyn-${{ env.APP_VERSION }}-${{ matrix.artifact }}.zip"
+        run: uv run python scripts/mac_download.py dmg dist/chattersyn.app "dist/chattersyn-${{ env.APP_VERSION }}-${{ matrix.artifact }}.dmg"
+
+      - name: Sign and notarize the DMG
+        if: runner.os == 'macOS' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
+          APPSTORE_API_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
+        run: |
+          uv run python scripts/mac_download.py sign "dist/chattersyn-${{ env.APP_VERSION }}-${{ matrix.artifact }}.dmg" --identity "$DEVID_CN"
+          uv run python scripts/mac_download.py notarize "dist/chattersyn-${{ env.APP_VERSION }}-${{ matrix.artifact }}.dmg" --key "$RUNNER_TEMP/notary_key.p8" \
+            --key-id "$APPSTORE_API_KEY_ID" --issuer "$APPSTORE_API_ISSUER_ID"
+
+      - name: Gatekeeper check
+        if: runner.os == 'macOS' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        run: uv run python scripts/mac_download.py gatekeeper dist/chattersyn.app "dist/chattersyn-${{ env.APP_VERSION }}-${{ matrix.artifact }}.dmg"
+
+      # Stapling rewrites the DMG, so the copy comes after it: both assets stay identical.
+      - name: Fixed-name copy (macOS)
+        if: runner.os == 'macOS'
+        run: cp "dist/chattersyn-${{ env.APP_VERSION }}-${{ matrix.artifact }}.dmg" dist/ChatterSyn.dmg
 
       - name: Package (Linux)
         if: runner.os == 'Linux'
@@ -158,7 +248,16 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: chattersyn-${{ env.APP_VERSION }}-${{ matrix.artifact }}
-          path: dist/chattersyn-*
+          path: |
+            dist/chattersyn-*
+            dist/ChatterSyn.dmg
+
+      - name: Remove the Developer ID keychain and files
+        if: always() && runner.os == 'macOS' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        run: |
+          if [ -n "${DEVID_KEYCHAIN:-}" ]; then security delete-keychain "$DEVID_KEYCHAIN" || true; fi
+          rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/notary_key.p8" \
+            "$RUNNER_TEMP/DeveloperIDG2CA.cer" "$RUNNER_TEMP/DeveloperIDCA.cer"
 
   # Mac App Store build (docs/app-store-setup.md). Every run builds the sandboxed
   # ChatterSyn.app, signs it ad hoc with its sandbox entitlements and smoke-tests it
@@ -338,7 +437,9 @@ jobs:
             "$RUNNER_TEMP/installer.cer" "$RUNNER_TEMP/ChatterSyn.provisionprofile" "$RUNNER_TEMP/AppleWWDRCAG3.cer"
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Only a pushed tag publishes: a run started by hand on a tag builds the DMG ad hoc
+    # and must not replace the notarized one (DMG-28).
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: [build, flatpak]
     runs-on: ubuntu-latest
     permissions:
@@ -536,24 +637,24 @@ jobs:
           path: artifacts
           merge-multiple: true
 
-      - name: Locate macOS zip
-        id: zip
+      - name: Locate macOS DMG
+        id: dmg
         run: |
           echo "--- artifacts/ tree ---"
           find artifacts -type f | sort || true
-          zip="$(find artifacts -name 'chattersyn-*-macos-arm64.zip' | head -1)"
-          if [ -z "$zip" ]; then
-            echo "FATAL: no chattersyn-*-macos-arm64.zip under artifacts/" >&2
+          dmg="$(find artifacts -name 'chattersyn-*-macos-arm64.dmg' | head -1)"
+          if [ -z "$dmg" ]; then
+            echo "FATAL: no chattersyn-*-macos-arm64.dmg under artifacts/" >&2
             exit 1
           fi
-          ver="$(basename "$zip" | sed 's/^chattersyn-//; s/-macos-arm64\.zip$//')"
+          ver="$(basename "$dmg" | sed 's/^chattersyn-//; s/-macos-arm64\.dmg$//')"
           echo "ver=$ver" >> "$GITHUB_OUTPUT"
 
       - name: Probe release asset (first hop, no -L)
         run: |
           set -euo pipefail
-          ver="${{ steps.zip.outputs.ver }}"
-          url="https://github.com/smitht06/red-chattersyn/releases/download/v${ver}/chattersyn-${ver}-macos-arm64.zip"
+          ver="${{ steps.dmg.outputs.ver }}"
+          url="https://github.com/smitht06/red-chattersyn/releases/download/v${ver}/chattersyn-${ver}-macos-arm64.dmg"
           # First hop only: github.com answers 302 for an existing asset and
           # 404 for a missing one; the CDN blob host can serve stale 404s and
           # rejects HEAD. On a tag push the `release` job uploads the asset in
@@ -576,17 +677,17 @@ jobs:
         id: sha
         run: |
           set -euo pipefail
-          ver="${{ steps.zip.outputs.ver }}"
-          url="https://github.com/smitht06/red-chattersyn/releases/download/v${ver}/chattersyn-${ver}-macos-arm64.zip"
+          ver="${{ steps.dmg.outputs.ver }}"
+          url="https://github.com/smitht06/red-chattersyn/releases/download/v${ver}/chattersyn-${ver}-macos-arm64.dmg"
           mkdir -p "$RUNNER_TEMP/remote"   # mkdir before curl -o writes into it
           for attempt in 1 2 3 4 5; do
-            if curl -fL --retry 3 -o "$RUNNER_TEMP/remote/chattersyn.zip" "$url"; then
+            if curl -fL --retry 3 -o "$RUNNER_TEMP/remote/chattersyn.dmg" "$url"; then
               break
             fi
             echo "download attempt $attempt failed (stale CDN 404?), retrying in 10s"
             sleep 10
           done
-          sha="$(sha256sum "$RUNNER_TEMP/remote/chattersyn.zip" | awk '{print $1}')"
+          sha="$(sha256sum "$RUNNER_TEMP/remote/chattersyn.dmg" | awk '{print $1}')"
           echo "sha256=$sha" >> "$GITHUB_OUTPUT"
 
       - name: Generate cask
@@ -594,7 +695,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/tap"
           python3 scripts/gen_cask.py \
-              "${{ steps.zip.outputs.ver }}" "${{ steps.sha.outputs.sha256 }}" "$RUNNER_TEMP/tap"
+              "${{ steps.dmg.outputs.ver }}" "${{ steps.sha.outputs.sha256 }}" "$RUNNER_TEMP/tap"
           echo "tap=$RUNNER_TEMP/tap" >> "$GITHUB_ENV"
           cat "$RUNNER_TEMP/tap/Casks/chattersyn.rb"
 
@@ -618,7 +719,7 @@ jobs:
           fi
           git -c user.name="github-actions[bot]" \
               -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              commit -m "chattersyn ${{ steps.zip.outputs.ver }}"
+              commit -m "chattersyn ${{ steps.dmg.outputs.ver }}"
           git pull --rebase origin main
           git push origin main
 

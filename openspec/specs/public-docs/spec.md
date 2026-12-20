@@ -24,7 +24,7 @@ problems through the private report page and not in a public issue.
 New issues SHALL start from one of two forms, with blank issues turned off and a
 link to the private report page for security problems: a bug form that requires
 the ChatterSyn version, the operating system, the install method (Homebrew, APT,
-Flatpak, Windows zip, macOS zip, from source) and what happened, and offers an
+Flatpak, Windows zip, macOS DMG, from source) and what happened, and offers an
 optional field for the diagnostic log; and a feature form that requires what the
 user would like ChatterSyn to do.
 
@@ -37,6 +37,10 @@ user would like ChatterSyn to do.
 - **WHEN** someone starts a new issue
 - **THEN** they can choose the bug form, the feature form or the private report
   link, and no blank issue
+
+#### Scenario: DMG-24 macOS DMG install method
+- **WHEN** someone who installed from the DMG fills in the bug form
+- **THEN** the install methods offer "macOS DMG" and no longer "macOS zip"
 
 ### Requirement: Privacy policy covers this release
 The site's privacy policy SHALL describe the OBS browser source (a page served only
@@ -72,17 +76,18 @@ The site's privacy policy SHALL have a section on the App Store version
 - makes no update check;
 - keeps its data in ~/Library/Containers/net.redcyberdragon.ChatterSyn, and removing
   that folder deletes it;
-- keeps its sign-ins in its own Keychain entries, net.redcyberdragon.ChatterSyn;
-- doesn't use the Google sign-in relay.
+- keeps its sign-ins in its own Keychain entries, net.redcyberdragon.ChatterSyn.
 
-The policy's "Last updated" date SHALL be the date of that change.
+Nothing in the policy SHALL say the App Store version skips the Google sign-in relay:
+its built-in Google sign-in uses the relay as in the other builds. The policy's "Last
+updated" date SHALL be the date of the latest change to it.
 
 #### Scenario: MAS-71 App Store section
 - **WHEN** someone reads the privacy policy after this change
 - **THEN** its App Store section says the App Store version makes no update check,
   names ~/Library/Containers/net.redcyberdragon.ChatterSyn as where its data lives and
-  how to remove it, names its own Keychain entries, and says it doesn't use the sign-in
-  relay, and the page shows a new "Last updated" date
+  how to remove it, and names its own Keychain entries; nothing in the policy says the App
+  Store version skips the sign-in relay; and the page shows a new "Last updated" date
 
 ### Requirement: Ko-fi in the README, site and GitHub
 The README and the site's home page SHALL link to https://ko-fi.com/redcyberdragon as
@@ -96,3 +101,23 @@ the Ko-fi account redcyberdragon, so GitHub shows a Sponsor button.
 #### Scenario: MAS-73 GitHub Sponsor button
 - **WHEN** someone opens the repository on GitHub
 - **THEN** its Sponsor button leads to https://ko-fi.com/redcyberdragon
+
+### Requirement: Mac download first in the README and site
+The macOS part of the README's Install section and of the site's install card SHALL
+keep saying it needs Apple silicon and macOS 14.4 or later, then offer the DMG first:
+ChatterSyn.dmg from
+https://github.com/smitht06/red-chattersyn/releases/latest/download/ChatterSyn.dmg,
+opened and chattersyn dragged to Applications; and the Homebrew commands second. The
+site SHALL show that link as a "Download for Mac" button. Neither SHALL tell Mac users
+how to get past Gatekeeper.
+
+#### Scenario: DMG-22 README
+- **WHEN** someone reads the README's Install section
+- **THEN** its macOS part says it needs Apple silicon and macOS 14.4 or later, links
+  ChatterSyn.dmg from the latest release first, says to drag chattersyn to
+  Applications, and gives the Homebrew commands second
+
+#### Scenario: DMG-23 site button
+- **WHEN** someone clicks "Download for Mac" on the site after the stable release
+  v0.10.18 and the pre-release v0.10.19rc1 are published
+- **THEN** they download v0.10.18's ChatterSyn.dmg

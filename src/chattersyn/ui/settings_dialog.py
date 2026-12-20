@@ -303,6 +303,13 @@ class SettingsDialog(QDialog):
         QListWidgetItem(title, self._nav)
         self._stack.addWidget(widget)
 
+    def show_page(self, title: str) -> None:
+        """Select the page called `title` (an unknown title changes nothing)."""
+        for row in range(self._nav.count()):
+            if self._nav.item(row).text() == title:
+                self._nav.setCurrentRow(row)
+                return
+
     def set_twitch_status(self, text: str) -> None:
         self._twitch_status_label.setText(text)
 

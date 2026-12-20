@@ -39,9 +39,8 @@ account connects, and from one tab when that tab's first chat message arrives.
 ### Requirement: Welcome panel buttons
 "Connect Twitch" SHALL open the Twitch permission chooser, "Connect YouTube" SHALL
 start Google sign-in, and "Open a channel…" SHALL open the "New Twitch Tab" dialog
-(File → New Twitch Tab), which asks for a Twitch channel name. In the App Store build
-(ChatterSyn.app from the Mac App Store), while no own Google client is saved, "Connect
-YouTube" SHALL instead show the App Store YouTube message of the app-store capability.
+(File → New Twitch Tab), which asks for a Twitch channel name. This SHALL hold in the
+App Store build (ChatterSyn.app from the Mac App Store) as well.
 
 #### Scenario: PRF-21 panel buttons
 - **WHEN** the user presses "Connect Twitch" on the panel
@@ -50,8 +49,7 @@ YouTube" SHALL instead show the App Store YouTube message of the app-store capab
 #### Scenario: MAS-65 Connect YouTube in the App Store build
 - **WHEN** no own Google client is saved and the user presses "Connect YouTube" on the
   welcome panel of the App Store build
-- **THEN** the App Store YouTube message appears with "Use Own Google Client…" and
-  "Close", and no browser opens
+- **THEN** Google's sign-in page opens in the browser
 
 ### Requirement: An empty channel name opens nothing
 Pressing OK in the "New Twitch Tab" dialog with the channel name left empty SHALL

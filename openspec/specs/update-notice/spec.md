@@ -16,7 +16,7 @@ Terms:
   candidate comes before its final version (0.10.13rc1 < 0.10.13rc2 < 0.10.13).
 - The **install method**: **APT** when ChatterSyn runs from /opt/chattersyn (where
   the .deb installs it); **Homebrew** when, on macOS, the folder
-  /opt/homebrew/Caskroom/chattersyn exists; anything else (Windows zip, macOS zip,
+  /opt/homebrew/Caskroom/chattersyn exists; anything else (Windows zip, macOS DMG,
   Flatpak, source) is a **download install**.
 - The **setting** is "Check for new versions" in Settings → General.
 

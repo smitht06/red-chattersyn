@@ -13,6 +13,7 @@ The master logo is `packaging/icon.svg`. Everything else comes from it:
 | `packaging/icon.svg` | vector | step 4 (copy of the new logo) | the master, committed |
 | `packaging/icon.png` | 1024 px | `replace_logo.py apply` | build input for the three below, committed |
 | `src/chattersyn/assets/icon.png` | 256 px | `replace_logo.py apply` | window/taskbar icon (`app.py`); the Dock under `uv run`; committed |
+| `packaging/google-consent-logo.png` | 120 px | `replace_logo.py apply` | Google's consent screen for the built-in YouTube sign-in, uploaded by hand; committed |
 | `packaging/icon.icns` | 16–1024 px | `make_icon.py` (build time, gitignored) | macOS .app: Dock, Finder, Launchpad |
 | `packaging/icon.ico` | 16–256 px | `make_icon.py` (build time, gitignored) | Windows .exe |
 | `/usr/share/icons/hicolor/*/apps/chattersyn.png` | 16–512 px | `build_deb.py` (build time) | Linux menus and launchers |
@@ -77,9 +78,10 @@ there are no warnings. **Don't write to the repo before a yes.**
     uv run python scripts/replace_logo.py apply <svg>
     uv run --group build python scripts/make_icon.py
 
-The first command writes `packaging/icon.svg`, `packaging/icon.png` and
-`src/chattersyn/assets/icon.png`. The second derives `packaging/icon.icns`
-and `packaging/icon.ico`. CI does that for every build; running it here is
+The first command writes `packaging/icon.svg`, `packaging/icon.png`,
+`src/chattersyn/assets/icon.png` and `packaging/google-consent-logo.png`, and
+ends with a reminder to upload the consent-screen logo to Google. The second
+derives `packaging/icon.icns` and `packaging/icon.ico`. CI does that for every build; running it here is
 for local builds and the checks below.
 
 ## 5. Verify
@@ -87,10 +89,10 @@ for local builds and the checks below.
 - macOS: `iconutil -c iconset packaging/icon.icns -o <scratch>/check.iconset`
   must succeed and list 16x16@2x through 512x512@2x.
 - `uv run pytest -q tests/test_replace_logo.py tests/test_app.py`.
-  `test_committed_renders_match_the_master_svg` confirms that both PNGs were
-  rendered from the current `packaging/icon.svg`.
+  `test_committed_renders_match_the_master_svg` confirms that the three PNGs
+  were rendered from the current `packaging/icon.svg`.
 - `uv run ruff check src/ tests/ scripts/replace_logo.py`.
-- `git status --short` should list only the three logo files. If the
+- `git status --short` should list only the four logo files. If the
   developer's original SVG sits inside the repo, it's now a duplicate of
   `packaging/icon.svg`. Ask before deleting it.
 
@@ -102,5 +104,10 @@ the zip and tarball downloads) only get it with the next release (/release
 or /prerelease), and `uv run python scripts/build.py` makes a local .app or
 .deb before then. If macOS keeps showing the old icon after a new build is
 installed, the icon cache is stale: `touch` the .app or run `killall Dock`.
+
+Repeat the script's reminder: upload `packaging/google-consent-logo.png` on
+Google's consent screen (Google Cloud console → Google Auth Platform →
+Branding). Google then checks the app again before the new logo shows on the
+consent screen.
 
 Don't commit: the developer or /release does that.

@@ -14,6 +14,7 @@ from chattersyn.core.bus import bridge
 from chattersyn.services.youtube import names as names_mod
 from chattersyn.services.youtube import service as service_mod
 from chattersyn.services.youtube.api import BASE_URL, YoutubeApiError
+from chattersyn.services.youtube.auth import BUILTIN_CLIENT_ID
 from chattersyn.services.youtube.names import YouTubeNames
 from chattersyn.services.youtube.quota import Pool, next_pacific_midnight
 from chattersyn.services.youtube.reader import ReadQuotaExceeded, ReadRefused, StreamEnded
@@ -625,8 +626,10 @@ async def test_rest_quota_used_up_waits_for_the_shared_reset(
     assert await wait_until(lambda: _waits(events))
     assert svc.quota.exhausted(Pool.SHARED)
     assert _waits(events)[0].resume_at == svc.quota.resume_at(Pool.SHARED)
+    assert _waits(events)[0].quota_pool is Pool.SHARED
     assert WatchState.UNAVAILABLE not in [e.state for e in _states(events)]
-    assert any("quota used up" in m.plain for m in messages)
+    # The main window adds the quota row from the wait state, not the service.
+    assert not any("quota" in m.plain for m in messages)
     assert not svc._watches["k1"].task.done()  # the video tab keeps watching
 
 
@@ -1237,9 +1240,10 @@ QUOTA_ERR = YoutubeApiError(403, "quotaExceeded", "out of quota")
 CHAT_ID = "Cg0KC2Zvbw"
 
 
-def _sign_in(svc, token="tok"):
-    """A Google sign-in for both the stream metadata and the REST client."""
-    svc.tokens = SimpleNamespace(token=token)
+def _sign_in(svc, token="tok", client=BUILTIN_CLIENT_ID):
+    """A Google sign-in for both the stream metadata and the REST client, its grant
+    issued to `client` (the built-in Google client unless a test says otherwise)."""
+    svc.tokens = SimpleNamespace(token=token, client_id=client)
 
     async def access_token():
         return token
@@ -1274,8 +1278,26 @@ def _pool_states(events):
     return [(e.pool, e.resume_at) for e in events if isinstance(e, QuotaPoolState)]
 
 
+def _pool_limits(events):
+    """The run-outs announced, with whether each is the built-in client's shared limit."""
+    return [(e.pool, e.resume_at, e.shared_limit) for e in events
+            if isinstance(e, QuotaPoolState) and e.resume_at is not None]
+
+
+# An own Google client (client_secrets.json); the fixture's store has none, so a
+# run-out belongs to the built-in client until a test saves this one.
+OWN_CLIENT = {"installed": {"client_id": "own.apps.googleusercontent.com",
+                            "client_secret": "test-secret",
+                            "token_uri": "https://oauth2.googleapis.com/token",
+                            "redirect_uris": ["http://localhost"]}}
+OWN_CLIENT_ID = OWN_CLIENT["installed"]["client_id"]
+
+
 async def test_yqb28_quota_used_up_during_a_check_waits_for_the_reset(
         service, clock, signals):
+    """YQB-28: the shared pool runs out during a check while the sign-in uses the
+    built-in client: the tab waits for the reset, its wait is the shared limit, and the
+    service adds no chat row (the main window adds the quota rows)."""
     events, messages = signals
     svc, naps = _scheduled(service, clock, [QUOTA_ERR])
     _sign_in(svc)  # no key: the check uses the shared pool
@@ -1285,10 +1307,12 @@ async def test_yqb28_quota_used_up_during_a_check_waits_for_the_reset(
     resume = svc.quota.resume_at(Pool.SHARED)
     midnight = next_pacific_midnight(T0)
     assert midnight + MIN <= resume <= midnight + 10 * MIN
-    assert [e.resume_at for e in _waits(events)] == [resume]
+    assert [(e.resume_at, e.quota_pool, e.shared_limit) for e in _waits(events)] == [
+        (resume, Pool.SHARED, True)]
     assert _pool_states(events) == [(Pool.SHARED, resume)]
-    row = f"YouTube quota used up · resumes at {resume.astimezone():%H:%M}"
-    assert [m.plain for m in messages if m.is_system] == [row]
+    assert _pool_limits(events) == [(Pool.SHARED, resume, True)]
+    assert svc.shared_limit_reached()
+    assert [m.plain for m in messages if m.is_system] == []
     # It waits for the reset in chunks of at most 60 s, and keeps its watch.
     assert naps.dues()[-1] == resume
     assert naps.chunks()[-1] == 60
@@ -1452,9 +1476,9 @@ async def test_pool_reset_is_announced_once_and_wakes_waiting_watches(
 
 
 async def test_key_entered_during_a_shared_wait_checks_with_it_at_once(service, clock, signals):
-    # The sign-in's pool is used up; the user adds an API key in Settings: the
-    # waiting watch leaves its wait without waiting for the reset and checks
-    # (deep) with the key.
+    """GSI-29: the sign-in's pool is used up; the user adds an API key in Settings: the
+    waiting watch leaves its wait without waiting for the reset and checks (deep) with
+    the key. No reset is announced, so the YouTube send toggles stay off."""
     events, _ = signals
     svc = service(now=clock)
     naps = Naps(clock)
@@ -1480,6 +1504,173 @@ async def test_key_entered_during_a_shared_wait_checks_with_it_at_once(service, 
     assert "authorization" not in requests[0].headers
     assert svc.quota.exhausted(Pool.SHARED)
     assert _pool_states(events) == [(Pool.SHARED, resume)]  # no reset announced
+
+
+async def test_gsi32_run_out_keeps_its_client(service, clock, signals):
+    """GSI-32: the shared pool ran out under the built-in client; the user saves an own
+    Google client but completes no sign-in: the wait stays the built-in client's, also
+    for a tab opened now."""
+    events, _ = signals
+    svc, naps = _scheduled(service, clock, [OFFLINE])
+    _sign_in(svc)
+    resume = svc.quota.mark_exhausted(Pool.SHARED)
+    svc.auth.set_client_secrets(OWN_CLIENT)
+    assert svc.shared_limit_reached()
+    svc.watch(CHANNEL, "k1")
+    assert await wait_until(lambda: _waits(events))
+    await settle()
+    assert [(e.resume_at, e.quota_pool, e.shared_limit) for e in _waits(events)] == [
+        (resume, Pool.SHARED, True)]
+    assert svc.resolver.calls == []
+
+
+async def test_own_client_run_out_is_not_the_shared_limit(service, clock, signals):
+    """GSI-10: the shared pool runs out while the sign-in uses the user's own Google
+    client: neither the wait nor the pool's run-out is the shared limit."""
+    events, _ = signals
+    svc, naps = _scheduled(service, clock, [QUOTA_ERR])
+    svc.auth.set_client_secrets(OWN_CLIENT)
+    _sign_in(svc, client=OWN_CLIENT_ID)
+    svc.watch(CHANNEL, "k1")
+    assert await wait_until(lambda: _waits(events))
+    await settle()
+    resume = svc.quota.resume_at(Pool.SHARED)
+    assert [(e.resume_at, e.quota_pool, e.shared_limit) for e in _waits(events)] == [
+        (resume, Pool.SHARED, False)]
+    assert _pool_limits(events) == [(Pool.SHARED, resume, False)]
+    assert not svc.shared_limit_reached()
+
+
+async def test_gsi28_sign_in_with_another_client_ends_the_wait(service, clock, signals):
+    """GSI-28: the shared pool ran out under the built-in client; a sign-in with an own
+    Google client ends the wait at once: the reset is announced once, the waiting tab
+    checks again (deep) long before the old resume time, the pool's estimate starts
+    from 0 and its reset timer is gone. A later run-out is the own client's."""
+    events, _ = signals
+    svc, naps = _scheduled(service, clock, [OFFLINE])
+    _sign_in(svc)
+    svc.quota.charge(500, Pool.SHARED)
+    resume = svc.quota.mark_exhausted(Pool.SHARED)
+    svc.watch(CHANNEL, "k1")
+    assert await wait_until(
+        lambda: _waits(events) and naps.dues("k1") and naps.dues("quota:shared"))
+    await settle()
+    assert svc.resolver.calls == []
+    svc.auth.set_client_secrets(OWN_CLIENT)
+    _sign_in(svc, client=OWN_CLIENT_ID)  # the own client's sign-in completes
+    svc.sign_in_completed()
+    assert await wait_until(lambda: svc.resolver.calls)
+    await settle()
+    assert svc.resolver.times == [T0]
+    assert resume > T0  # long before the old resume time
+    assert svc.resolver.deeps == [True]
+    assert _pool_states(events) == [(Pool.SHARED, resume), (Pool.SHARED, None)]
+    assert not svc.quota.exhausted(Pool.SHARED)
+    assert svc.quota.used_in(Pool.SHARED) == 0
+    assert Pool.SHARED not in svc._pool_timers
+    assert not svc.shared_limit_reached()
+    later = svc.quota.mark_exhausted(Pool.SHARED)
+    assert _pool_limits(events)[-1] == (Pool.SHARED, later, False)
+    assert _pool_states(events).count((Pool.SHARED, None)) == 1
+
+
+async def test_gsi31_sign_in_with_the_same_client_keeps_the_wait(service, clock, signals):
+    """GSI-31: the shared pool ran out under the built-in client; the user disconnects
+    YouTube and signs in again with the built-in client: the tabs keep waiting until the
+    resume time they showed."""
+    events, _ = signals
+    svc, naps = _scheduled(service, clock, [OFFLINE])
+    _sign_in(svc)
+    resume = svc.quota.mark_exhausted(Pool.SHARED)
+    svc.watch(CHANNEL, "k1")
+    assert await wait_until(lambda: _waits(events) and naps.dues("k1"))
+    await settle()
+    svc.sign_in_completed()
+    await settle()
+    assert svc.quota.exhausted(Pool.SHARED)
+    assert svc.shared_limit_reached()
+    assert _pool_states(events) == [(Pool.SHARED, resume)]
+    assert naps.dues("k1")[-1] == resume
+    assert svc.resolver.calls == []
+
+
+async def test_gsi35_saved_own_client_with_the_builtin_sign_in(service, clock, signals):
+    """GSI-35: the user saved an own Google client but cancelled its sign-in, so the
+    sign-in in use is still the built-in client's; the shared pool then runs out
+    during a check: the wait and the pool's run-out are the shared limit."""
+    events, _ = signals
+    svc, naps = _scheduled(service, clock, [QUOTA_ERR])
+    svc.auth.set_client_secrets(OWN_CLIENT)
+    _sign_in(svc)  # the built-in client's grant
+    svc.watch(CHANNEL, "k1")
+    assert await wait_until(lambda: _waits(events))
+    await settle()
+    resume = svc.quota.resume_at(Pool.SHARED)
+    assert [(e.resume_at, e.quota_pool, e.shared_limit) for e in _waits(events)] == [
+        (resume, Pool.SHARED, True)]
+    assert _pool_limits(events) == [(Pool.SHARED, resume, True)]
+    assert svc.shared_limit_reached()
+
+
+async def test_gsi36_finishing_that_sign_in_ends_the_wait(service, clock, signals):
+    """GSI-36: the shared pool ran out under the built-in client's grant while an own
+    Google client was saved; completing that client's sign-in ends the wait at once:
+    the reset is announced once and the waiting tab checks again."""
+    events, _ = signals
+    svc, naps = _scheduled(service, clock, [OFFLINE])
+    svc.auth.set_client_secrets(OWN_CLIENT)
+    _sign_in(svc)  # the built-in client's grant
+    resume = svc.quota.mark_exhausted(Pool.SHARED)
+    svc.watch(CHANNEL, "k1")
+    assert await wait_until(lambda: _waits(events) and naps.dues("k1"))
+    await settle()
+    assert svc.resolver.calls == []
+    _sign_in(svc, client=OWN_CLIENT_ID)  # the own client's sign-in completes
+    svc.sign_in_completed()
+    assert await wait_until(lambda: svc.resolver.calls)
+    await settle()
+    assert _pool_states(events) == [(Pool.SHARED, resume), (Pool.SHARED, None)]
+    assert not svc.quota.exhausted(Pool.SHARED)
+    assert not svc.shared_limit_reached()
+
+
+async def test_run_out_with_a_failing_client_lookup(service, signals, caplog):
+    """Review Focus 1: recording the run-out's Google client runs inside
+    mark_exhausted (often inside YouTubeApi._parse) and never raises: a grant whose
+    client can't be read records no client, so the run-out counts as an own client's."""
+    events, _ = signals
+    svc = service()
+
+    class BrokenGrant:
+        token = "tok"
+
+        @property
+        def client_id(self):
+            raise RuntimeError("keyring locked")
+
+    svc.tokens = BrokenGrant()
+    resume = svc.quota.mark_exhausted(Pool.SHARED)
+    assert _pool_limits(events) == [(Pool.SHARED, resume, False)]
+    assert not svc.shared_limit_reached()
+    assert "keyring locked" in caplog.text
+
+
+async def test_app_store_reads_public_chats_with_the_key(service, clock, app_store):
+    """GSI-3: in the App Store build, the user's own Data API key reads a public
+    stream's chat: the check goes out with the key and no sign-in."""
+    svc = service(api_key="K", now=clock)
+    svc._nap = Naps(clock)
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, json={"items": []}, request=request)
+
+    await _mock_rest(svc, handler)
+    svc.watch(CHANNEL, "k1")
+    assert await wait_until(lambda: requests)
+    assert requests[0].url.params["key"] == "K"
+    assert "authorization" not in requests[0].headers
 
 
 async def test_visibility_wake_keeps_a_wait_whose_pool_is_still_used_up(

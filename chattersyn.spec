@@ -28,8 +28,7 @@ SRC = ROOT / "src"
 
 # Mac App Store build (scripts/build.py --app-store; CI job app-store): the sandboxed
 # ChatterSyn.app with its own name, bundle ID and Info.plist (scripts/appstore_bundle.py),
-# an arm64-only main executable, and the runtime hook that turns on the App Store
-# edition. Every other build ignores it.
+# and the runtime hook that turns on the App Store edition. Every other build ignores it.
 APP_STORE = os.environ.get("CHATTERSYN_APP_STORE") == "1"
 if APP_STORE:
     if sys.platform != "darwin":
@@ -120,9 +119,12 @@ exe = EXE(
     name="chattersyn",
     console=False,
     icon=icon,
-    # PyInstaller's bootloader is universal (x86_64 + arm64); the App Store build is
-    # arm64-only, so it is thinned. Other builds keep it as it is.
-    target_arch="arm64" if APP_STORE else None,
+    # Every Mac build is Apple silicon only (README, the cask's depends_on arch: :arm64);
+    # Intel Macs get macOS's "not supported on this Mac" message. PyInstaller thins the
+    # universal parts (its bootloader, Qt) to arm64. Left unset, it would take the build
+    # machine's chip; named, a build on an Intel machine fails instead of making an
+    # Intel-only app. Other platforms ignore target_arch.
+    target_arch="arm64" if sys.platform == "darwin" else None,
 )
 
 coll = COLLECT(exe, a.binaries, a.datas, name="chattersyn")

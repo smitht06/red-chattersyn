@@ -1,4 +1,4 @@
-"""Public documents (public-docs capability): PRF-57..62."""
+"""Public documents (public-docs capability): PRF-57..62, DMG-22..24."""
 
 import re
 from pathlib import Path
@@ -50,7 +50,7 @@ def test_bug_form_requires_the_basics():
         assert field in blocks and _required(blocks[field]), field
     install = blocks["install"]
     assert install.startswith("dropdown")
-    for option in ("Homebrew", "APT", "Flatpak", "Windows zip", "macOS zip", "From source"):
+    for option in ("Homebrew", "APT", "Flatpak", "Windows zip", "macOS DMG", "From source"):
         assert f"- {option}" in install, option
     assert "log" in blocks and not _required(blocks["log"])
     assert "Open Diagnostic Log Folder" in blocks["log"]
@@ -78,7 +78,8 @@ def test_privacy_policy_covers_this_release():
 
 
 def test_privacy_app_store_section():
-    """MAS-71."""
+    """MAS-71: the App Store section names the update check, the container and the
+    Keychain, and no longer says that version skips the sign-in relay."""
     page = _read("site/privacy.html")
     match = re.search(r"<h2>([^<]*App Store[^<]*)</h2>(.*?)(?=<h2>)", page, flags=re.DOTALL)
     assert match, "no App Store section"
@@ -87,9 +88,31 @@ def test_privacy_app_store_section():
     assert "~/Library/Containers/net.redcyberdragon.ChatterSyn" in section
     assert "Keychain" in section and "net.redcyberdragon.ChatterSyn" in section.replace(
         "~/Library/Containers/net.redcyberdragon.ChatterSyn", "")
-    assert "relay" in section
+    # The App Store version signs in to YouTube through the relay like the others.
+    assert "relay" not in section
+    flat = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", page))
+    assert "No sign-in relay" not in flat
+    assert "doesn't use the Google sign-in relay" not in flat
     updated = re.search(r"Last updated: ([^<]+)<", page).group(1).strip()
-    assert updated not in ("1 November 2026", "30 November 2026")
+    assert updated not in ("1 November 2026", "30 November 2026", "10 December 2026")
+
+
+def test_privacy_names_the_relay_host():
+    """Google's verification checklist asks a privacy policy to name the hosting services
+    that handle Google user data and the safeguards in transit: the page says Cloudflare
+    hosts the sign-in relay, that its traffic is encrypted and what Cloudflare sees, and
+    links Cloudflare's privacy policy."""
+    page = _read("site/privacy.html")
+    match = re.search(r"<h2>The Google sign-in relay</h2>(.*?)(?=<h2>)", page, flags=re.DOTALL)
+    assert match, "no relay section"
+    section = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", match.group(1)))
+    for words in ("Cloudflare", "HTTPS", "IP address"):
+        assert words in section, words
+    assert 'href="https://www.cloudflare.com/privacypolicy/"' in match.group(1)
+    flat = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", page))
+    sent_to = re.search(r"The only services it sends anything to[^.]*\.", flat).group(0)
+    assert "Cloudflare" in sent_to
+    assert re.search(r"Last updated: ([^<]+)<", page).group(1).strip() != "12 December 2026"
 
 
 def test_youtube_daily_limit_note():
@@ -113,3 +136,78 @@ def test_settings_folders_per_os():
 
 def test_pytest_asyncio_loop_scope_is_set():
     assert 'asyncio_default_fixture_loop_scope = "function"' in _read("pyproject.toml")
+
+
+# The Mac download first (mac-download change): DMG-22, DMG-23, DMG-24.
+
+DMG_URL = "https://github.com/smitht06/red-chattersyn/releases/latest/download/ChatterSyn.dmg"
+MAC_NEEDS = "Apple silicon, macOS 14.4 or later"
+BREW = "brew install --cask chattersyn"
+
+
+def _readme_macos() -> str:
+    install = _read("README.md").split("\n## Install\n", 1)[1].split("\n## ", 1)[0]
+    return install.split("**macOS**", 1)[1].split("**Linux**", 1)[0]
+
+
+def _site_card() -> str:
+    return _read("site/index.html").split('<h2 id="install">', 1)[1].split("</div>", 1)[0]
+
+
+def test_mac_download_first():
+    """DMG-22: the README's macOS part says what it needs, links ChatterSyn.dmg from the
+    latest release first, says to drag chattersyn to Applications, then gives brew."""
+    macos = _readme_macos()
+    order = [macos.index(MAC_NEEDS), macos.index(f"({DMG_URL})"),
+             macos.index("drag chattersyn to Applications"), macos.index(BREW)]
+    assert order == sorted(order)
+    assert "right-click" not in macos.lower() and "gatekeeper" not in macos.lower()
+
+
+def test_site_download_for_mac():
+    """DMG-23: the site's "Download for Mac" button links ChatterSyn.dmg through
+    /releases/latest/, which GitHub resolves to the newest release that isn't a
+    pre-release, so an rc never replaces the stable download."""
+    card = _site_card()
+    button = f'<a class="download" href="{DMG_URL}">Download for Mac</a>'
+    assert card.count(button) == 1
+    assert "/releases/latest/download/" in DMG_URL
+    order = [card.index(MAC_NEEDS), card.index(button), card.index("drag chattersyn to Applications"),
+             card.index(BREW)]
+    assert order == sorted(order)
+    assert "right-click" not in card.lower() and "gatekeeper" not in card.lower()
+
+
+def _css_vars(block: str) -> dict[str, str]:
+    return dict(re.findall(r"--([a-z-]+):\s*(#[0-9a-f]{6})", block))
+
+
+def _contrast(first: str, second: str) -> float:
+    def luminance(colour: str) -> float:
+        channels = [int(colour[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+    bright, dark = sorted((luminance(first), luminance(second)), reverse=True)
+    return (bright + 0.05) / (dark + 0.05)
+
+
+def test_download_button_style():
+    """DMG-23: the button is a filled accent block with bold text, readable in both the
+    light and the dark scheme (WCAG AA, 4.5:1)."""
+    css = _read("site/style.css")
+    rule = re.search(r"^\.download \{([^}]*)\}", css, flags=re.MULTILINE).group(1)
+    for declaration in ("display: inline-block", "background: var(--accent)", "color: var(--on-accent)",
+                        "font-weight: bold", "border-radius: 8px", "text-decoration: none"):
+        assert declaration in rule, declaration
+    light = _css_vars(css.split("@media (prefers-color-scheme: dark)", 1)[0])
+    dark = {**light, **_css_vars(css.split("@media (prefers-color-scheme: dark)", 1)[1].split("\n}\n", 1)[0])}
+    assert light["on-accent"] == "#ffffff"
+    for scheme in (light, dark):
+        assert _contrast(scheme["on-accent"], scheme["accent"]) >= 4.5, scheme
+
+
+def test_bug_form_install_methods():
+    """DMG-24: someone who installed from the DMG can say so; the zip is gone."""
+    install = _blocks(_read(".github/ISSUE_TEMPLATE/bug.yml"))["install"]
+    assert "- macOS DMG" in install
+    assert "macOS zip" not in install

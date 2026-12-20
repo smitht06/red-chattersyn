@@ -1,0 +1,7 @@
+version = 1
+executor = "inline"
+grilled = 2026-12-17
+plan_approved = 2026-12-17
+plan_hash = "sha256:793ccf56896ec8b094d4f0c4cc9e00040ff00e3dc78011fd0a117e2f44bdaa67"
+spec_approved = 2026-12-17
+spec_hash = "sha256:fdad65f5e02e8098b48fbb9631987203e70181f01207c034f4996eb7d7478277"

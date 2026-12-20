@@ -26,8 +26,8 @@ API = "https://api.appstoreconnect.apple.com"
 PREVIEW = ("Fields that differ from packaging/appstore/ (nothing written; run again with "
            "--apply to write them):")
 UP_TO_DATE = "The listing is up to date."
-NOTES_WAITING = ("review notes: differ from review-notes.md; answer the YouTube API key and the screen "
-                 "recording link to write them")
+NOTES_WAITING = ("review notes: differ from review-notes.md; answer the Google review account's email and "
+                 "password, the YouTube API key and the screen recording link to write them")
 WRITES =("PATCH", "POST", "PUT", "DELETE")
 SHOTS = ("1-chat.png", "2-dashboard.png", "3-tabs.png")
 
@@ -411,10 +411,13 @@ def fill_from_kit(fake: FakeConnect, kit: Path, *, screenshots: bool = True) -> 
         supportUrl=listing["support_url"], marketingUrl=listing["marketing_url"])
 
 
-def _filled_notes(kit: Path, key: str = "old-youtube-key", link: str = "https://youtu.be/old-recording") -> str:
-    """The kit's review notes as an earlier run wrote them, with `key` and `link`."""
+def _filled_notes(kit: Path, key: str = "old-youtube-key", link: str = "https://youtu.be/old-recording",
+                  email: str = "old-review@example.com", password: str = "old-google-pass") -> str:
+    """The kit's review notes as an earlier run wrote them, with `key`, `link` and the
+    Google review account's `email` and `password`."""
     return ((kit / "review-notes.md").read_text(encoding="utf-8").strip()
-            .replace("<screen recording link>", link).replace("<YouTube API key>", key))
+            .replace("<screen recording link>", link).replace("<Google account email>", email)
+            .replace("<Google account password>", password).replace("<YouTube API key>", key))
 
 
 @pytest.fixture
@@ -698,13 +701,17 @@ def test_refusal_stops(fake, push):
                    for line in lines)
 
 
-PROMPT_LABELS = ("review account user name", "review account password", "contact first name",
+PROMPT_LABELS = ("Twitch review account user name", "Twitch review account password", "contact first name",
                  "contact last name", "contact phone", "contact email",
+                 "Google review account email for the review notes",
+                 "Google review account password for the review notes",
                  "YouTube API key for the review notes", "screen recording link for the review notes")
-# Answers in prompt order: user name, password, first name, last name, phone, email,
-# YouTube API key, screen-recording link.
+# Answers in prompt order: Twitch user name and password, first name, last name, phone,
+# email, Google review account email and password, YouTube API key, screen-recording link.
 ALL_ANSWERS = ("chattersyn_review", "s3cret-pass", "Avery", "Quinn", "+1 555 0199", "dev@example.com",
-               "test-youtube-key-123", "https://youtu.be/review-recording")
+               "review@example.com", "g00gle-pass", "test-youtube-key-123", "https://youtu.be/review-recording")
+# The four review-notes answers alone (the other six left empty).
+NOTES_ANSWERS = ("", "", "", "", "", "", *ALL_ANSWERS[6:])
 
 
 def test_answers_are_hidden(fake, kit, push):
@@ -714,9 +721,9 @@ def test_answers_are_hidden(fake, kit, push):
                     notes=_filled_notes(kit))
     code, lines = push(answers=("", "s3cret-pass"))
     assert push.prompts == [f"{label} (not shown; empty keeps App Store Connect's): " for label in PROMPT_LABELS]
-    assert (code, lines) == (0, [PREVIEW, "review account password: will change"])
+    assert (code, lines) == (0, [PREVIEW, "Twitch review account password: will change"])
     code, lines = push("--apply", answers=("", "s3cret-pass"))
-    assert (code, lines) == (0, ["review account password: will change", "Wrote 1 change."])
+    assert (code, lines) == (0, ["Twitch review account password: will change", "Wrote 1 change."])
     assert fake.attributes("appStoreReviewDetails", "review1")["demoAccountPassword"] == "s3cret-pass"
 
 
@@ -745,7 +752,8 @@ def test_sign_in_required(fake, kit, push):
     required on."""
     fill_from_kit(fake, kit)
     code, lines = push("--apply", answers=("chattersyn_review", "pw-123"))
-    assert (code, lines) == (0, ["review account user name: will change", "review account password: will change",
+    assert (code, lines) == (0, ["Twitch review account user name: will change",
+                                 "Twitch review account password: will change",
                                  "Sign-in required: (empty) → Yes", "Wrote 3 changes."])
     assert _created_review(fake) == {"demoAccountName": "chattersyn_review", "demoAccountPassword": "pw-123",
                                      "demoAccountRequired": True}
@@ -772,7 +780,8 @@ def test_private_values_go_nowhere_else(fake, kit, push, tmp_path, monkeypatch):
                   if type_ == "appStoreReviewDetails")
     assert [review[key] for key in REVIEW_ATTRIBUTES[:6]] == [
         "Avery", "Quinn", "+1 555 0199", "dev@example.com", "chattersyn_review", "s3cret-pass"]
-    assert "test-youtube-key-123" in review["notes"] and "https://youtu.be/review-recording" in review["notes"]
+    for value in ALL_ANSWERS[6:]:
+        assert value in review["notes"], value
     output = "\n".join(lines)
     for value in ALL_ANSWERS:
         assert value not in output, value
@@ -795,28 +804,34 @@ def test_refusal_message_hides_values(fake, kit, push):
 
 
 def test_notes_filled_in(fake, kit, push):
-    """ALP-11."""
+    """ALP-11: with all four notes answers, each value takes its placeholder's place, and
+    the key is still the last line."""
     fill_from_kit(fake, kit)
     fake.add_review(notes="Old notes")
-    answers = ("", "", "", "", "", "", "test-youtube-key-123", "https://youtu.be/review-recording")
-    code, lines = push(answers=answers)
+    code, lines = push(answers=NOTES_ANSWERS)
     assert (code, lines) == (0, [PREVIEW, "review notes: will change"])
-    code, _lines = push("--apply", answers=answers)
+    code, _lines = push("--apply", answers=NOTES_ANSWERS)
     assert code == 0
     written = fake.attributes("appStoreReviewDetails", "review1")["notes"]
     kit_notes = (kit / "review-notes.md").read_text(encoding="utf-8").strip()
     assert written == (kit_notes.replace("<screen recording link>", "https://youtu.be/review-recording")
+                       .replace("<Google account email>", "review@example.com")
+                       .replace("<Google account password>", "g00gle-pass")
                        .replace("<YouTube API key>", "test-youtube-key-123"))
     assert "SCREEN RECORDING\nhttps://youtu.be/review-recording\nIt shows" in written
+    assert ("GOOGLE DEMO ACCOUNT FOR REVIEW\nEmail address on the first line, password on the second:\n"
+            "review@example.com\ng00gle-pass\n") in written
     assert written.endswith("YOUTUBE DATA API KEY FOR REVIEW\ntest-youtube-key-123")
     assert "<" not in written.split("SCREEN RECORDING")[1]
 
 
 def test_notes_kept_without_key(fake, kit, push):
-    """ALP-12."""
+    """ALP-12: the Google account and the link are given, the key is left empty: the
+    notes are kept."""
     fill_from_kit(fake, kit)
     fake.add_review(notes="Old notes")
-    answers = ("", "", "", "", "", "dev@example.com", "", "https://youtu.be/review-recording")
+    answers = ("", "", "", "", "", "dev@example.com", "review@example.com", "g00gle-pass", "",
+               "https://youtu.be/review-recording")
     assert push("--apply", answers=answers) == (0, ["contact email: will change", NOTES_WAITING,
                                                     "Wrote 1 change."])
     assert fake.attributes("appStoreReviewDetails", "review1")["notes"] == "Old notes"
@@ -824,12 +839,16 @@ def test_notes_kept_without_key(fake, kit, push):
     assert _body(request)["attributes"] == {"contactEmail": "dev@example.com"}
 
 
-@pytest.mark.parametrize("answers", [(), ("", "", "", "", "", "", "test-youtube-key-123")],
-                         ids=["no answers", "key only"])
-def test_changed_notes_need_both_answers(fake, kit, push, answers):
-    """ALP-21: review-notes.md changed since App Store Connect got the notes: without
-    both the key and the link the run can't write them, and says so instead of up to
-    date."""
+@pytest.mark.parametrize("answers", [
+    (),
+    ("", "", "", "", "", "", "", "", "test-youtube-key-123"),
+    ("", "", "", "", "", "", "review@example.com", "", "test-youtube-key-123",
+     "https://youtu.be/review-recording"),
+], ids=["no answers", "key only", "all but the Google password"])
+def test_changed_notes_need_all_four_answers(fake, kit, push, answers):
+    """ALP-21: review-notes.md changed since App Store Connect got the notes: without all
+    four notes answers (the Google review account's email and password, the key and the
+    link) the run can't write them, and says so instead of up to date."""
     fill_from_kit(fake, kit)
     fake.add_review(notes=_filled_notes(kit))
     notes = kit / "review-notes.md"
@@ -837,6 +856,30 @@ def test_changed_notes_need_both_answers(fake, kit, push, answers):
     assert push(answers=answers) == (0, [PREVIEW, NOTES_WAITING])
     assert push("--apply", answers=answers) == (0, [NOTES_WAITING])
     assert fake.writes() == []
+
+
+def test_google_account_answers_are_hidden(fake, kit, push):
+    """GSI-9: the Google review account's email and password are asked with hidden
+    prompts and show neither in the preview, nor in the --apply output, nor in a
+    refusal."""
+    fill_from_kit(fake, kit)
+    fake.add_review(notes="Old notes")
+    code, preview = push(answers=NOTES_ANSWERS)
+    assert code == 0
+    hidden = " (not shown; empty keeps App Store Connect's): "
+    assert push.prompts[6:8] == [
+        "Google review account email for the review notes" + hidden,
+        "Google review account password for the review notes" + hidden]
+    code, applied = push("--apply", answers=NOTES_ANSWERS)
+    assert code == 0
+    fake.attributes("appStoreReviewDetails", "review1")["notes"] = "Old notes"
+    fake.refuse("appStoreReviewDetails", "notes", 409,
+                "notes with review@example.com and g00gle-pass are not valid")
+    code, refused = push("--apply", answers=NOTES_ANSWERS)
+    assert code == 1
+    assert refused[-1].endswith("notes with <hidden> and <hidden> are not valid")
+    for line in [*preview, *applied, *refused]:
+        assert "review@example.com" not in line and "g00gle-pass" not in line, line
 
 
 def test_notes_compared_without_the_answers(fake, kit, push):

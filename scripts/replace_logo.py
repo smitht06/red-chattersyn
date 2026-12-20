@@ -13,6 +13,8 @@ these rasters straight from the vectors:
                                     the macOS .icns and Windows .ico from it,
                                     build_deb.py the Linux hicolor icons.
     src/chattersyn/assets/icon.png  256x256 window/taskbar icon (app.py).
+    packaging/google-consent-logo.png  120x120 logo for Google's consent screen,
+                                    uploaded by hand.
 
 Each PNG records the SVG's SHA-256 (PNG text key ``Source-SHA256``), so
 tests/test_replace_logo.py fails when icon.svg changes without a re-render.
@@ -53,7 +55,12 @@ MASTER_SVG = ROOT / "packaging" / "icon.svg"
 OUTPUTS = (
     (ROOT / "packaging" / "icon.png", 1024),
     (ROOT / "src" / "chattersyn" / "assets" / "icon.png", 256),
+    (ROOT / "packaging" / "google-consent-logo.png", 120),
 )
+# The consent-screen logo lives on Google's side too: a new one must be uploaded by hand.
+CONSENT_REMINDER = ("reminder: upload packaging/google-consent-logo.png on Google's consent screen "
+                    "(Google Cloud console → Google Auth Platform → Branding); Google then checks the "
+                    "app again")
 SOURCE_KEY = "Source-SHA256"
 PREVIEW_SIZES = (16, 32, 64, 128, 256)
 PREVIEW_BACKGROUNDS = ("#1e1e1e", "#f2f2f2")  # dark Dock/taskbar, light Finder/menus
@@ -293,6 +300,7 @@ def main(argv: list[str] | None = None) -> int:
         for path in apply(args.svg, data):
             print(f"wrote {path}")
         print("next: uv run --group build python scripts/make_icon.py  (the .icns and .ico)")
+        print(CONSENT_REMINDER)
     return 0
 
 

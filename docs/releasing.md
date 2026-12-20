@@ -4,12 +4,19 @@ Maintainer notes, moved from the README. In Claude Code, `/release` does all of 
 
 Every push builds all three platforms; a pushed `v*` tag additionally runs a
 `release` job that publishes a GitHub Release with the binaries attached
-(macOS zip, Windows zip, Linux tar.gz + .deb), an `apt-repo` job that
+(the macOS DMG `chattersyn-X.Y.Z-macos-arm64.dmg` and its fixed-name copy
+`ChatterSyn.dmg`, Windows zip, Linux tar.gz + .deb + .flatpak), an `apt-repo` job that
 publishes the Linux .deb into the APT repository, and a `homebrew` job that
 publishes the macOS cask into the Homebrew tap (`smitht06/chattersyn`). The
 GPG-signed `dists/stable` index is deployed to Cloudflare Pages; the .deb
 itself stays a GitHub release asset (2 GB limit) and is reached via a Pages
 redirect, since it exceeds GitHub's 100 MB git limit.
+
+On a pushed tag the macOS build also signs the app and the DMG with the
+Developer ID and has Apple notarize them, which needs the secrets in
+[developer-id-setup.md](developer-id-setup.md): without them every release tag
+fails. Runs started by hand never publish, so a rebuilt, ad hoc signed DMG never
+replaces a notarized one.
 
 The easy way, in Claude Code, is `/release` (skill in
 `.claude/skills/release/`). It defaults to the last tag + 0.0.1 and asks you
@@ -42,7 +49,8 @@ To cut a release by hand:
 
    Artifact names are stamped from the `pyproject.toml` version at the tagged
    commit, so tag only after the bump lands on main.
-3. Watch the Actions tab: `build` (all three OSes, up to ~45 min), then
+3. Watch the Actions tab: `build` (all three OSes, up to ~45 min; up to two
+   hours for the macOS leg of a tag while Apple notarizes), then
    `release` (attaches the artifacts), `apt-repo` (updates the APT
    repository, so Linux users get the new version on their next
    `apt update && apt upgrade`), and `homebrew` (pushes the new cask, so
@@ -51,6 +59,12 @@ To cut a release by hand:
    `.claude/skills/release-notes/`) drafts them from the diff since the
    previous tag and refreshes the "Latest release" section at the bottom of
    this README; paste the same notes into the release page.
+
+If a release tag's macOS build fails (a Developer ID secret, codesign, the
+notary service or Gatekeeper), nothing is published. **Re-run failed jobs** runs
+the same commit again: it helps when the cause was a secret or an Apple service.
+A fix in the code or the workflow needs a new tag, usually the next release
+candidate. See [developer-id-setup.md](developer-id-setup.md#if-a-release-tag-fails).
 
 If a release comes out missing binaries: check the tag's workflow run
 (`gh run list`). Every OS failing at `uv sync --locked` means the lockfile
@@ -62,6 +76,9 @@ uploading the artifacts from a passing run:
 gh run download <passing-run-id> --dir /tmp/rel
 gh release upload vX.Y.Z /tmp/rel/*/*
 ```
+
+Only a pushed tag's run has a notarized DMG: from any other run, leave both DMGs
+out of the upload.
 
 The APT repository only updates from a passing `apt-repo` run, so it stays on
 the previous version until the tag is fixed and re-pushed — `apt upgrade`

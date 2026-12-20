@@ -114,6 +114,11 @@ class QuotaTracker:
     def resume_at(self, pool: Pool) -> dt.datetime | None:
         return self._state(pool).resume
 
+    def clear(self, pool: Pool) -> None:
+        """Forget `pool`'s estimate and run-out: it is usable again at once, and its
+        next run-out is announced again (a sign-in moved it to another Google project)."""
+        self._pools[pool] = _PoolState()
+
     def mark_exhausted(self, pool: Pool) -> dt.datetime:
         """Mark the pool used up; returns when to resume (same value until then)."""
         st = self._state(pool)

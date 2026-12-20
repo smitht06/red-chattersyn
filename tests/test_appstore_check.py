@@ -86,6 +86,7 @@ def setup(tmp_path, monkeypatch):
         "dist_cn": DIST_CN, "installer_cn": INSTALLER_CN, "dist_days": 365,
         "installer_days": 365, "installer_team": TEAM, "answer": "app1", "profile_extra": {},
         "profile_bundle": BUNDLE_ID, "profile_days": 300, "profile_certificates": None,
+        "extra_args": [], "extra_passwords": [],
     }
     prompts, lines = [], []
     _Store.created = []
@@ -102,7 +103,7 @@ def setup(tmp_path, monkeypatch):
         monkeypatch.setattr(appstore_check, "decode_profile", lambda path, run=None: plist)
         monkeypatch.setattr(_Store, "answer", state["answer"])
         monkeypatch.setattr(appstore_check, "AppStoreConnect", _Store)
-        passwords = iter([DIST_PASSWORD, INSTALLER_PASSWORD])
+        passwords = iter([DIST_PASSWORD, INSTALLER_PASSWORD, *state["extra_passwords"]])
 
         def getpass(prompt):
             prompts.append(prompt)
@@ -114,6 +115,7 @@ def setup(tmp_path, monkeypatch):
             "--profile", str(tmp_path / "ChatterSyn.provisionprofile"),
             "--api-key-p8", str(tmp_path / "AuthKey_KEY123.p8"),
             "--key-id", "KEY123", "--issuer-id", "issuer-uuid",
+            *state["extra_args"],
         ], getpass=getpass, out=lines.append)
         return code, "\n".join(lines)
 
@@ -273,3 +275,136 @@ def test_wrong_password(setup, monkeypatch, tmp_path):
     assert code == 1
     assert len(lines) == 1 and lines[0].startswith("FAIL: ") and "dist.p12" in lines[0]
     assert "wrong-secret" not in lines[0]
+
+
+# Developer ID Application certificate (mac-download capability): DMG-18..21, DMG-25, DMG-29.
+
+DEVID_CN = f"Developer ID Application: Red ({TEAM})"
+DEVID_PASSWORD = "devid-pass-3"
+
+
+class _NoStore:
+    """App Store Connect must not be contacted when only the Developer ID certificate is checked."""
+
+    def __init__(self, *args, **kwargs):
+        raise AssertionError("App Store Connect was contacted")
+
+
+def _devid_p12(path, common_name=DEVID_CN, *, with_key=True, days=365):
+    key, certificate = _certificate(common_name, days=days)
+    path.write_bytes(pkcs12.serialize_key_and_certificates(
+        b"devid", key if with_key else None, certificate, None,
+        BestAvailableEncryption(DEVID_PASSWORD.encode())))
+
+
+def _check_devid(monkeypatch, argv, passwords=(DEVID_PASSWORD,)):
+    prompts, lines = [], []
+    answers = iter(passwords)
+    monkeypatch.setattr(appstore_check, "AppStoreConnect", _NoStore)
+    monkeypatch.setattr(appstore_check, "decode_profile", lambda path, run=None: pytest.fail("profile read"))
+
+    def getpass(prompt):
+        prompts.append(prompt)
+        return next(answers)
+
+    code = appstore_check.main(argv, getpass=getpass, out=lines.append)
+    return code, lines, prompts
+
+
+def _devid_args(tmp_path):
+    return ["--developer-id-p12", str(tmp_path / "developer-id.p12")]
+
+
+def test_developer_id_alone(monkeypatch, tmp_path):
+    """DMG-21: the certificate alone is checked (type, private key, expiry) without any App
+    Store file or App Store Connect."""
+    _devid_p12(tmp_path / "developer-id.p12")
+    code, lines, prompts = _check_devid(monkeypatch, _devid_args(tmp_path))
+    assert code == 0, lines
+    assert len(prompts) == 1 and "Developer ID Application" in prompts[0]
+    assert len([line for line in lines if line.startswith("ok: ")]) == 3
+    assert [line for line in lines if not line.startswith("ok: ")] == [
+        f"expires: Developer ID Application certificate {NOW + dt.timedelta(days=365):%Y-%m-%d}"]
+
+
+def test_developer_id_wrong_type(monkeypatch, tmp_path):
+    """DMG-18: an Apple Distribution certificate given as the Developer ID certificate."""
+    _devid_p12(tmp_path / "developer-id.p12", DIST_CN)
+    code, lines, _ = _check_devid(monkeypatch, _devid_args(tmp_path))
+    assert code == 1
+    [failure] = _failures("\n".join(lines))
+    assert "Apple Distribution" in failure and "Developer ID Application" in failure
+
+
+def test_developer_id_wrong_password(monkeypatch, tmp_path):
+    """DMG-19: a password that doesn't open the .p12 is reported without echoing it."""
+    _devid_p12(tmp_path / "developer-id.p12")
+    code, lines, _ = _check_devid(monkeypatch, _devid_args(tmp_path), passwords=["wrong-secret"])
+    assert code == 1
+    assert len(lines) == 1 and lines[0].startswith("FAIL: ") and "developer-id.p12" in lines[0]
+    assert "wrong-secret" not in lines[0]
+
+
+def test_developer_id_expired(monkeypatch, tmp_path):
+    """DMG-20: an expired certificate fails, with its expiry date."""
+    _devid_p12(tmp_path / "developer-id.p12", days=-1)
+    code, lines, _ = _check_devid(monkeypatch, _devid_args(tmp_path))
+    assert code == 1
+    expired = f"{NOW - dt.timedelta(days=1):%Y-%m-%d}"
+    [failure] = _failures("\n".join(lines))
+    assert expired in failure
+    assert f"expires: Developer ID Application certificate {expired}" in lines
+
+
+def test_developer_id_without_private_key(monkeypatch, tmp_path):
+    """DMG-29: a .p12 exported without its private key can't sign, so it fails."""
+    _devid_p12(tmp_path / "developer-id.p12", with_key=False)
+    code, lines, _ = _check_devid(monkeypatch, _devid_args(tmp_path))
+    assert code == 1
+    [failure] = _failures("\n".join(lines))
+    assert "no private key" in failure
+
+
+def test_some_app_store_files(monkeypatch, tmp_path):
+    """DMG-25: some App Store files but not all → the missing ones are named and nothing is
+    checked or asked."""
+    _devid_p12(tmp_path / "developer-id.p12")
+    (tmp_path / "ChatterSyn.provisionprofile").write_bytes(b"signed profile")
+    argv = [*_devid_args(tmp_path), "--profile", str(tmp_path / "ChatterSyn.provisionprofile")]
+    code, lines, prompts = _check_devid(monkeypatch, argv)
+    assert code == 1
+    assert prompts == []
+    assert len(lines) == 1 and lines[0].startswith("FAIL: ")
+    for option in ("--dist-p12", "--installer-p12", "--api-key-p8", "--key-id", "--issuer-id"):
+        assert option in lines[0], option
+    assert "--profile" not in lines[0]
+
+
+def test_nothing_to_check(monkeypatch, capsys):
+    """Neither the App Store files nor the Developer ID certificate: a usage error that says
+    what to give."""
+    with pytest.raises(SystemExit) as exit_info:
+        _check_devid(monkeypatch, [])
+    assert exit_info.value.code == 2
+    assert "give the App Store files, --developer-id-p12, or both" in capsys.readouterr().err
+
+
+def test_app_store_and_developer_id(setup, tmp_path):
+    """DMG-21 with every App Store file: all of it is checked, the Developer ID password is
+    asked last, and its expiry date follows the App Store ones."""
+    _devid_p12(tmp_path / "developer-id.p12")
+    setup["extra_args"] = _devid_args(tmp_path)
+    setup["extra_passwords"] = [DEVID_PASSWORD]
+    code, output = setup["run"]()
+    assert code == 0, output
+    assert _failures(output) == []
+    prompts = setup["prompts"]
+    assert len(prompts) == 3 and "Developer ID Application" in prompts[2]
+    expiries = [line.rsplit(" ", 1)[0] for line in output.splitlines() if line.startswith("expires: ")]
+    assert expiries == [
+        "expires: Apple Distribution certificate",
+        "expires: Mac Installer Distribution certificate",
+        "expires: provisioning profile",
+        "expires: Developer ID Application certificate",
+    ]
+    assert DEVID_PASSWORD not in output

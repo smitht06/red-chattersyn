@@ -2,6 +2,8 @@
 
 import base64
 import hashlib
+import re
+from pathlib import Path
 
 import pytest
 import replace_logo
@@ -33,7 +35,8 @@ def _bitmap_svg(image: QImage) -> str:
 def scratch_outputs(tmp_path, monkeypatch):
     """Point the script's master and renders at a scratch tree."""
     master = tmp_path / "packaging" / "icon.svg"
-    outputs = ((tmp_path / "packaging" / "icon.png", 1024), (tmp_path / "assets" / "icon.png", 256))
+    outputs = ((tmp_path / "packaging" / "icon.png", 1024), (tmp_path / "assets" / "icon.png", 256),
+               (tmp_path / "packaging" / "google-consent-logo.png", 120))
     for path in (master, *(path for path, _ in outputs)):
         path.parent.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(replace_logo, "MASTER_SVG", master)
@@ -145,3 +148,34 @@ def test_apply_refuses_a_logo_with_errors(tmp_path, scratch_outputs):
     assert main(["apply", str(_write(tmp_path, svg, "new.svg"))]) == 1
     assert not replace_logo.MASTER_SVG.exists()
     assert not any(path.exists() for path, _ in replace_logo.OUTPUTS)
+
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_consent_logo_is_a_render():
+    """GSI-23: the 120x120 consent-screen logo is rendered from the master SVG with the
+    other icons, so the committed-renders test checks its size and fingerprint."""
+    assert (ROOT / "packaging" / "google-consent-logo.png", 120) in replace_logo.OUTPUTS
+
+
+def test_apply_reminds_to_upload_the_consent_logo(tmp_path, scratch_outputs, capsys):
+    """GSI-34: apply ends with the reminder to upload the consent-screen logo, after
+    which Google checks the app again."""
+    src = _write(tmp_path, CIRCLE, "new.svg")
+    assert main(["apply", str(src)]) == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert lines[-1] == replace_logo.CONSENT_REMINDER
+    assert replace_logo.CONSENT_REMINDER == (
+        "reminder: upload packaging/google-consent-logo.png on Google's consent screen "
+        "(Google Cloud console → Google Auth Platform → Branding); Google then checks the "
+        "app again")
+
+
+def test_skill_report_repeats_the_reminder():
+    """GSI-34: the /replace-logo skill lists the consent-screen logo and its report
+    repeats the reminder to upload it on the consent screen."""
+    skill = (ROOT / ".claude" / "skills" / "replace-logo" / "SKILL.md").read_text(encoding="utf-8")
+    assert "| `packaging/google-consent-logo.png` | 120 px |" in skill
+    report = re.sub(r"\s+", " ", skill.split("## 6. Report", 1)[1])
+    assert "packaging/google-consent-logo.png" in report and "consent screen" in report

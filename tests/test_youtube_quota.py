@@ -135,3 +135,25 @@ def test_on_exhausted_fires_once_per_reset():
     resume = tracker.mark_exhausted(Pool.KEY)
     tracker.mark_exhausted(Pool.KEY)
     assert seen == [(Pool.KEY, resume)]
+
+
+def test_clear_resets_the_pool():
+    """GSI-28: a sign-in with another Google client ends the shared pool's run-out:
+    clear() puts that pool's estimate back to 0 and makes it usable again, leaves the
+    other pool alone, and the pool's next run-out is announced again."""
+    tracker, _ = _tracker()
+    seen = []
+    tracker.on_exhausted = lambda pool, at: seen.append(pool)
+    tracker.charge(300, Pool.SHARED)
+    tracker.charge(50, Pool.KEY)
+    tracker.mark_exhausted(Pool.SHARED)
+    key_resume = tracker.mark_exhausted(Pool.KEY)
+    tracker.clear(Pool.SHARED)
+    assert not tracker.exhausted(Pool.SHARED)
+    assert tracker.used_in(Pool.SHARED) == 0
+    assert tracker.resume_at(Pool.SHARED) is None
+    assert tracker.exhausted(Pool.KEY)
+    assert tracker.used_in(Pool.KEY) == 50
+    assert tracker.resume_at(Pool.KEY) == key_resume
+    tracker.mark_exhausted(Pool.SHARED)
+    assert seen == [Pool.SHARED, Pool.KEY, Pool.SHARED]

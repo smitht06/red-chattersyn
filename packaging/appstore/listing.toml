@@ -37,8 +37,8 @@ CHAT ON STREAM
 NO ACCOUNT NEEDED TO READ
 Twitch chats can be read without signing in. Sign in to Twitch to send messages and moderate.
 
-YOUTUBE IN THIS VERSION
-The built-in YouTube sign-in isn't in the App Store version yet; it's coming in an update. Until then, read public YouTube chats with your own YouTube Data API key, or sign in through your own Google Cloud project to send messages, follow your own YouTube stream and use the YouTube parts of the Dashboard.
+YOUTUBE'S DAILY LIMIT
+YouTube features share one daily limit across everyone who uses ChatterSyn's built-in Google sign-in. If you reach it, or use YouTube all day, add your own YouTube Data API key or your own Google Cloud project in Settings → Accounts.
 
 Dark and light themes. ChatterSyn collects no data: your sign-ins stay in your Mac's keychain, and your chats go only between your Mac and the services you use.
 

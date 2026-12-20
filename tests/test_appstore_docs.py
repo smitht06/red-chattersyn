@@ -82,16 +82,33 @@ def test_listing_step_gives_the_push():
 
 
 def test_app_review_steps():
-    """MAS-37."""
-    twitch, key, recording, information, submit = _steps(_part("App Review"))
+    """MAS-37, GSI-5, GSI-33, GSI-6: the Twitch account, the Google account, the key as
+    the fallback, the recording with the YouTube sign-in, every answer of the listing
+    push, and a first submission that waits for Google."""
+    twitch, google, key, recording, information, submit = _steps(_part("App Review"))
     assert "Twitch account" in twitch.splitlines()[0]
+    assert "Google account" in google.splitlines()[0]
+    google = _flat(google)
+    assert "YouTube channel" in google and "send a message" in google
     key = _flat(key)
     assert "own Google Cloud project" in key and "Restrict key" in key and "YouTube Data API" in key
+    assert "fallback" in key
+    assert "no built-in YouTube sign-in" not in key and "App Store version has no" not in key
     assert "screen recording" in recording.splitlines()[0]
+    assert "YouTube sign-in" in _flat(recording) or "Connect YouTube Account" in _flat(recording)
     assert "App Review Information" in information.splitlines()[0]
-    assert "go only in App Review Information" in _flat(information)
+    information = _flat(information)
+    assert "go only in App Review Information" in information
     assert "appstore_listing.py" in information  # D7: the listing push enters them
+    for answer in ("user name and password", "first name, last name, phone and email",
+                   "Google review account's email and password", "YouTube API key",
+                   "recording's link"):
+        assert answer in information, answer
     assert "Submit for Review" in submit.splitlines()[0] and "chat-safety" in submit
+    submit = _flat(submit)
+    for condition in ("docs/google-verification.md", "docs/relay-rate-limit.md",
+                      "stable release with the built-in Google sign-in"):
+        assert condition in submit, condition
 
 
 def test_api_key_stays_out_of_the_repository():
@@ -106,26 +123,30 @@ def test_api_key_stays_out_of_the_repository():
 def test_review_notes_values_stay_out_of_the_kit():
     """Step 14: the key and the link go into App Store Connect's notes; the repository's
     review-notes.md doesn't change."""
-    information = _flat(_steps(_part("App Review"))[3])
+    information = _flat(_steps(_part("App Review"))[4])
     assert "which go into `packaging/appstore/review-notes.md`" not in information
     assert "The file in the repository doesn't change." in information
 
 
 def test_changed_review_notes_need_the_answers_again():
-    """Step 14 and the kit's README: after review-notes.md changes, a run needs the key
-    and the link again to write the new notes."""
-    information = _flat(_steps(_part("App Review"))[3])
-    assert ("after `packaging/appstore/review-notes.md` changes, answer the YouTube API key and the "
-            "recording's link again") in information
+    """GSI-33, step 15 and the kit's README: after review-notes.md changes, a run needs
+    all four notes answers again to write the new notes."""
+    information = _flat(_steps(_part("App Review"))[4])
+    assert ("after `packaging/appstore/review-notes.md` changes, answer the Google review account's "
+            "email and password, the YouTube API key and the recording's link again") in information
     readme = _flat((ROOT / "packaging" / "appstore" / "README.md").read_text(encoding="utf-8"))
-    assert "After `review-notes.md` changes, answer the YouTube API key and the recording's link again" in readme
+    assert ("After `review-notes.md` changes, answer the Google review account's email and password, "
+            "the YouTube API key and the recording's link again") in readme
 
 
 def test_after_approval_and_upkeep():
     """MAS-38, MAS-39."""
     part = _part("After approval")
     assert "```" in part  # the README and site text, ready to paste
-    assert "until the built-in YouTube sign-in ships" in _flat(part)
+    keep = next(step for step in _steps(part) if step.splitlines()[0].startswith("18."))
+    assert "Keep the review key and the Google review account" in keep.splitlines()[0]
+    assert "every update" in _flat(keep)
+    assert "until the built-in YouTube sign-in ships" not in _flat(part)
     renewal = next(step for step in _steps(part) if "renew" in step.splitlines()[0].lower())
     for secret in ("APPSTORE_DIST_CERT_P12", "APPSTORE_DIST_CERT_PASSWORD", "APPSTORE_INSTALLER_CERT_P12",
                    "APPSTORE_INSTALLER_CERT_PASSWORD", "APPSTORE_PROFILE"):
@@ -136,12 +157,18 @@ def test_after_approval_and_upkeep():
 
 
 def test_install_text():
-    """MAS-40: the README block and the site block both say it."""
+    """MAS-40, GSI-7: the README block and the site block both list the Mac App Store,
+    then the DMG, then Homebrew, with the switching steps for both, and no YouTube note
+    for the App Store version."""
+    dmg = "https://github.com/smitht06/red-chattersyn/releases/latest/download/ChatterSyn.dmg"
     blocks = re.findall(r"```(markdown|html)\n(.*?)```", _part("After approval"), flags=re.DOTALL)
     assert [kind for kind, _ in blocks] == ["markdown", "html"]
     for _, block in blocks:
-        assert -1 < block.find("Mac App Store") < block.find("Homebrew")
+        assert -1 < block.find("Mac App Store") < block.find(dmg) < block.find("brew install --cask chattersyn")
         block = _flat(block)
-        assert "install either the Mac App Store version or the Homebrew version, not both" in block
+        assert "install either the Mac App Store version or chattersyn.app" in block
         assert "brew uninstall --cask chattersyn" in block
+        assert "chattersyn.app to the Trash" in block
         assert "sign in again in the App Store version" in block
+        for stale in ("comes in an update", "For YouTube"):  # GSI-7
+            assert stale not in block, stale

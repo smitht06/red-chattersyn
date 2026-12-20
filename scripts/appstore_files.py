@@ -1,7 +1,8 @@
 """The Apple files behind the App Store build: the two .p12 certificates (Apple
-Distribution, Mac Installer Distribution) and the Mac App Store provisioning profile.
-Read by scripts/appstore_check.py (before the files go into GitHub) and the app-store
-CI job (cert-name, cert-der)."""
+Distribution, Mac Installer Distribution) and the Mac App Store provisioning profile;
+and the Developer ID Application .p12 the signed Mac download is signed with. Read by
+scripts/appstore_check.py (before the files go into GitHub) and the CI jobs (cert-name,
+cert-der)."""
 
 from __future__ import annotations
 
@@ -18,12 +19,14 @@ from cryptography.x509.oid import NameOID
 
 APPLE_DISTRIBUTION = "Apple Distribution"
 MAC_INSTALLER_DISTRIBUTION = "Mac Installer Distribution"
+DEVELOPER_ID_APPLICATION = "Developer ID Application"
 # Common-name prefixes Apple has used for each kind (the older names are still issued).
 _KINDS = {
     "Apple Distribution:": APPLE_DISTRIBUTION,
     "3rd Party Mac Developer Application:": APPLE_DISTRIBUTION,
     "Mac Installer Distribution:": MAC_INSTALLER_DISTRIBUTION,
     "3rd Party Mac Developer Installer:": MAC_INSTALLER_DISTRIBUTION,
+    "Developer ID Application:": DEVELOPER_ID_APPLICATION,
 }
 
 
@@ -34,6 +37,7 @@ class CertInfo:
     team_id: str
     not_after: dt.datetime  # UTC
     sha1: str  # over the DER, upper-case hex, as profiles list certificates
+    has_private_key: bool = True  # False for a .p12 exported without its key: it can't sign
 
 
 @dataclass(frozen=True)
@@ -49,11 +53,19 @@ def _sha1(der: bytes) -> str:
     return hashlib.sha1(der).hexdigest().upper()
 
 
-def _certificate(data: bytes, password: str) -> x509.Certificate:
-    _key, certificate, _chain = pkcs12.load_key_and_certificates(data, password.encode())
+def _key_and_certificate(data: bytes, password: str) -> tuple[object, x509.Certificate]:
+    key, certificate, chain = pkcs12.load_key_and_certificates(data, password.encode())
+    if key is None and certificate is None and chain:
+        # Exported without its private key: nothing pairs the certificate with a key, so
+        # it comes back among the additional certificates.
+        certificate = chain[0]
     if certificate is None:
         raise ValueError("the .p12 file holds no certificate")
-    return certificate
+    return key, certificate
+
+
+def _certificate(data: bytes, password: str) -> x509.Certificate:
+    return _key_and_certificate(data, password)[1]
 
 
 def certificate_der(data: bytes, password: str) -> bytes:
@@ -63,14 +75,15 @@ def certificate_der(data: bytes, password: str) -> bytes:
 
 def load_p12(data: bytes, password: str) -> CertInfo:
     """The certificate in a .p12 file. ValueError for a wrong password or no certificate."""
-    certificate = _certificate(data, password)
+    key, certificate = _key_and_certificate(data, password)
     subject = certificate.subject
     common_name = str(subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value)
     units = subject.get_attributes_for_oid(NameOID.ORGANIZATIONAL_UNIT_NAME)
     kind = next((name for prefix, name in _KINDS.items() if common_name.startswith(prefix)),
                 common_name.split(":", 1)[0])
     return CertInfo(common_name, kind, str(units[0].value) if units else "",
-                    certificate.not_valid_after_utc, _sha1(certificate.public_bytes(Encoding.DER)))
+                    certificate.not_valid_after_utc, _sha1(certificate.public_bytes(Encoding.DER)),
+                    has_private_key=key is not None)
 
 
 def decode_profile(path: Path, run=subprocess.run) -> dict:

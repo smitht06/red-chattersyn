@@ -117,10 +117,16 @@ Show one summary:
   - a GitHub **pre-release** (not "Latest");
   - **every APT and Homebrew user on their next upgrade** (APT as
     `X.Y.Z~rcN`);
-  - the final `vX.Y.Z` later upgrades them all.
+  - the final `vX.Y.Z` later upgrades them all;
+  - **not** the website's **Download for Mac** button or the README's DMG
+    link: they follow GitHub's latest *stable* release (which skips
+    pre-releases), so they keep serving the last stable DMG, or nothing if
+    no stable release carries `ChatterSyn.dmg` yet.
 - **What happens next:** push `main`, then push tag `vX.Y.ZrcN`. CI runs
-  `build` on 3 OSes (up to ~45 min), then `release`, `apt-repo` and
-  `homebrew`. A pushed tag can't be quietly taken back.
+  `build` on 3 OSes (Linux and Windows up to ~45 min; macOS up to ~2 h,
+  because it signs the app and the DMG with the Developer ID and waits for
+  Apple to notarize both), then `release`, `apt-repo` and `homebrew`. A
+  pushed tag can't be quietly taken back.
 
 Ask "Publish pre-release vX.Y.ZrcN now?" with the options "Yes, publish it"
 and "No, stop here", with neither marked as recommended. Only "Yes"
@@ -155,14 +161,17 @@ delete it) and that `git status --short` lists it again.
 ## 11. Track CI/CD and verify
 
 1. Start `uv run python scripts/release_tools.py watch vX.Y.ZrcN` unsandboxed
-   with `run_in_background`. Tell the developer it's running (up to ~45 min)
-   and wait for the notification instead of polling. The run includes the
+   with `run_in_background`. Tell the developer it's running (up to ~2 hours:
+   the macOS build waits for Apple's notary service, for the app and then
+   the DMG) and wait for the notification instead of polling. The run includes the
    **app-store job**: for an rc it uploads the build to App Store Connect for
    TestFlight (internal testers get it once Apple has processed it) and never
    prepares an App Store version. Its notices print under its line.
 2. **Success:** run `uv run python scripts/release_tools.py verify X.Y.ZrcN`.
    For an rc it checks four things:
-   - the 4 assets;
+   - every release asset: the Windows zip, the .deb, the Linux tarball, the
+     Flatpak and both Mac DMGs (`chattersyn-X.Y.ZrcN-macos-arm64.dmg` and
+     `ChatterSyn.dmg`);
    - that the GitHub release **is marked pre-release**;
    - APT at `X.Y.Z~rcN`;
    - the cask at `X.Y.ZrcN`.
@@ -172,21 +181,33 @@ delete it) and that `git status --short` lists it again.
    verify also prints the app-store job's notices: "App Store upload" means
    the rc is on TestFlight; "App Store skipped" (Apple secrets missing) is
    information. An rc never gets the Submit for Review reminder. A failed
-   app-store job makes verify exit 1 while it still reports the other three.
+   app-store job makes verify exit 1 while it still reports the checks above.
 3. **Failure:** name the failed job(s) from the run URL, check the README's
    "Releasing" section for known causes, and **ask before** rewriting a
-   published tag or re-running CI.
+   published tag or re-running CI. If the macOS build failed at a Developer
+   ID, signing, notarization or Gatekeeper step, follow "If a release tag
+   fails" in docs/developer-id-setup.md: nothing was published; a secret,
+   the certificate or an Apple outage is fixed by **Re-run failed jobs**
+   (never "Re-run all jobs"), but a fix in the code or the workflow needs
+   the next rc.
 
 ## 12. Wrap up
 
 Report the version, the commit, CI per job, and where it landed (including
 the TestFlight upload). Paste the
 approved notes for its GitHub release page (Releases → `vX.Y.ZrcN` → Edit).
+Ask the developer to try the Mac DMG: download
+`chattersyn-X.Y.ZrcN-macos-arm64.dmg` from the pre-release page in a browser,
+drag chattersyn to Applications and start it. It should open without any
+warning. After a change to signing or entitlements, also try Twitch and
+YouTube sign-in, sending a message and Ctrl+F search (step 5 of
+docs/developer-id-setup.md).
 Then explain the next step:
 - **Another rc:** run `/prerelease` again (defaults to `rcN+1`).
 - **Final release:** run `/release`. It defaults to the last stable tag +
   0.0.1, which is this rc's `X.Y.Z`. Its notes and README block then cover
-  the whole release.
+  the whole release. Don't wait long after a good rc: the website's
+  Download for Mac button only serves a stable release's DMG.
 
 If the local `CLAUDE.md` exists, add the pre-release to its "Session handoff"
 section.

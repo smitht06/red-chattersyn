@@ -57,7 +57,8 @@ _YES_NO = {"Yes": True, "No": False}
 _LEVELS = {"None": "NONE", "Infrequent/Mild": "INFREQUENT_OR_MILD", "Frequent/Intense": "FREQUENT_OR_INTENSE",
            "Infrequent": "INFREQUENT", "Frequent": "FREQUENT"}
 _LEVEL_WORDS = {value: words for words, value in _LEVELS.items()}
-PLACEHOLDERS = ("<screen recording link>", "<YouTube API key>")
+PLACEHOLDERS = ("<screen recording link>", "<Google account email>", "<Google account password>",
+                "<YouTube API key>")
 
 # App information that App Store Connect no longer lets anyone edit.
 _CLOSED_INFO = frozenset({"READY_FOR_DISTRIBUTION", "REPLACED_WITH_NEW_INFO"})
@@ -77,17 +78,22 @@ _LABELS = {
 
 # The App Review values that must never be in the repository: asked on every run without
 # showing what is typed, sent only to App Store Connect. (key, label), in asking order;
-# the first six are appStoreReviewDetails attributes, the last two fill in the notes.
+# the first six are appStoreReviewDetails attributes, the last four fill in the notes.
 PRIVATE = (
-    ("demoAccountName", "review account user name"),
-    ("demoAccountPassword", "review account password"),
+    ("demoAccountName", "Twitch review account user name"),
+    ("demoAccountPassword", "Twitch review account password"),
     ("contactFirstName", "contact first name"),
     ("contactLastName", "contact last name"),
     ("contactPhone", "contact phone"),
     ("contactEmail", "contact email"),
+    ("google_email", "Google review account email for the review notes"),
+    ("google_password", "Google review account password for the review notes"),
     ("youtube_key", "YouTube API key for the review notes"),
     ("recording_link", "screen recording link for the review notes"),
 )
+# Each notes answer and the placeholder it takes the place of.
+NOTES_ANSWERS = (("recording_link", "<screen recording link>"), ("google_email", "<Google account email>"),
+                 ("google_password", "<Google account password>"), ("youtube_key", "<YouTube API key>"))
 HIDDEN = "<hidden>"
 
 SCREENSHOT_TYPE = "APP_DESKTOP"  # the Mac screenshot set
@@ -96,8 +102,8 @@ _PROCESSING_CHECKS = 60  # at most 5 minutes, 5 s apart
 STILL_PROCESSING = "Apple is still processing the screenshots; App Store Connect shows them when it's done."
 
 UP_TO_DATE = "The listing is up to date."
-NOTES_WAITING = ("review notes: differ from review-notes.md; answer the YouTube API key and the screen "
-                 "recording link to write them")
+NOTES_WAITING = ("review notes: differ from review-notes.md; answer the Google review account's email and "
+                 "password, the YouTube API key and the screen recording link to write them")
 PREVIEW = ("Fields that differ from packaging/appstore/ (nothing written; run again with "
            "--apply to write them):")
 NO_OPEN_VERSION = ("No version is open in App Store Connect: a new version must exist first "
@@ -403,12 +409,19 @@ def _review_changes(kit: Kit, review: Resource, private: dict[str, str]) -> list
             and current.get("demoAccountRequired") is not True:
         found.append(Change(review, "demoAccountRequired", "Sign-in required", current.get("demoAccountRequired"),
                             True))
-    if private.get("youtube_key") and private.get("recording_link"):
-        notes = (kit.notes.replace("<screen recording link>", private["recording_link"])
-                 .replace("<YouTube API key>", private["youtube_key"]))
+    if _notes_answered(private):
+        notes = kit.notes
+        for key, placeholder in NOTES_ANSWERS:
+            notes = notes.replace(placeholder, private[key])
         if not same(current.get("notes"), notes):
             found.append(Change(review, "notes", "review notes", current.get("notes"), notes, private=True))
     return found
+
+
+def _notes_answered(private: dict[str, str]) -> bool:
+    """All four notes answers given: only then are the notes written, so App Review
+    never gets a placeholder."""
+    return all(private.get(key) for key, _placeholder in NOTES_ANSWERS)
 
 
 def _matches_notes(kit_notes: str, notes) -> bool:
@@ -420,9 +433,9 @@ def _matches_notes(kit_notes: str, notes) -> bool:
 
 def notes_waiting(kit: Kit, snapshot: Snapshot, private: dict[str, str]) -> bool:
     """Whether App Review's notes differ from review-notes.md while this run can't write
-    them: the YouTube API key or the screen-recording link left empty. Before App Review
-    details exist, the notes are setup step 14's job, not a difference."""
-    if snapshot.review is None or (private.get("youtube_key") and private.get("recording_link")):
+    them: one of the four notes answers left empty. Before App Review details exist, the
+    notes are setup step 15's job, not a difference."""
+    if snapshot.review is None or _notes_answered(private):
         return False
     return not _matches_notes(kit.notes, snapshot.review.attributes.get("notes"))
 

@@ -6,9 +6,11 @@ covers the normal install and sign-in.
 ## macOS: Keychain prompts and signing
 
 macOS asks for your login password whenever the app reads its credentials
-from the Keychain (the Twitch/YouTube tokens live there). CI builds are
-ad-hoc signed, and an ad-hoc identity is the binary's content hash — every
-new build looks like a new app, so the prompts repeat for each credential
+from the Keychain (the Twitch/YouTube tokens live there), until you choose
+"Always Allow". Release downloads (the DMG and Homebrew) are signed with
+ChatterSyn's Developer ID, so "Always Allow" sticks across updates. Other CI
+builds are ad-hoc signed, and an ad-hoc identity is the binary's content hash —
+every new build looks like a new app, so the prompts repeat for each credential
 item. Local builds via `scripts/build.py` prefer a self-signed code-signing
 cert named `ChatterSyn*` (Keychain Access → Certificate Assistant → Code
 Signing): a stable identity lets "Always Allow" stick permanently. Keep the
@@ -16,9 +18,9 @@ built app outside iCloud-synced folders — copy it to /Applications: the
 iCloud file provider can strip a bundle's signature after the build, which
 puts the app back on per-rebuild prompts.
 
-The standalone `chattersyn-<version>-macos-arm64.zip` is ad-hoc signed (not
-notarized): a manually downloaded zip needs right-click → Open → Open on first
-launch to get past Gatekeeper. Homebrew installs open normally.
+The DMG (`ChatterSyn.dmg`, the same file as
+`chattersyn-<version>-macos-arm64.dmg`) is signed with the Developer ID and
+notarized by Apple: it opens normally, like a Homebrew install.
 
 ## Linux: package details
 

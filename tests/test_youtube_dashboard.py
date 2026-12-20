@@ -100,10 +100,12 @@ def test_likes_and_subscribers_texts():
     (WatchState.NOT_FOUND, {}, "Channel not found"),
     (WatchState.UNAVAILABLE, {}, "Chat unavailable"),
     (WatchState.QUOTA_EXHAUSTED, {"resume": "09:05"}, "Waiting for YouTube quota until 09:05"),
+    (WatchState.QUOTA_EXHAUSTED, {"resume": "09:05", "shared": True},
+     "Waiting for shared YouTube quota until 09:05"),
     (WatchState.AUTH_REQUIRED, {}, ""),
 ])
 def test_state_texts(state, kwargs, text):
-    """YDB-19, YDB-20, YDB-21 (AUTH_REQUIRED shows the Connect link instead)."""
+    """YDB-19, YDB-20, YDB-21, GSI-17 (AUTH_REQUIRED shows the Connect link instead)."""
     assert state_text(state, **kwargs) == text
 
 

@@ -120,9 +120,11 @@ Show one summary:
 - **Dependencies:** unchanged, or what was upgraded.
 - **Release notes:** the approved notes.
 - **What happens next:** push `main`, then push tag `vX.Y.Z`. That starts
-  CI: `build` on 3 OSes (up to ~45 min), then `release` (the GitHub release
-  with binaries), then `apt-repo` + `homebrew` (Linux and macOS users get
-  the update). A pushed tag can't be quietly taken back.
+  CI: `build` on 3 OSes (Linux and Windows up to ~45 min; macOS up to ~2 h,
+  because on a release tag it signs the app and the DMG with the Developer
+  ID and waits for Apple to notarize both), then `release` (the GitHub
+  release with binaries), then `apt-repo` + `homebrew` (Linux and macOS
+  users get the update). A pushed tag can't be quietly taken back.
 
 Then ask "Release vX.Y.Z now?" with the options "Yes, release it" and
 "No, stop here". Don't mark either as recommended. Only "Yes" continues. On
@@ -164,16 +166,23 @@ delete it) and that `git status --short` lists it again.
    `uv run python scripts/release_tools.py watch vX.Y.Z`
    unsandboxed with `run_in_background`. It polls GitHub every 3 minutes
    (no `gh` needed), prints each job state change, and exits 0 on success,
-   1 on failure, 3 on timeout. The run includes the **app-store job** (the
-   Mac App Store build): on a stable tag it uploads the build to App Store
-   Connect (TestFlight), then waits up to 60 minutes for Apple to process it
-   before it prepares the App Store version, so the run can take about 80
-   minutes; watch waits for it. Its notices print under its line. No other
-   job waits for it. Tell the developer it's running and how long it takes.
-   Don't poll it yourself: you're notified when it exits. If they ask in the
-   meantime, read its output.
+   1 on failure, 3 on timeout (after 4 hours). The macOS build waits for
+   Apple's notary service twice (the app, then the DMG), so it can take up
+   to ~2 hours, and `release`, `apt-repo` and `homebrew` wait for it. The
+   run also includes the **app-store job** (the Mac App Store build): on a
+   stable tag it uploads the build to App Store Connect (TestFlight), then
+   waits up to 60 minutes for Apple to process it before it prepares the
+   App Store version, so it takes about 80 minutes. Its notices print under
+   its line. No other job waits for it; watch waits for every job. Tell the
+   developer it's running and that it can take up to ~2 hours. Don't poll
+   it yourself: you're notified when it exits. If they ask in the meantime,
+   read its output.
 2. **Success:** run
-   `uv run python scripts/release_tools.py verify X.Y.Z`. The APT index
+   `uv run python scripts/release_tools.py verify X.Y.Z`. It checks every
+   release asset: the Windows zip, the .deb, the Linux tarball, the Flatpak
+   and both Mac DMGs (`chattersyn-X.Y.Z-macos-arm64.dmg`, and
+   `ChatterSyn.dmg`, the fixed name that the website's **Download for Mac**
+   button and the README link to). The APT index
    (Cloudflare Pages) and the Homebrew tap (raw GitHub) can lag a few
    minutes behind CI. If only those two lag, re-check in the background
    (`for i in 1 2 3 4 5; do uv run python scripts/release_tools.py verify X.Y.Z && break; sleep 120; done`
@@ -181,15 +190,22 @@ delete it) and that `git status --short` lists it again.
    - "App Store upload": the build is on TestFlight;
    - "App Store version: Prepared X.Y.Z": verify then ends with the
      **Submit for Review** reminder. Pass it on: the developer presses Submit
-     for Review in App Store Connect themselves, and CI never submits. Until
-     the chat-safety change is released, the first submission waits (step 15
-     of docs/app-store-setup.md);
+     for Review in App Store Connect themselves, and CI never submits. The
+     first submission waits until the chat-safety change is released, Google
+     has verified the app, the relay's rate-limit rule is applied and a stable
+     release carries the built-in Google sign-in (step 16 of
+     docs/app-store-setup.md);
    - "App Store version: Not prepared: …" (another version is waiting for
      review, or Apple hadn't processed the build within 60 minutes) and
      "App Store skipped" (Apple secrets missing): information, not failures.
 3. **Failure:** open the run URL it printed, name the failed job(s), and
    check the README's "Releasing" section for known causes (for example
-   every OS failing at `uv sync --locked` means a stale lockfile). Explain
+   every OS failing at `uv sync --locked` means a stale lockfile). If the
+   macOS build failed at a Developer ID, signing, notarization or Gatekeeper
+   step, follow "If a release tag fails" in docs/developer-id-setup.md:
+   nothing was published; a secret, the certificate or an Apple outage is
+   fixed by **Re-run failed jobs** (never "Re-run all jobs"), but a fix in
+   the code or the workflow needs a new tag. Explain
    the fix and **ask before** anything that rewrites a published tag
    (`git tag -f` / `git push -f`) or re-runs CI. A failed app-store job
    makes watch and verify exit 1, but the GitHub release, APT and Homebrew

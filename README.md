@@ -32,7 +32,9 @@ both.
 
 ## Install
 
-**macOS** (Apple Silicon, macOS 14.4+):
+**macOS** (Apple silicon, macOS 14.4 or later): download
+[ChatterSyn.dmg](https://github.com/smitht06/red-chattersyn/releases/latest/download/ChatterSyn.dmg),
+open it and drag chattersyn to Applications. Or install it with Homebrew:
 
 ```sh
 brew tap smitht06/chattersyn

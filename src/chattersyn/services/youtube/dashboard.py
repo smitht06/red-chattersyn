@@ -60,9 +60,12 @@ def subscribers_text(count: int | None, hidden: bool) -> str:
     return "" if count is None else _count(count, "subscriber")
 
 
-def state_text(state: WatchState, *, scheduled: str = "", resume: str = "") -> str:
+def state_text(state: WatchState, *, scheduled: str = "", resume: str = "",
+               shared: bool = False) -> str:
     """The section's line for a not-live state ("" for LIVE and for sign-in
-    needed, which shows the Connect YouTube link instead)."""
+    needed, which shows the Connect YouTube link instead). `shared`: the wait is
+    for the built-in Google client's shared quota."""
+    quota = "shared YouTube quota" if shared else "YouTube quota"
     return {
         WatchState.RESOLVING: "Checking…",
         WatchState.UPCOMING: f"Scheduled for {scheduled}" if scheduled else "Scheduled",
@@ -70,7 +73,7 @@ def state_text(state: WatchState, *, scheduled: str = "", resume: str = "") -> s
         WatchState.ENDED: "Stream ended",
         WatchState.NOT_FOUND: "Channel not found",
         WatchState.UNAVAILABLE: "Chat unavailable",
-        WatchState.QUOTA_EXHAUSTED: f"Waiting for YouTube quota until {resume}",
+        WatchState.QUOTA_EXHAUSTED: f"Waiting for {quota} until {resume}",
     }.get(state, "")
 
 

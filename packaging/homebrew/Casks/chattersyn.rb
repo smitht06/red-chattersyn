@@ -10,7 +10,7 @@ cask "chattersyn" do
   version "__VERSION__"
   sha256 "__SHA256__"
 
-  url "https://github.com/smitht06/red-chattersyn/releases/download/v#{version}/chattersyn-#{version}-macos-arm64.zip"
+  url "https://github.com/smitht06/red-chattersyn/releases/download/v#{version}/chattersyn-#{version}-macos-arm64.dmg"
   name "ChatterSyn"
   desc "Chatterino-style dual chat client for Twitch and YouTube"
   homepage "https://github.com/smitht06/red-chattersyn"

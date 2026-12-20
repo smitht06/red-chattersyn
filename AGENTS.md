@@ -43,5 +43,7 @@ This repository uses grillspec phases (grill → spec → plan → execute); run
 - [gotcha] Under qasync a modal Qt dialog inside a task (exec(), QMessageBox statics, a slot error → sys.excepthook) wedges other tasks; use MainWindow._warn or show() (mac-app-store)
 - [gotcha] App Store sandbox: Qt bookmarks each picked file, opening it read-write, so pickers need files.user-selected.read-write; read them via QFile, not open() (mac-app-store)
 - [gotcha] Frozen builds: the bundled OpenSSL looks for CA certificates at the build machine's OPENSSLDIR; set SSL_CERT_FILE to certifi.where() at startup or TLS fails (mac-app-store)
-- [gotcha] scripts/release.sh stages with git add -A: an untracked key or certificate in the repo folder gets committed publicly; keep secrets outside the repo (appstore-listing-push)
+- [gotcha] Releases squash all local main commits and release.sh runs git add -A: keep keys/certificates outside the repo and work that must not ship on a branch (app-store-google-signin)
+- [gotcha] google-auth's from_authorized_user_info always sets Google's token_uri: a reloaded relay grant needs with_token_uri (which drops expiry: copy it back) (app-store-google-signin)
+- [gotcha] A workflow_dispatch run on a tag has github.ref refs/tags/v*: gate publishing on github.event_name == 'push' too, or it re-uploads rebuilt assets (macos-developer-id-signing)
 <!-- grillspec:memory:end -->

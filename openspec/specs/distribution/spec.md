@@ -20,8 +20,8 @@ Terms:
 
 ### Requirement: Licence notices in every build
 Every build SHALL contain the notices file and ChatterSyn's licence: next to
-chattersyn.exe in the Windows zip; in Contents/Resources of chattersyn.app (macOS zip)
-and of ChatterSyn.app (App Store build); as
+chattersyn.exe in the Windows zip; in Contents/Resources of chattersyn.app (macOS DMG
+and Homebrew cask) and of ChatterSyn.app (App Store build); as
 /usr/share/doc/chattersyn/THIRD-PARTY-NOTICES.txt and
 /usr/share/doc/chattersyn/copyright in the .deb; and in
 /app/share/licenses/net.redcyberdragon.ChatterSyn/ in the Flatpak. The notices

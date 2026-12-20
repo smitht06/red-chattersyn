@@ -173,16 +173,63 @@ def test_nothing_configured_without_any_client(no_builtin_client):
     assert not auth.uses_builtin_client()
 
 
-def test_app_store_has_no_builtin_client(app_store, builtin_client):
-    """MAS-14: the App Store build never falls back to the relay's client."""
-    assert auth_module.builtin_client_config() is None
+def test_app_store_has_the_builtin_client(app_store, builtin_client):
+    """GSI-4: the App Store build has the built-in client, whose tokens come from the
+    sign-in relay."""
+    installed = auth_module.builtin_client_config()["installed"]
+    assert installed["token_uri"] == auth_module.RELAY_TOKEN_URI
+    assert installed["client_secret"] == auth_module.RELAY_CLIENT_SECRET
     auth = YouTubeAuth(None, DictStore())
-    assert not auth.configured()
-    assert not auth.uses_builtin_client()
+    assert auth.configured()
+    assert auth.uses_builtin_client()
+
+
+async def test_app_store_builtin_sign_in_uses_the_relay(monkeypatch, app_store, builtin_client):
+    """GSI-4: the App Store build's built-in sign-in, and its renewal later, both go
+    through the sign-in relay. The real OAuth flow runs; only its network calls are
+    faked."""
+    from requests_oauthlib import OAuth2Session
+
+    exchanged = []
+
+    def fetch_token(session, token_url, **kwargs):
+        exchanged.append(token_url)
+        session.token = {"access_token": "acc-1", "refresh_token": "ref-1", "token_type": "Bearer",
+                         "expires_in": 3600, "expires_at": time.time() + 3600}
+        return session.token
+
+    monkeypatch.setattr(OAuth2Session, "fetch_token", fetch_token)
+    store = DictStore()
+    auth = YouTubeAuth(None, store)
+    url = await auth.begin_flow()
+    state = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)["state"][0]
+    await browser_get(f"http://localhost:{auth._port}/?code=code-123&state={state}")
+    assert await auth.wait_for_code(timeout=2.0)
+    assert exchanged == [auth_module.RELAY_TOKEN_URI]
+    saved = json.loads(store.data[TOKEN_KEY])
+    assert saved["token_uri"] == auth_module.RELAY_TOKEN_URI
+    await auth.close()
+
+    # The grant expires; renewing it goes to the relay too.
+    saved["expiry"] = "2020-01-01T00:00:00Z"
+    store.data[TOKEN_KEY] = json.dumps(saved)
+    renewed = []
+
+    def request(url, method="GET", body=None, headers=None, **kwargs):
+        renewed.append(url)
+        data = json.dumps({"access_token": "acc-2", "expires_in": 3600}).encode()
+        return SimpleNamespace(status=200, headers={}, data=data)
+
+    later = YouTubeAuth(None, store)
+    monkeypatch.setattr(later, "_request", lambda: request)
+    creds = await later.ensure_valid()
+    assert creds is not None and creds.token == "acc-2"
+    assert renewed == [auth_module.RELAY_TOKEN_URI]
 
 
 async def test_app_store_own_client_skips_the_relay(fake_flow, app_store, builtin_client):
-    """MAS-14: signing in, and the saved grant later renewed, use Google's token URI."""
+    """GSI-2: in the App Store build, an own client signs in with Google's token URI,
+    and a later Connect YouTube signs in with that client again."""
     store = DictStore()
     auth = YouTubeAuth(None, store)
     auth.set_client_secrets(CLIENT_SECRETS)
@@ -192,6 +239,21 @@ async def test_app_store_own_client_skips_the_relay(fake_flow, app_store, builti
     assert await auth.wait_for_code(timeout=2.0)
     assert "chattersyn.redcyberdragon.net" not in json.dumps(FakeFlow.last_config["config"])
     assert json.loads(store.data[TOKEN_KEY])["token_uri"] == "https://oauth2.googleapis.com/token"
+    FakeFlow.last_config = {}
+    await auth.begin_flow()  # a later Connect YouTube
+    assert FakeFlow.last_config["config"] == CLIENT_SECRETS
+    await auth.close()
+
+
+def test_is_builtin_client_id(monkeypatch, builtin_client):
+    """GSI-10: only the built-in client's id is the built-in client, and nothing is
+    while a build has no built-in client."""
+    assert auth_module.is_builtin_client_id("builtin.apps.googleusercontent.com")
+    assert not auth_module.is_builtin_client_id("cid.apps.googleusercontent.com")
+    assert not auth_module.is_builtin_client_id(None)
+    monkeypatch.setattr(auth_module, "BUILTIN_CLIENT_ID", "")
+    assert not auth_module.is_builtin_client_id("")
+    assert not auth_module.is_builtin_client_id("builtin.apps.googleusercontent.com")
 
 
 # -- loopback flow ----------------------------------------------------------------------

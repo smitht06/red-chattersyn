@@ -9,6 +9,7 @@ from release_tools import (
     APT_PACKAGES,
     CASK,
     EXPECTED_ASSETS,
+    FIXED_ASSETS,
     REPO_API,
     SUBMIT_REMINDER,
     annotations_url,
@@ -120,16 +121,32 @@ def test_apt_and_cask_version_parsing():
     assert cask_version('cask "chattersyn" do\n  version "0.6.1"\n  sha256 "x"\n') == "0.6.1"
 
 
+def _all_assets(version: str) -> list[dict]:
+    """Every asset a complete release carries: the versioned files and the fixed names."""
+    return ([{"name": f"chattersyn-{version}-{suffix}"} for suffix in EXPECTED_ASSETS]
+            + [{"name": name} for name in FIXED_ASSETS])
+
+
 def test_missing_assets_lists_absent_builds():
+    """DMG-15: a release without ChatterSyn.dmg names it among the missing files."""
     release = {"assets": [{"name": "chattersyn-0.6.1-linux-x86_64.deb"},
-                          {"name": "chattersyn-0.6.1-macos-arm64.zip"}]}
+                          {"name": "chattersyn-0.6.1-macos-arm64.dmg"}]}
     assert missing_assets(release, "0.6.1") == [
         "chattersyn-0.6.1-linux-x86_64.tar.gz", "chattersyn-0.6.1-linux-x86_64.flatpak",
-        "chattersyn-0.6.1-windows-x86_64.zip"]
+        "chattersyn-0.6.1-windows-x86_64.zip", "ChatterSyn.dmg"]
+
+
+def test_rc_expects_both_dmgs():
+    """DMG-2: a pre-release needs the versioned DMG and ChatterSyn.dmg too."""
+    version = "0.10.18rc1"
+    release = {"assets": [asset for asset in _all_assets(version) if not asset["name"].endswith(".dmg")]}
+    assert missing_assets(release, version) == ["chattersyn-0.10.18rc1-macos-arm64.dmg", "ChatterSyn.dmg"]
 
 
 def test_verify_all_published_and_stale_packages():
-    full = {"assets": [{"name": f"chattersyn-0.6.1-{s}"} for s in EXPECTED_ASSETS]}
+    """DMG-16: both DMGs, every other expected file and no macOS zip: nothing missing."""
+    full = {"assets": _all_assets("0.6.1")}
+    assert not any(asset["name"].endswith("macos-arm64.zip") for asset in full["assets"])
 
     def json_ok(url):
         assert url == f"{REPO_API}/releases/tags/v0.6.1"
@@ -174,7 +191,7 @@ def test_set_version_accepts_release_candidates():
 
 def test_verify_release_candidate_expects_debian_form_and_prerelease_flag():
     version = "0.7.1rc1"
-    assets = {"assets": [{"name": f"chattersyn-{version}-{s}"} for s in EXPECTED_ASSETS]}
+    assets = {"assets": _all_assets(version)}
 
     def text(url):
         return ("Package: chattersyn\nVersion: 0.7.1~rc1\n" if "Packages" in url
@@ -256,7 +273,7 @@ PREPARED = _notice("App Store version", "Prepared 0.10.17")
 def _github(version, job, notes, *, tag_run=True):
     """fetch_json for verify: the release, the tag's run, its jobs (`job` among them
     unless None) and the app-store job's annotations."""
-    release = {"assets": [{"name": f"chattersyn-{version}-{s}"} for s in EXPECTED_ASSETS],
+    release = {"assets": _all_assets(version),
                "prerelease": "rc" in version}
 
     def fetch(url):

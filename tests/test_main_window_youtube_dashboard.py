@@ -242,11 +242,15 @@ class FakeYouTube:
         self.api = FakeYtApi()
         self.readable = True
         self.used_up: set[Pool] = set()
+        self.shared_builtin = True  # a shared run-out is the built-in client's
         self.own = "UCme"
         self.tokens = object()
 
     def can_read(self):
         return self.readable
+
+    def shared_limit_reached(self):
+        return Pool.SHARED in self.used_up and self.shared_builtin
 
     def public_pool(self):
         return Pool.SHARED
@@ -419,9 +423,19 @@ async def test_scheduled_offline_quota_texts(yt):
     assert s.state_label.text() == "Offline"
     for label in (s.viewers_label, s.uptime_label, s.likes_label):
         assert not label.isVisibleTo(s)
-    _live(yt, 1, state=WatchState.QUOTA_EXHAUSTED, resume_at=RESUME)
+    _live(yt, 1, state=WatchState.QUOTA_EXHAUSTED, resume_at=RESUME, quota_pool=Pool.KEY)
     local = yc._format_time(RESUME)  # the locale's short time
     assert s.state_label.text() == f"Waiting for YouTube quota until {local}"
+
+
+async def test_shared_quota_wait_text(yt):
+    """GSI-17: the tab waits for the shared pool's run-out under the built-in client:
+    the section says the quota it waits for is shared."""
+    yt._dashboard_host.show_panel()
+    _live(yt, 1, state=WatchState.QUOTA_EXHAUSTED, resume_at=RESUME,
+          quota_pool=Pool.SHARED, shared_limit=True)
+    local = yc._format_time(RESUME)  # the locale's short time
+    assert _section(yt).state_label.text() == f"Waiting for shared YouTube quota until {local}"
 
 
 async def test_connect_youtube_link(yt, monkeypatch):
@@ -749,9 +763,25 @@ async def test_save_costs_51_units(yt, qtbot):
 
 
 async def test_quota_used_up_blocks_save(yt, qtbot):
-    """YDB-38."""
+    """YDB-38: the built-in client's shared quota is used up: nothing is sent, and the
+    error says the quota is shared."""
     http = await _shown_own(yt)
     yt.fake_yt.used_up.add(Pool.SHARED)
+    s = _section(yt)
+    qtbot.keyClicks(s.title_edit, "!")
+    s.save_button.click()
+    await _settle()
+    assert http.puts == []
+    local = yc._format_time(RESUME)  # the locale's short time
+    assert s.status.text() == f"Shared YouTube quota used up until {local}."
+
+
+async def test_own_client_quota_used_up_blocks_save(yt, qtbot):
+    """GSI-18: the shared pool is used up under the user's own Google client: nothing
+    is sent, and the error doesn't say "Shared"."""
+    http = await _shown_own(yt)
+    yt.fake_yt.used_up.add(Pool.SHARED)
+    yt.fake_yt.shared_builtin = False
     s = _section(yt)
     qtbot.keyClicks(s.title_edit, "!")
     s.save_button.click()
@@ -972,7 +1002,7 @@ async def test_quota_times_use_locale_short_format(yt, qtbot):
         s.save_button.click()
         await _settle()
         assert http.puts == []
-        assert s.status.text() == f"YouTube quota used up until {expected}."
+        assert s.status.text() == f"Shared YouTube quota used up until {expected}."
         _own(yt, state=WatchState.QUOTA_EXHAUSTED, resume_at=RESUME)
         assert s.state_label.text() == f"Waiting for YouTube quota until {expected}"
     finally:

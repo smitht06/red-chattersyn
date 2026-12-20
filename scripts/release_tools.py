@@ -13,8 +13,9 @@ Usage::
 apt-repo + homebrew, and the app-store job) until it finishes. It prints each job
 state change, with the app-store job's notices under its line, and exits 0 on
 success, 1 on failure, 3 on timeout. ``verify`` checks that the version actually
-landed everywhere users get it: the GitHub release assets (and its pre-release
-flag), the APT index and the Homebrew cask. It also reports the tag run's app-store
+landed everywhere users get it: the GitHub release assets (the versioned files, the
+macOS DMG among them, and ChatterSyn.dmg, its fixed-name copy) and its pre-release
+flag, the APT index and the Homebrew cask. It also reports the tag run's app-store
 job: its notices (TestFlight upload, App Store version, skips), and a failed job as
 a problem. It exits 0 when everything matches, and on a stable tag whose App Store
 version was prepared it ends with the reminder to press Submit for Review.
@@ -56,7 +57,9 @@ SUBMIT_REMINDER = "Next: press Submit for Review in App Store Connect — https:
 # Artifact suffixes the release job attaches (chattersyn-<version>-<suffix>).
 EXPECTED_ASSETS = (
     "linux-x86_64.deb", "linux-x86_64.tar.gz", "linux-x86_64.flatpak",
-    "macos-arm64.zip", "windows-x86_64.zip")
+    "macos-arm64.dmg", "windows-x86_64.zip")
+# Attached under a fixed name too, so /releases/latest/download/<name> always works.
+FIXED_ASSETS = ("ChatterSyn.dmg",)
 
 _VERSION_RE = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
 _PRERELEASE_RE = re.compile(r"v?(\d+\.\d+\.\d+)rc(\d+)")
@@ -242,9 +245,10 @@ def cask_version(cask: str) -> str | None:
 
 
 def missing_assets(release: dict, version: str) -> list[str]:
+    """The expected files the release lacks: the versioned ones, then the fixed names."""
     names = {asset.get("name") for asset in release.get("assets", [])}
-    return [f"chattersyn-{version}-{suffix}" for suffix in EXPECTED_ASSETS
-            if f"chattersyn-{version}-{suffix}" not in names]
+    wanted = [f"chattersyn-{version}-{suffix}" for suffix in EXPECTED_ASSETS] + list(FIXED_ASSETS)
+    return [name for name in wanted if name not in names]
 
 
 def verify(version: str, *, fetch_json: Callable[[str], object] = get_json,

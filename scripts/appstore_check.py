@@ -1,13 +1,17 @@
-"""Check the Apple files for the App Store build before they go into GitHub secrets
-(docs/app-store-setup.md). macOS only: the profile is decoded with `security`.
+"""Check the Apple files before they go into GitHub secrets: the App Store build's
+(docs/app-store-setup.md), the Developer ID certificate the signed Mac download is
+signed with (docs/developer-id-setup.md), or both. macOS only for the App Store files:
+the profile is decoded with `security`.
 
     uv run python scripts/appstore_check.py --dist-p12 dist.p12 --installer-p12 installer.p12 \\
         --profile ChatterSyn.provisionprofile --api-key-p8 AuthKey_XXXX.p8 \\
         --key-id XXXX --issuer-id <issuer UUID>
+    uv run python scripts/appstore_check.py --developer-id-p12 developer-id.p12
 
-It asks for both certificate passwords without showing them, prints one "ok:" or
-"FAIL:" line per check and the three expiry dates, and exits 1 when anything fails. It
-never prints or saves a password, the API key or a token.
+The App Store files go together (all or none); --developer-id-p12 can come alone or
+with them. It asks for each certificate's password without showing it, prints one
+"ok:" or "FAIL:" line per check and every expiry date, and exits 1 when anything fails.
+It never prints or saves a password, the API key or a token.
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ from appstore_bundle import BUNDLE_ID
 from appstore_ci import AppStoreConnect, AppStoreConnectError
 from appstore_files import (
     APPLE_DISTRIBUTION,
+    DEVELOPER_ID_APPLICATION,
     MAC_INSTALLER_DISTRIBUTION,
     CertInfo,
     ProfileInfo,
@@ -90,44 +95,104 @@ def run_checks(dist: CertInfo, installer: CertInfo, profile: ProfileInfo,
     return checks
 
 
+# The App Store options, which go together: all of them or none.
+APP_STORE_OPTIONS = ("dist_p12", "installer_p12", "profile", "api_key_p8", "key_id", "issuer_id")
+
+
+def developer_id_checks(cert: CertInfo, now: dt.datetime) -> list[Check]:
+    """The Developer ID Application certificate the signed Mac download is signed with:
+    its type, its private key (CI can't sign without it) and its expiry."""
+    is_developer_id = cert.kind == DEVELOPER_ID_APPLICATION
+    valid = cert.not_after > now
+    return [
+        Check(is_developer_id, f"the Developer ID certificate is a {DEVELOPER_ID_APPLICATION} certificate"
+              if is_developer_id else
+              f"the Developer ID certificate is of type {cert.kind}, not {DEVELOPER_ID_APPLICATION}"),
+        Check(cert.has_private_key, "the Developer ID .p12 holds the certificate's private key"
+              if cert.has_private_key else
+              "the Developer ID .p12 holds no private key: export it from Keychain Access → My "
+              "Certificates, where the certificate shows its key"),
+        Check(valid, f"the {DEVELOPER_ID_APPLICATION} certificate is valid" if valid
+              else f"the {DEVELOPER_ID_APPLICATION} certificate expired on {cert.not_after:%Y-%m-%d}"),
+    ]
+
+
+def _option(name: str) -> str:
+    return "--" + name.replace("_", "-")
+
+
+def _load(kind: str, path: Path, getpass, out) -> CertInfo | None:
+    """The certificate in `path` after asking for its password; None (and a FAIL line
+    that never shows the password) when it can't be opened."""
+    password = getpass(f"Password of the {kind} certificate ({path.name}): ")
+    try:
+        return load_p12(path.read_bytes(), password)
+    except (OSError, ValueError):
+        out(f"FAIL: can't open {path}: wrong password, or not a .p12 file")
+        return None
+
+
 def main(argv: list[str] | None = None, getpass=getpass_module.getpass, out=print) -> int:
-    parser = argparse.ArgumentParser(description="Check the Apple files for the App Store build.")
-    parser.add_argument("--dist-p12", required=True, type=Path, help="Apple Distribution certificate (.p12)")
-    parser.add_argument("--installer-p12", required=True, type=Path,
-                        help="Mac Installer Distribution certificate (.p12)")
-    parser.add_argument("--profile", required=True, type=Path, help="Mac App Store provisioning profile")
-    parser.add_argument("--api-key-p8", required=True, type=Path, help="App Store Connect API key (.p8)")
-    parser.add_argument("--key-id", required=True)
-    parser.add_argument("--issuer-id", required=True)
+    parser = argparse.ArgumentParser(
+        description="Check the Apple files: the App Store build's, the Developer ID certificate, or both.")
+    parser.add_argument("--dist-p12", type=Path, help="Apple Distribution certificate (.p12)")
+    parser.add_argument("--installer-p12", type=Path, help="Mac Installer Distribution certificate (.p12)")
+    parser.add_argument("--profile", type=Path, help="Mac App Store provisioning profile")
+    parser.add_argument("--api-key-p8", type=Path, help="App Store Connect API key (.p8)")
+    parser.add_argument("--key-id")
+    parser.add_argument("--issuer-id")
+    parser.add_argument("--developer-id-p12", type=Path,
+                        help="Developer ID Application certificate (.p12) for the signed Mac download")
     args = parser.parse_args(argv)
 
-    certificates = []
-    for kind, path in ((APPLE_DISTRIBUTION, args.dist_p12), (MAC_INSTALLER_DISTRIBUTION, args.installer_p12)):
-        password = getpass(f"Password of the {kind} certificate ({path.name}): ")
-        try:
-            certificates.append(load_p12(path.read_bytes(), password))
-        except (OSError, ValueError):
-            out(f"FAIL: can't open {path}: wrong password, or not a .p12 file")
-            return 1
-    try:
-        profile = profile_info(decode_profile(args.profile))
-    except (OSError, subprocess.CalledProcessError, ValueError, KeyError):
-        out(f"FAIL: can't read the provisioning profile {args.profile}")
+    app_store = [name for name in APP_STORE_OPTIONS if getattr(args, name) is not None]
+    if not app_store and args.developer_id_p12 is None:
+        parser.error("give the App Store files, --developer-id-p12, or both")
+    if app_store and len(app_store) < len(APP_STORE_OPTIONS):
+        missing = ", ".join(_option(name) for name in APP_STORE_OPTIONS if name not in app_store)
+        out(f"FAIL: the App Store check needs all its files; missing: {missing}")
         return 1
-    key = args.api_key_p8.read_bytes()
 
-    def app_lookup() -> str | None:
+    certificates = []
+    if app_store:
+        for kind, path in ((APPLE_DISTRIBUTION, args.dist_p12), (MAC_INSTALLER_DISTRIBUTION, args.installer_p12)):
+            certificate = _load(kind, path, getpass, out)
+            if certificate is None:
+                return 1
+            certificates.append(certificate)
+    developer_id = None
+    if args.developer_id_p12 is not None:
+        developer_id = _load(DEVELOPER_ID_APPLICATION, args.developer_id_p12, getpass, out)
+        if developer_id is None:
+            return 1
+
+    now = dt.datetime.now(dt.UTC)
+    checks: list[Check] = []
+    expiries: list[tuple[str, dt.datetime]] = []
+    if app_store:
         try:
-            store = AppStoreConnect(args.key_id, args.issuer_id, key)
-        except ValueError as exc:
-            raise AppStoreConnectError(None, f"{args.api_key_p8.name} isn't an App Store Connect API key") from exc
-        return store.app_id(BUNDLE_ID)
+            profile = profile_info(decode_profile(args.profile))
+        except (OSError, subprocess.CalledProcessError, ValueError, KeyError):
+            out(f"FAIL: can't read the provisioning profile {args.profile}")
+            return 1
+        key = args.api_key_p8.read_bytes()
 
-    dist, installer = certificates
-    checks = run_checks(dist, installer, profile, app_lookup, dt.datetime.now(dt.UTC))
+        def app_lookup() -> str | None:
+            try:
+                store = AppStoreConnect(args.key_id, args.issuer_id, key)
+            except ValueError as exc:
+                raise AppStoreConnectError(None, f"{args.api_key_p8.name} isn't an App Store Connect API key") from exc
+            return store.app_id(BUNDLE_ID)
+
+        dist, installer = certificates
+        checks += run_checks(dist, installer, profile, app_lookup, now)
+        expiries += _expiries(dist, installer, profile)
+    if developer_id is not None:
+        checks += developer_id_checks(developer_id, now)
+        expiries.append((f"{DEVELOPER_ID_APPLICATION} certificate", developer_id.not_after))
     for check in checks:
         out(f"{'ok' if check.ok else 'FAIL'}: {check.text}")
-    for name, expires in _expiries(dist, installer, profile):
+    for name, expires in expiries:
         out(f"expires: {name} {expires:%Y-%m-%d}")
     return 0 if all(check.ok for check in checks) else 1
 

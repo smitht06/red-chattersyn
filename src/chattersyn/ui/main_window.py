@@ -80,10 +80,10 @@ from ..services.youtube.service import (
     YoutubeState,
 )
 from . import (
-    app_store_youtube,
     dashboard_controller,
     eventsub_controller,
     pin_controller,
+    quota_texts,
     theme,
     twitch_commands,
     twitch_permissions,
@@ -204,6 +204,11 @@ class MainWindow(QMainWindow):
         # When the shared YouTube quota pool (sends, bans, Stream tab) is usable
         # again; None while it is fine. Drives every tab's YouTube send toggle.
         self._shared_pool_resume_at: dt.datetime | None = None
+        # The shared pool's current run-out belongs to the built-in Google client
+        # (ChatterSyn's daily quota): "Shared" texts and the shared-limit row.
+        self._shared_pool_limit = False
+        # tab_key -> the pools whose current run-out already has a row in that tab.
+        self._quota_rows: dict[str, set[Pool | None]] = {}
         self._identity_retry_at = 0.0  # monotonic stamp of the last identity retry
         self._identity_retry_task: asyncio.Task | None = None
         self._roomstate: dict[str, dict] = {}  # twitch channel -> merged ROOMSTATE tags
@@ -579,7 +584,8 @@ class MainWindow(QMainWindow):
         elif platform == "twitch":
             self._settings_dialog.set_twitch_status(self._twitch_account_status())
 
-    def _open_settings(self) -> None:
+    def _open_settings(self, page: str | None = None) -> None:
+        """Settings, on the page called `page` (default: the first, General)."""
         twitch_status, youtube_status = "Not connected", "Not connected"
         if not self._demo:
             twitch_status = self._twitch_account_status()
@@ -601,6 +607,8 @@ class MainWindow(QMainWindow):
             use_own_youtube_client=None if self._demo else self._use_own_youtube_client,
             parent=self,
         )
+        if page:  # a QAction's triggered(bool) may pass False here
+            dialog.show_page(page)
         self._settings_dialog = dialog
         try:
             accepted = dialog.exec() == QDialog.DialogCode.Accepted
@@ -1147,10 +1155,13 @@ class MainWindow(QMainWindow):
         elif state is WatchState.QUOTA_EXHAUSTED:
             # Only this tab's READS wait. The send toggle follows the shared
             # pool alone (QuotaPoolState), since sends always use the sign-in.
-            text = "YouTube quota used up"
-            if event.resume_at is not None:
-                text += f" · resumes at {_format_resume(event.resume_at)}"
-            tab.set_youtube_status(text)
+            if event.resume_at is None:
+                tab.set_youtube_status("YouTube quota used up")
+            else:
+                tab.set_youtube_status(quota_texts.status_text(
+                    _format_resume(event.resume_at), shared=event.shared_limit))
+                self._add_quota_row(tab, event.quota_pool, event.resume_at,
+                                    event.shared_limit)
         elif state is WatchState.AUTH_REQUIRED:
             tab.set_youtube_status("YouTube auth required")
             tab.header.set_youtube_send_enabled(
@@ -1178,19 +1189,41 @@ class MainWindow(QMainWindow):
         resume_at = self._shared_pool_resume_at
         if resume_at is None:
             return ""
-        return f"YouTube quota used up — resumes at {_format_resume(resume_at)}"
+        return quota_texts.block_reason(_format_resume(resume_at),
+                                        shared=self._shared_pool_limit)
+
+    def _add_quota_row(self, tab: Tab, pool: Pool | None, resume_at: dt.datetime,
+                       shared_limit: bool) -> None:
+        """One quota row per tab per run-out of `pool`, however often the tab
+        learns of it; the next one is due after that pool's reset."""
+        shown = self._quota_rows.setdefault(tab.tab_key, set())
+        if pool in shown:
+            return
+        shown.add(pool)
+        tab.add_message(quota_texts.quota_row(
+            tab.youtube_live_chat_id or "", _format_resume(resume_at),
+            shared_limit=shared_limit, watch_key=tab.tab_key))
 
     def _on_quota_pool_state(self, event: QuotaPoolState) -> None:
-        """The shared pool ran out (block every tab's YouTube send toggle) or
-        is usable again (unblock; the header restores the earlier on/off)."""
+        """The shared pool ran out (block every tab's YouTube send toggle; under
+        the built-in client every YouTube tab gets the shared-limit row) or is
+        usable again (unblock; the header restores the earlier on/off). A pool
+        usable again makes its next run-out's rows due."""
+        if event.resume_at is None:
+            for shown in self._quota_rows.values():
+                shown.discard(event.pool)
         if event.pool is not Pool.SHARED:
             return  # key-pool reads never block sends
         self._shared_pool_resume_at = event.resume_at
+        self._shared_pool_limit = event.resume_at is not None and event.shared_limit
         for tab in self._tabs:
             if event.resume_at is None:
                 tab.header.set_youtube_send_enabled(True)
-            else:
-                tab.header.set_youtube_send_enabled(False, self._quota_block_reason())
+                continue
+            tab.header.set_youtube_send_enabled(False, self._quota_block_reason())
+            if self._shared_pool_limit and tab.youtube_target:
+                # Tabs reading with the user's API key get it too: their sends wait.
+                self._add_quota_row(tab, Pool.SHARED, event.resume_at, True)
 
     # -- moderation rights (user card mod actions) ------------------------------------
 
@@ -1586,7 +1619,12 @@ class MainWindow(QMainWindow):
             Platform.TWITCH, self._system_channel(tab, Platform.TWITCH), command, scope))
 
     def _on_internal_link(self, tab: Tab, url: str) -> None:
-        """A chattersyn: link clicked in a chat row (today: Grant permission)."""
+        """A chattersyn: link clicked in a chat row: the shared-limit row's
+        Settings → Accounts, or Grant permission."""
+        if url == quota_texts.SETTINGS_ACCOUNTS_LINK:
+            # A click comes from a Qt signal, outside any asyncio task: exec() is safe.
+            self._open_settings("Accounts")
+            return
         grant = twitch_permissions.parse_grant_link(url)
         twitch = self._twitch
         if grant is None or twitch is None:
@@ -1787,11 +1825,8 @@ class MainWindow(QMainWindow):
         if self._youtube is None:
             return False
         if not self._youtube.auth.configured():
-            # No client at all: the App Store build (no built-in client yet) first
-            # explains why; any build then asks for the user's own client.
-            if (edition.is_app_store()
-                    and not app_store_youtube.ask_use_own_client(self)):
-                return False
+            # No client at all (a build without the built-in client): ask for the
+            # user's own client_secrets.json.
             return bool(self._use_own_youtube_client())
         spawn(self._run_youtube_auth(None))
         return True
@@ -1827,6 +1862,8 @@ class MainWindow(QMainWindow):
             bridge.auth_state.emit("youtube", False, "sign-in failed or timed out")
             return
         bridge.auth_state.emit("youtube", True, "connected")
+        # A shared-quota wait that belongs to another Google client ends now.
+        self._youtube.sign_in_completed()
         await self._youtube.load_identity()
         self._refresh_youtube_ownership()
         self.statusBar().showMessage("YouTube account connected", 5000)
@@ -1936,6 +1973,8 @@ class MainWindow(QMainWindow):
         tab.header.set_chat_modes(self._roomstate_text.get(twitch_channel, ""))
         if self._shared_pool_resume_at is not None:
             tab.header.set_youtube_send_enabled(False, self._quota_block_reason())
+            if self._shared_pool_limit and youtube_target:
+                self._add_quota_row(tab, Pool.SHARED, self._shared_pool_resume_at, True)
         self._sync_send_limits(tab)
         self._sync_empty_state()
         dashboard_controller.on_tabs_changed(self)
@@ -2087,6 +2126,7 @@ class MainWindow(QMainWindow):
                 self._streamer_tabs.remove(widget)
                 self._bind_overlay()
             self._offers.pop(widget.tab_key, None)
+            self._quota_rows.pop(widget.tab_key, None)
             still_joined = widget.twitch_channel and any(
                 tab.twitch_channel == widget.twitch_channel for tab in self._tabs)
             if not still_joined:

@@ -14,13 +14,15 @@ The Twitch demo account's user name and password are in App Review Information (
 If Twitch asks the demo account for an email code, the screen recording below shows the whole flow.
 
 YOUTUBE
-The built-in YouTube sign-in comes in a later version, once Google has verified the app; File > Connect YouTube Account… says so. Until then, public YouTube chats can be read with a YouTube Data API key. The key for review is in App Review Information, on the last line of these notes:
-1. Open Settings > Accounts, paste the key into "Data API key" under "YouTube: advanced", and click OK.
+The Google demo account's email and password are on the last lines of these notes.
+1. Choose File > Connect YouTube Account… and sign in with the Google demo account in the browser window that opens.
 2. Choose File > New YouTube Tab and enter the URL of any live YouTube stream.
+3. Type a message in the box at the bottom of the tab and press Return.
+If Google asks the demo account for a verification code, or ChatterSyn says the shared YouTube quota is used up, read public chats with the YouTube Data API key on the last line of these notes instead: open Settings > Accounts, paste it into "Data API key" under "YouTube: advanced", click OK, and do step 2.
 
 WHY CHATTERSYN LISTENS ON LOCALHOST
 ChatterSyn listens on localhost (127.0.0.1) only, never on other network interfaces:
-• during a sign-in, to receive the browser's redirect back to the app (Twitch, or the user's own Google client);
+• during a sign-in, to receive the browser's redirect back to the app (Twitch or Google);
 • when the user turns on Settings > Browser Sources, to serve the chat to OBS Studio as a browser source at http://localhost:17830/chat. It is off by default.
 
 THE KO-FI LINK
@@ -28,7 +30,12 @@ Settings > About has a link to the developer's Ko-fi page, where people can leav
 
 SCREEN RECORDING
 <screen recording link>
-It shows the Twitch sign-in, a message sent to Twitch, and a YouTube chat read with the API key.
+It shows the Twitch sign-in, a message sent to Twitch, the YouTube sign-in and a YouTube chat read with the API key.
+
+GOOGLE DEMO ACCOUNT FOR REVIEW
+Email address on the first line, password on the second:
+<Google account email>
+<Google account password>
 
 YOUTUBE DATA API KEY FOR REVIEW
 <YouTube API key>

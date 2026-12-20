@@ -17,15 +17,21 @@ one or two requests, and a token refresh one, so users never hit it.
 
 1. Sign in at [dash.cloudflare.com](https://dash.cloudflare.com) and open the
    **redcyberdragon.net** zone.
-2. Go to **Security → WAF → Rate limiting rules**, and click **Create rule**.
+2. Go to **Security → WAF → Rate limiting rules**, and click **Create rule**. (Newer
+   dashboards: **Security → Security rules → Create rule → Rate limiting rules**. Not a
+   custom rule: those can't count requests.)
 3. **Rule name:** `ChatterSyn sign-in relay`.
 4. **If incoming requests match…**: choose **Edit expression** and enter:
 
    ```
-   (http.host in {"chattersyn.redcyberdragon.net" "redcyberdragon.net"} and http.request.uri.path eq "/api/google/token")
+   (http.request.uri.path eq "/api/google/token")
    ```
 
-   Both hosts serve the site (and so the relay); the rule must cover both.
+   In the field list that is **URI Path** · **equals** · `/api/google/token`. On the
+   Free plan a rate-limiting rule can match only the path (Cloudflare's table lists
+   "Path, Verified Bot"), never the host: a rule that also checks `http.host` never
+   blocks anything. The path alone covers both hosts that serve the site, because the
+   rule applies to the whole `redcyberdragon.net` zone.
 
 5. **With the same characteristics:** IP (the default).
 6. **When rate exceeds:** Requests `20`, Period `10 seconds`.
@@ -53,4 +59,6 @@ done | sort | uniq -c
 
 The first 20 or so answer `400` (the relay rejects an empty request); the rest
 answer `429` (blocked by the rule). After 10 seconds requests go through again.
+Right after you deploy or edit the rule, wait a minute before checking: until the change
+has spread, every request still answers `400`.
 A YouTube sign-in in ChatterSyn should still work as before.

@@ -29,7 +29,6 @@ import httpx
 from google.auth.exceptions import RefreshError
 from google.oauth2.credentials import Credentials
 
-from ... import edition
 from ...config.settings import Settings
 from ...core.bus import bridge
 
@@ -55,11 +54,8 @@ REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 
 
 def builtin_client_config() -> dict | None:
-    """The built-in client in client_secrets.json shape, or None if unset.
-
-    The App Store build has no built-in client until Google verifies the app, so
-    it never sends a request to the sign-in relay; the user's own client works."""
-    if not BUILTIN_CLIENT_ID or edition.is_app_store():
+    """The built-in client in client_secrets.json shape, or None if unset."""
+    if not BUILTIN_CLIENT_ID:
         return None
     return {"installed": {
         "client_id": BUILTIN_CLIENT_ID,
@@ -68,6 +64,11 @@ def builtin_client_config() -> dict | None:
         "token_uri": RELAY_TOKEN_URI,
         "redirect_uris": ["http://localhost"],
     }}
+
+
+def is_builtin_client_id(client_id: str | None) -> bool:
+    """True for the built-in client's id; never while a build has no built-in client."""
+    return bool(BUILTIN_CLIENT_ID) and client_id == BUILTIN_CLIENT_ID
 
 # Shown in the browser after a successful exchange.
 OK_PAGE = (

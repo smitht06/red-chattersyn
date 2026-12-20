@@ -116,9 +116,16 @@ def test_no_kofi_for_customers():
 
 
 def test_youtube_caveat():
-    """MAS-55."""
-    description = _listing()["description"]
-    assert "API key" in description and "Google Cloud project" in description
+    """MAS-55: the description says YouTube features share one daily limit that an own
+    API key or Google Cloud project avoids; nothing says the sign-in is missing."""
+    description = re.sub(r"\s+", " ", _listing()["description"])
+    assert (
+        "YouTube features share one daily limit across everyone who uses ChatterSyn's "
+        "built-in Google sign-in. If you reach it, or use YouTube all day, add your own "
+        "YouTube Data API key or your own Google Cloud project in Settings → Accounts."
+    ) in description
+    for stale in ("coming in an update", "isn't in the App Store version", "later version"):
+        assert stale not in description, stale
 
 
 def test_keywords_name_no_company():
@@ -138,15 +145,42 @@ def test_american_spelling():
 def test_review_notes_explain():
     """MAS-57."""
     notes = re.sub(r"\s+", " ", NOTES.read_text(encoding="utf-8"))
-    for phrase in ("without signing in", "App Review Information", "later version", "localhost",
-                   "3.1.1(a)"):
+    for phrase in ("without signing in", "App Review Information", "Google demo account",
+                   "localhost", "3.1.1(a)"):
         assert phrase in notes, phrase
 
 
+def test_review_notes_youtube_section():
+    """GSI-8: the YouTube part gives the sign-in with the Google demo account and the
+    step to send, names the key as the fallback, and says no later version."""
+    notes = re.sub(r"\s+", " ", NOTES.read_text(encoding="utf-8"))
+    section = re.sub(r"\s+", " ", """YOUTUBE
+    The Google demo account's email and password are on the last lines of these notes.
+    1. Choose File > Connect YouTube Account… and sign in with the Google demo account
+    in the browser window that opens.
+    2. Choose File > New YouTube Tab and enter the URL of any live YouTube stream.
+    3. Type a message in the box at the bottom of the tab and press Return.
+    If Google asks the demo account for a verification code, or ChatterSyn says the
+    shared YouTube quota is used up, read public chats with the YouTube Data API key on
+    the last line of these notes instead: open Settings > Accounts, paste it into "Data
+    API key" under "YouTube: advanced", click OK, and do step 2.""")
+    assert section in notes
+    assert "later version" not in notes
+    assert "redirect back to the app (Twitch or Google)" in notes
+    assert ("It shows the Twitch sign-in, a message sent to Twitch, the YouTube sign-in "
+            "and a YouTube chat read with the API key.") in notes
+
+
 def test_review_notes_hold_no_credentials():
-    """MAS-58."""
+    """MAS-58: places for the recording's link, the Google account's email and password
+    and the key, each alone on its line with the key last, and no credentials."""
     notes = NOTES.read_text(encoding="utf-8")
-    assert "<screen recording link>" in notes
+    lines = [line.strip() for line in notes.splitlines() if line.strip()]
+    for placeholder in ("<screen recording link>", "<Google account email>",
+                        "<Google account password>", "<YouTube API key>"):
+        assert lines.count(placeholder) == 1, placeholder
+        assert notes.count(placeholder) == 1, placeholder
+    assert lines[-1] == "<YouTube API key>"
     assert not re.search(r"AIza[0-9A-Za-z_-]{35}", notes)
     for secret in ("password:", "oauth:", "-----BEGIN"):
         assert secret.lower() not in notes.lower(), secret
