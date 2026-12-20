@@ -5,6 +5,10 @@ Hazards this spec exists to handle (see packaging notes):
 - grpcio's TLS roots (grpc/_cython/_credentials/roots.pem) are missed by the
   hooks-contrib grpc hook -> explicit collect_data_files. Without them the
   gRPC secure_channel to youtube.googleapis.com fails to verify TLS.
+- OpenSSL's default CA paths are the build machine's (python.org's folder on
+  CI's Mac), missing on users' computers: websockets (Twitch chat, EventSub)
+  failed every TLS handshake -> packaging/rthook_tls.py points SSL_CERT_FILE
+  at certifi's file in every build.
 - Lazy imports missed by static analysis: PySide6.QtMultimedia (highlight
   ping), google_auth_oauthlib.flow + google.auth.transport.requests (OAuth).
 - keyring discovers backends via entry points, which freezing loses ->
@@ -102,13 +106,19 @@ excludes = [
     "PySide6.QtConcurrent",
 ]
 
+# Every frozen build trusts certifi's CA file (see the hazards above); the App Store
+# build also runs the hook that turns on its edition.
+runtime_hooks = [str(ROOT / "packaging" / "rthook_tls.py")]
+if APP_STORE:
+    runtime_hooks.append(str(appstore_bundle.RUNTIME_HOOK))
+
 a = Analysis(
     [str(ROOT / "packaging" / "launcher.py")],
     pathex=[str(SRC)],
     datas=datas,
     hiddenimports=hiddenimports,
     excludes=excludes,
-    runtime_hooks=[str(appstore_bundle.RUNTIME_HOOK)] if APP_STORE else [],
+    runtime_hooks=runtime_hooks,
 )
 pyz = PYZ(a.pure)
 

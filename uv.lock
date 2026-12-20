@@ -176,7 +176,7 @@ wheels = [
 
 [[package]]
 name = "chattersyn"
-version = "0.10.18rc1"
+version = "0.10.18rc2"
 source = { editable = "." }
 dependencies = [
     { name = "google-api-python-client" },
