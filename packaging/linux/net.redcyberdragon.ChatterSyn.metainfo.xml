@@ -67,6 +67,7 @@
   </content_rating>
 
   <releases>
+    <release version="0.10.18" date="2026-12-20"/>
     <release version="0.10.18rc2" date="2026-12-20" type="development"/>
     <release version="0.10.18rc1" date="2026-12-20" type="development"/>
     <release version="0.10.17" date="2026-12-13"/>

@@ -133,19 +133,19 @@ uv run ruff check src/ tests/ && uv run pytest -q
 Releasing: [docs/releasing.md](docs/releasing.md).
 
 <!-- release-notes:start -->
-## Latest release: v0.10.17 (2026-12-13)
+## Latest release: v0.10.18 (2026-12-20)
 
 ### New
-- **Mac App Store version**: a Mac App Store version of ChatterSyn is now in testing on TestFlight. It isn't on the App Store yet.
-- **Ko-fi link**: Settings → About now has a "Support ChatterSyn on Ko-fi" link.
+- **Signed Mac app**: the Mac download is now a DMG, signed by the developer and notarized by Apple, so macOS opens ChatterSyn without a security warning. Open the DMG and drag chattersyn to Applications. Homebrew installs the same signed app.
+- **YouTube sign-in in the App Store version**: the Mac App Store version, still in TestFlight testing, now connects YouTube with ChatterSyn's built-in Google sign-in, like the other versions.
 
 ### Improved
-- **Settings follows sign-ins**: while Settings is open, its Twitch and YouTube account rows update as soon as a sign-in finishes, and sign-in errors open on top of Settings instead of behind it.
+- **No Keychain prompt after updates**: the Mac app now keeps access to your saved sign-ins when it updates, so updates no longer ask for your Keychain password. The update from v0.10.17 may still ask once.
+- **Shared YouTube quota explained**: everyone who uses ChatterSyn's built-in Google sign-in shares one daily YouTube quota. When it runs out, YouTube tabs now say so, with the time it comes back and a link to Settings → Accounts. There, your own YouTube API key (for public chats) or your own Google client (for everything) avoids the limit.
+- **Own Google client ends the wait**: if the shared quota is used up and you sign in with your own Google client, YouTube comes back at once instead of waiting until the quota resets.
 
 ### Fixed
-- **YouTube sign-in after a restart**: after a restart, once ChatterSyn's YouTube access had expired (it lasts an hour), it couldn't renew it. It signed you out of YouTube ("re-authorization required") and you had to connect YouTube again. Renewal now works after a restart. If ChatterSyn signed you out, connect YouTube once more.
-- **Quitting the app**: quitting with Cmd-Q or Ctrl+Q could end with an error box, and after a sign-in error it could hang, leaving ChatterSyn running without a window. Quitting now waits for chat to close and always finishes.
-- **Frozen chat after errors**: when ChatterSyn showed an unexpected-error box, chat could stop updating. The box no longer freezes the app.
+- **Twitch chat on Mac**: in the Homebrew and DMG versions, Twitch chat couldn't connect on most Macs, and channel activity such as follows and redemptions didn't arrive, because the app couldn't verify Twitch's security certificate. The app now brings its own list of trusted certificates.
 
 Older releases and downloads: [GitHub Releases](https://github.com/smitht06/red-chattersyn/releases).
 <!-- release-notes:end -->
