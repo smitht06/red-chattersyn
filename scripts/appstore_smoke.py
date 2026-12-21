@@ -86,9 +86,12 @@ def second_copy_exits(cmd: list[str], env: dict, timeout: float = 15.0) -> bool:
 
 
 def enable_overlay(settings_path: Path) -> None:
-    """Turn the OBS browser source on in settings.json, keeping every other setting."""
+    """Turn the OBS browser source on in settings.json, keeping every other setting.
+    Also agree to the terms (`terms.agreed`, the key the app saves on Agree): the App
+    Store build stops at the terms window until then, and the source never starts."""
     settings = json.loads(settings_path.read_text(encoding="utf-8")) if settings_path.exists() else {}
     settings.setdefault("browser_source", {})["enabled"] = True
+    settings.setdefault("terms", {})["agreed"] = True
     settings_path.parent.mkdir(parents=True, exist_ok=True)
     settings_path.write_text(json.dumps(settings, indent=2), encoding="utf-8")
 

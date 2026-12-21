@@ -133,7 +133,7 @@ uv run ruff check src/ tests/ && uv run pytest -q
 Releasing: [docs/releasing.md](docs/releasing.md).
 
 <!-- release-notes:start -->
-## Latest release: v0.10.19 (2026-12-21)
+## Latest release: v0.10.20 (2026-12-21)
 
 ### New
 - **Ignore people:** a user's card (click their name) now has Ignore and Unignore. An ignored person's messages and events disappear from ChatterSyn. On Twitch, ChatterSyn also blocks them on your account, and people you block on twitch.tv are ignored here too. Older sign-ins get a one-time "Grant permission" link for this.

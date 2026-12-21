@@ -93,11 +93,26 @@ def test_enable_overlay_keeps_other_settings(tmp_path):
     settings.write_text(json.dumps({"theme": "light", "browser_source": {"port": 17830}}))
     enable_overlay(settings)
     assert json.loads(settings.read_text()) == {
-        "theme": "light", "browser_source": {"port": 17830, "enabled": True}}
+        "theme": "light", "browser_source": {"port": 17830, "enabled": True},
+        "terms": {"agreed": True}}
 
     missing = tmp_path / "new" / "settings.json"
     enable_overlay(missing)
-    assert json.loads(missing.read_text()) == {"browser_source": {"enabled": True}}
+    assert json.loads(missing.read_text()) == {"browser_source": {"enabled": True},
+                                               "terms": {"agreed": True}}
+
+
+def test_overlay_launch_has_agreed_to_the_terms(tmp_path):
+    """v0.10.19's CI: the App Store build stops at the terms window until they're agreed
+    to, so the browser-source launch never started the source. The smoke test agrees
+    for it, as a user did at the first launch; the app reads the same key."""
+    from chattersyn.config.settings import Settings
+    from chattersyn.ui import terms_window
+
+    path = tmp_path / "settings.json"
+    enable_overlay(path)
+    settings = Settings(json.loads(path.read_text()))
+    assert settings.get(terms_window.AGREED_KEY) is True
 
 
 class _Chat(http.server.BaseHTTPRequestHandler):
