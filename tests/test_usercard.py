@@ -298,3 +298,69 @@ def test_no_delete_button_on_youtube_card(qapp):
     popup = UsercardPopup(Settings({}), _target(platform=Platform.YOUTUBE), [],
                           self_is_mod=True, delete_message_id="m-1")
     assert "Delete message" not in _labels(popup)
+
+
+# -- chat safety: Ignore and Report ------------------------------------------------------
+
+
+def _button(popup, *texts):
+    from PySide6.QtWidgets import QPushButton
+    return next((b for b in popup.findChildren(QPushButton) if b.text() in texts), None)
+
+
+def test_ignore_button_toggles_and_signals(qapp):
+    """AVF-1/AVF-2: "Ignore" asks to ignore and then reads "Unignore"; pressed again it
+    asks to unignore."""
+    popup = UsercardPopup(Settings({}), _target(), [])
+    asked = []
+    popup.ignore_toggled.connect(asked.append)
+    _button(popup, "Ignore").click()
+    assert asked == [True] and _button(popup, "Unignore") is not None
+    _button(popup, "Unignore").click()
+    assert asked == [True, False] and _button(popup, "Ignore") is not None
+
+
+def test_card_of_ignored_person_says_unignore(qapp):
+    popup = UsercardPopup(Settings({}), _target(), [], ignored=True)
+    assert _button(popup, "Unignore") is not None
+    popup.set_ignored(False)
+    assert _button(popup, "Ignore") is not None
+
+
+def test_ignore_waits_for_the_account_id(qapp):
+    """Ignores go by account id: a card opened from an @mention has none until the
+    Twitch lookup answers."""
+    popup = UsercardPopup(Settings({}), _target(user_id=""), [])
+    assert not _button(popup, "Ignore").isEnabled()
+    popup.set_user_id("123")
+    assert _button(popup, "Ignore").isEnabled() and popup.target.user_id == "123"
+
+
+def test_report_twitch_AVF_23(qapp, monkeypatch):
+    """AVF-23: Report… opens bob's Twitch page, and the card says how to report there."""
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
+    popup = UsercardPopup(Settings({}), _target(), [])
+    _button(popup, "Report…").click()
+    assert opened == ["https://www.twitch.tv/bob"]
+    texts = [label.text() for label in popup.findChildren(QLabel) if label.isVisibleTo(popup)]
+    assert "To report them, use the ⋮ menu on their Twitch channel page." in texts
+
+
+def test_report_youtube_AVF_24(qapp, monkeypatch):
+    """AVF-24: on a YouTube card Report… opens the channel page by its id."""
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
+    popup = UsercardPopup(Settings({}), _target(platform=Platform.YOUTUBE, user_id="UC123",
+                                                login="uc123"), [])
+    _button(popup, "Report…").click()
+    assert opened == ["https://www.youtube.com/channel/UC123"]
+    texts = [label.text() for label in popup.findChildren(QLabel) if label.isVisibleTo(popup)]
+    assert ("To report them, open About on their YouTube channel page and use its flag."
+            in texts)
+
+
+def test_own_card_has_no_ignore_or_report(qapp):
+    popup = UsercardPopup(Settings({}), _target(is_self=True), [])
+    assert _button(popup, "Ignore", "Unignore", "Report…") is None
+

@@ -9,25 +9,25 @@ name = "ChatterSyn"
 subtitle = "Twitch and YouTube chat in one"
 keywords = "live,stream,streamer,streaming,multistream,simulcast,moderation,mod,emotes,overlay,dashboard"
 description = '''
-ChatterSyn puts your Twitch and YouTube live chats in one window: both chats in one feed, and one input box that sends to both. It's made for streamers and moderators who go live on Twitch and YouTube at the same time.
+ChatterSyn puts your Twitch and YouTube live chats in one window: both chats in one feed, and one input box that sends to both (YouTube with your own Google Cloud client). It's made for streamers and moderators who go live on Twitch and YouTube at the same time.
 
 ONE FEED, ONE INPUT
 • Twitch and YouTube messages in one feed, each marked with its platform, or side by side in two columns.
-• Press Return to send to both chats, with a switch for each platform, character counters and built-in rate limits.
+• Press Return to send to both chats (YouTube with your own Google Cloud client), with a switch for each platform, character counters and built-in rate limits.
 • Open a tab for each channel you follow.
 
 YOUR STREAM TAB
-• Follows your own channel and joins your YouTube live chat as soon as you go live.
+• Follows your own Twitch channel, and joins your YouTube live chat as soon as you go live with your own Google Cloud client.
 • Live status and viewer counts for both platforms.
 
 DASHBOARD
-• Your stream's title and category on Twitch and YouTube, edited in place.
+• Your stream's title and category on Twitch, and on YouTube with your own Google Cloud client, edited in place.
 • Quick actions for Twitch: run an ad, add a marker, start a raid, Shield Mode and chat modes.
 • An activity feed of follows, subscriptions, gifts, raids, cheers, Super Chats and memberships.
 
 EMOTES AND MODERATION
 • Twitch, 7TV, BTTV and FFZ emotes, animated, with a picker and autocomplete.
-• Click a name for a user card with account details, recent messages and, where you moderate, ban, timeout and delete buttons.
+• Click a name for a user card with account details, recent messages and, where you moderate, ban, timeout and delete buttons (on YouTube, with your own Google Cloud client).
 • Moderation commands such as /ban, /timeout, /slow, /vip, /announce, /raid and /shoutout, with suggestions as you type.
 • Pinned messages, highlights and mentions, search, chat logs, custom commands and hotkeys.
 
@@ -37,8 +37,8 @@ CHAT ON STREAM
 NO ACCOUNT NEEDED TO READ
 Twitch chats can be read without signing in. Sign in to Twitch to send messages and moderate.
 
-YOUTUBE'S DAILY LIMIT
-YouTube features share one daily limit across everyone who uses ChatterSyn's built-in Google sign-in. If you reach it, or use YouTube all day, add your own YouTube Data API key or your own Google Cloud project in Settings → Accounts.
+YOUTUBE
+YouTube chats are read without signing in, within a daily limit shared by everyone who uses ChatterSyn from the App Store; your own YouTube Data API key avoids it. Sending messages, moderating and editing your stream on YouTube need your own Google Cloud client (Settings → Accounts).
 
 Dark and light themes. ChatterSyn collects no data: your sign-ins stay in your Mac's keychain, and your chats go only between your Mac and the services you use.
 

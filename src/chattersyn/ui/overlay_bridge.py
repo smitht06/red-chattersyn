@@ -43,6 +43,17 @@ class OverlayBridge:
                 signal.disconnect(slot)
         self._shown.clear()
 
+    def forget(self, messages: list[Message]) -> None:
+        """Take `messages` off the page (an ignored person's rows, removed from the
+        model): the ones it shows, by the id the page knows them under."""
+        gone = []
+        for msg in messages:
+            entry = self._shown.pop(id(msg), None)
+            if entry is not None and entry[0] is msg:
+                gone.append(entry[1])
+        if gone:
+            self._publish_remove(gone)
+
     def _on_rows_inserted(self, parent: QModelIndex, first: int, last: int) -> None:
         for row in range(first, last + 1):
             msg = self.model.message_at(row)

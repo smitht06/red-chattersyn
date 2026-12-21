@@ -165,9 +165,10 @@ team reviews it separately, which can take weeks. Fill in the placeholders in
 (choose the quota extension request in the form). Until Google grants more, everyone who
 uses the built-in sign-in shares the project's 10,000 units a day.
 
-### 8. After the verification: App Review
+### 8. After the verification
 
 When Google writes that the app is verified, the Verification Center shows its data
-access as verified, and the consent screen no longer warns. Then go on with the App
-Review steps in [docs/app-store-setup.md](app-store-setup.md): their first Submit for
-Review waits for this verification (step 16).
+access as verified, and the consent screen no longer warns. The Mac App Store version
+doesn't wait for it: it reads YouTube with its own built-in key and has no built-in
+sign-in, so its App Review steps in [docs/app-store-setup.md](app-store-setup.md)
+(steps 12 to 15) go on without this verification.

@@ -2,6 +2,7 @@
 # most widgets under test are never shown, but the dashboard tests show real
 # windows (the dock, the detached window).
 
+import contextlib
 import sys
 from pathlib import Path
 
@@ -94,3 +95,22 @@ def _delete_leftover_windows(qapp):
         if type(w).__name__ in ("MainWindow", "DetachedWindow"):
             w.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+@pytest.fixture
+def bridge_slot():
+    """Connect a slot to a bridge signal for one test: `bridge_slot(signal, fn)`.
+    The bridge lives for the whole run, so a slot a test leaves connected (a
+    lambda above all, which nothing else can disconnect) runs in every later
+    test that emits the signal. Disconnect them all after the test."""
+    connected = []
+
+    def connect(signal, slot):
+        signal.connect(slot)
+        connected.append((signal, slot))
+        return slot
+
+    yield connect
+    for signal, slot in connected:
+        with contextlib.suppress(RuntimeError, TypeError):
+            signal.disconnect(slot)

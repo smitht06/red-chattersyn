@@ -266,7 +266,8 @@ async def test_timeout_expiry_ungrays_rows(win, monkeypatch):
     """The DISABLED overlay clears when the timeout duration passes."""
     fired: list = []
     monkeypatch.setattr(
-        "chattersyn.ui.main_window.QTimer.singleShot", lambda ms, cb: fired.append(cb))
+        "chattersyn.ui.main_window.QTimer.singleShot",
+        lambda ms, *args: fired.append(args[-1]))
     clock = {"now": 0.0}
     monkeypatch.setattr(
         "chattersyn.services.moderation.time.monotonic", lambda: clock["now"])
@@ -287,7 +288,8 @@ async def test_timeout_expiry_skipped_when_newer_ban_active(win, monkeypatch):
     fires but must not un-gray the active ban's rows."""
     fired: list = []
     monkeypatch.setattr(
-        "chattersyn.ui.main_window.QTimer.singleShot", lambda ms, cb: fired.append(cb))
+        "chattersyn.ui.main_window.QTimer.singleShot",
+        lambda ms, *args: fired.append(args[-1]))
     clock = {"now": 0.0}
     monkeypatch.setattr(
         "chattersyn.services.moderation.time.monotonic", lambda: clock["now"])
@@ -427,7 +429,8 @@ async def test_timeout_expiry_fires_early_still_ungrays(win, monkeypatch):
     un-gray: the armed deadline, not the wall clock, decides."""
     fired: list = []
     monkeypatch.setattr(
-        "chattersyn.ui.main_window.QTimer.singleShot", lambda ms, cb: fired.append(cb))
+        "chattersyn.ui.main_window.QTimer.singleShot",
+        lambda ms, *args: fired.append(args[-1]))
     clock = {"now": 0.0}
     monkeypatch.setattr(
         "chattersyn.services.moderation.time.monotonic", lambda: clock["now"])
@@ -446,7 +449,8 @@ async def test_timeout_expiry_skipped_when_newer_timeout_active(win, monkeypatch
     not un-gray the active entry's rows."""
     fired: list = []
     monkeypatch.setattr(
-        "chattersyn.ui.main_window.QTimer.singleShot", lambda ms, cb: fired.append(cb))
+        "chattersyn.ui.main_window.QTimer.singleShot",
+        lambda ms, *args: fired.append(args[-1]))
     clock = {"now": 0.0}
     monkeypatch.setattr(
         "chattersyn.services.moderation.time.monotonic", lambda: clock["now"])
@@ -468,7 +472,8 @@ async def test_untimeout_schedules_no_timer(win, monkeypatch):
     """ban-duration=0 (untimeout) must not arm an expiry timer."""
     fired: list = []
     monkeypatch.setattr(
-        "chattersyn.ui.main_window.QTimer.singleShot", lambda ms, cb: fired.append(cb))
+        "chattersyn.ui.main_window.QTimer.singleShot",
+        lambda ms, *args: fired.append(args[-1]))
     win._on_bridge_event(ClearChat(channel="redcyberdragon29", user="Bob", duration=600))
     assert len(fired) == 1
     win._on_bridge_event(ClearChat(channel="redcyberdragon29", user="Bob", duration=0))
@@ -482,7 +487,8 @@ async def test_timeout_expiry_ungrays_when_entry_pruned_before_fire(win, monkeyp
     would return early and leave them grayed forever)."""
     fired: list = []
     monkeypatch.setattr(
-        "chattersyn.ui.main_window.QTimer.singleShot", lambda ms, cb: fired.append(cb))
+        "chattersyn.ui.main_window.QTimer.singleShot",
+        lambda ms, *args: fired.append(args[-1]))
     clock = {"now": 0.0}
     monkeypatch.setattr(
         "chattersyn.services.moderation.time.monotonic", lambda: clock["now"])
@@ -529,7 +535,7 @@ async def test_identity_retry_loops_until_resolved(win, monkeypatch):
             self.calls += 1
 
     win._youtube = FakeYt()
-    monkeypatch.setattr("chattersyn.ui.main_window.IDENTITY_RETRY_SECONDS", 0)
+    monkeypatch.setattr("chattersyn.ui.moderation_controller.IDENTITY_RETRY_SECONDS", 0)
     await win._retry_identity()
     assert win._youtube.calls == 2  # first failed, second resolved
 
@@ -697,7 +703,7 @@ async def test_twitch_auth_reconnect_failure_skips_connected_status(win, monkeyp
 
     win._twitch = FakeTwitch()
     monkeypatch.setattr(
-        "chattersyn.ui.main_window.QDesktopServices",
+        "chattersyn.ui.account_controller.QDesktopServices",
         types.SimpleNamespace(openUrl=lambda u: None))
     await win._run_twitch_auth()
     assert win.statusBar().currentMessage() != "Twitch account connected"
@@ -720,7 +726,7 @@ async def test_twitch_auth_reconnect_success_shows_connected_status(win, monkeyp
 
     win._twitch = FakeTwitch()
     monkeypatch.setattr(
-        "chattersyn.ui.main_window.QDesktopServices",
+        "chattersyn.ui.account_controller.QDesktopServices",
         types.SimpleNamespace(openUrl=lambda u: None))
     await win._run_twitch_auth()
     assert win.statusBar().currentMessage() == "Twitch account connected"
@@ -746,7 +752,7 @@ async def test_twitch_auth_failed_reconnect_never_claims_authenticated(win, monk
 
     win._twitch = FakeTwitch()
     monkeypatch.setattr(
-        "chattersyn.ui.main_window.QDesktopServices",
+        "chattersyn.ui.account_controller.QDesktopServices",
         types.SimpleNamespace(openUrl=lambda u: None))
     await win._run_twitch_auth()
     assert win.statusBar().currentMessage() != "twitch authenticated"

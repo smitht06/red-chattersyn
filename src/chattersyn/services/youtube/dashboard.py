@@ -1,10 +1,10 @@
-"""Texts and rules of the dashboard's YouTube section and of YouTube entries in
-the Activity feed (youtube-dashboard capability). No widgets: the controller
-formats times and passes them in."""
+"""Texts and rules of the dashboard's YouTube section (youtube-dashboard
+capability); YouTube entries in the Activity feed live in services/feed_text.py.
+No widgets: the controller formats times and passes them in."""
 
 from __future__ import annotations
 
-from chattersyn.models.message import Message
+from chattersyn.services.feed_text import count_text as _count
 
 from .service import WatchState
 
@@ -15,39 +15,6 @@ DEFAULT_LANGUAGE = "en"
 # stream is being checked again, waits for quota, or its chat went away, but
 # nothing says it stopped being live or scheduled.
 _KEEPS_EDITABLE = {WatchState.RESOLVING, WatchState.QUOTA_EXHAUSTED, WatchState.UNAVAILABLE}
-
-
-def _count(n: int, word: str) -> str:
-    return f"{n:,} {word}" if n == 1 else f"{n:,} {word}s"
-
-
-def _int(value) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return 0
-
-
-def feed_text(msg: Message) -> str | None:
-    """The Activity feed text of a YouTube chat item; None for items that get
-    no entry (chat, received gifted memberships, anything else)."""
-    extra = msg.extra
-    kind = extra.get("youtube_type", "")
-    if kind in ("superChatEvent", "superStickerEvent"):
-        amount = (extra.get("superchat") or {}).get("amountDisplayString", "")
-        what = "Super Chat" if kind == "superChatEvent" else "Super Sticker"
-        return f"sent a {what}: {amount}"
-    details = extra.get("membership") or {}
-    if kind == "newSponsorEvent":
-        if details.get("isUpgrade"):
-            level = details.get("memberLevelName") or ""
-            return f"upgraded membership to {level}" if level else "upgraded membership"
-        return "became a member"
-    if kind == "memberMilestoneChatEvent":
-        return f"member for {_count(_int(details.get('memberMonth')), 'month')}"
-    if kind == "membershipGiftingEvent":
-        return f"gifted {_count(_int(details.get('giftMembershipsCount')), 'membership')}"
-    return None
 
 
 def likes_text(n: int | None) -> str:

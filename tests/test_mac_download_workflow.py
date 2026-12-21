@@ -19,6 +19,7 @@ from test_appstore_workflow import (
     FAKE_OPENSSL,
     FAKE_SECURITY,
     TAG,
+    WORKFLOW,
     _job_header,
     _jobs,
     _run_script,
@@ -116,7 +117,7 @@ def test_cleanup_removes_every_file():
     cleanup = _named(CLEANUP)
     for name in written:
         assert f'"$RUNNER_TEMP/{name}"' in cleanup, name
-    assert 'security delete-keychain "$DEVID_KEYCHAIN"' in cleanup
+    assert 'security delete-keychain "$RUNNER_TEMP/developer-id.keychain-db"' in cleanup
 
 
 def test_cert_name_reads_the_developer_id_certificate(tmp_path, monkeypatch, capsys):
@@ -144,13 +145,14 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$url" ] && [ -n "$out" ] || exit 22
 name="${url##*/}"
+[ "$name" = "${FAKE_CURL_FAIL:-}" ] && exit 22
 echo "cert=${name%.cer}" > "$out"
 """
 P8 = "-----BEGIN PRIVATE KEY-----\nnot-a-real-key\n-----END PRIVATE KEY-----"
 P12_TEXT = "key=K9 cert=developer-id"
 
 
-def _keychain(tmp_path: Path) -> tuple[subprocess.CompletedProcess, Path]:
+def _keychain(tmp_path: Path, curl_fail: str = "") -> tuple[subprocess.CompletedProcess, Path]:
     if shutil.which("bash") is None or shutil.which("base64") is None:
         pytest.skip("needs bash and base64")
     tools, state, temp = tmp_path / "bin", tmp_path / "state", tmp_path / "runner_temp"
@@ -165,7 +167,8 @@ def _keychain(tmp_path: Path) -> tuple[subprocess.CompletedProcess, Path]:
     env = {"PATH": f"{tools}:/usr/bin:/bin", "HOME": str(tmp_path), "RUNNER_TEMP": str(temp),
            "GITHUB_ENV": str(tmp_path / "github_env"), "FAKE_STATE": str(state),
            "DEVELOPER_ID_CERT_P12": base64.b64encode(P12_TEXT.encode()).decode(),
-           "DEVELOPER_ID_CERT_PASSWORD": "devid-pw", "APPSTORE_API_KEY_P8": P8}
+           "DEVELOPER_ID_CERT_PASSWORD": "devid-pw", "APPSTORE_API_KEY_P8": P8,
+           "FAKE_CURL_FAIL": curl_fail}
     result = subprocess.run(["bash", "-e", str(script)], env=env, cwd=tmp_path, capture_output=True, text=True)
     return result, state
 
@@ -182,8 +185,8 @@ def test_keychain_step(tmp_path):
         "developer-id.p12", "DeveloperIDG2CA.cer", "DeveloperIDCA.cer"]
     assert "-f pkcs12 -P devid-pw -T /usr/bin/codesign" in imports[0]
     assert (state / "certs").read_text().split() == ["developer-id", "DeveloperIDG2CA", "DeveloperIDCA"]
-    assert "curl -fsSL https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer" in "\n".join(calls)
-    assert "curl -fsSL https://www.apple.com/certificateauthority/DeveloperIDCA.cer" in "\n".join(calls)
+    assert "curl -fsSL --retry 2 --retry-all-errors https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer" in "\n".join(calls)
+    assert "curl -fsSL --retry 2 --retry-all-errors https://www.apple.com/certificateauthority/DeveloperIDCA.cer" in "\n".join(calls)
     assert any(call.startswith("uv run python scripts/appstore_ci.py cert-name") and "P12_PASSWORD=devid-pw" in call
                for call in calls)
     github_env = (tmp_path / "github_env").read_text().splitlines()
@@ -214,3 +217,59 @@ def test_homebrew_hashes_the_remote_dmg():
     assert '"$RUNNER_TEMP/remote/chattersyn.dmg"' in homebrew
     assert "steps.dmg.outputs.ver" in homebrew and "steps.zip" not in homebrew
     assert ".zip" not in homebrew
+
+
+# -- app-store-view-only-and-fixes 7.2 ----------------------------------------------------
+
+
+def test_intermediate_downloads_retry_AVF_108():
+    """AVF-108: every download of an Apple intermediate retries a failed try."""
+    text = WORKFLOW.read_text(encoding="utf-8")
+    downloads = [line for line in text.splitlines() if "certificateauthority/" in line]
+    assert len(downloads) == 3
+    for line in downloads:
+        assert "curl -fsSL --retry 2 --retry-all-errors https://www.apple.com/certificateauthority/" in line
+
+
+def test_older_intermediate_optional_AVF_109(tmp_path):
+    """AVF-109: the older Developer ID intermediate gone → a notice, the step goes on."""
+    result, state = _keychain(tmp_path, curl_fail="DeveloperIDCA.cer")
+    assert result.returncode == 0, result.stderr
+    assert "::notice" in result.stdout and "DeveloperIDCA.cer" in result.stdout
+    assert (state / "certs").read_text().split() == ["developer-id", "DeveloperIDG2CA"]
+
+
+def test_g2_intermediate_still_required(tmp_path):
+    result, _ = _keychain(tmp_path, curl_fail="DeveloperIDG2CA.cer")
+    assert result.returncode != 0
+
+
+def _cleanup_calls(tmp_path: Path, step: str) -> list[str]:
+    tools, state = tmp_path / "bin", tmp_path / "state"
+    for folder in (tools, state):
+        folder.mkdir(exist_ok=True)
+    (tools / "security").write_text(FAKE_SECURITY)
+    (tools / "security").chmod(0o755)
+    script = tmp_path / "cleanup.sh"
+    script.write_text(_run_script(step))
+    env = {"PATH": f"{tools}:/usr/bin:/bin", "HOME": str(tmp_path), "RUNNER_TEMP": "/rt",
+           "FAKE_STATE": str(state)}  # no *KEYCHAIN variable: the keychain step failed early
+    result = subprocess.run(["bash", "-e", str(script)], env=env, cwd=tmp_path,
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    return (state / "calls").read_text().splitlines()
+
+
+def test_cleanup_deletes_keychain_by_path_AVF_110(tmp_path):
+    """AVF-110: each cleanup deletes its keychain by its fixed path, even when the
+    keychain step failed before handing the path on."""
+    if shutil.which("bash") is None:
+        pytest.skip("needs bash")
+    calls = _cleanup_calls(tmp_path, _named(CLEANUP))
+    assert "security delete-keychain /rt/developer-id.keychain-db" in calls
+    [appstore] = [s for s in _steps(_jobs()["app-store"]) if "Remove the keychain" in s]
+    (tmp_path / "a").mkdir()
+    calls = _cleanup_calls(tmp_path / "a", appstore)
+    assert "security delete-keychain /rt/appstore.keychain-db" in calls
+    for step in (_named(CLEANUP), appstore):
+        assert _step_if(step).startswith("always()")

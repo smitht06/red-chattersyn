@@ -396,6 +396,10 @@ class TwitchMapper:
         # NOTICE row (errors, command feedback) — the OBS overlay shows only these.
         extra: dict[str, Any] = {"msg_id": msg_id, "usernotice": True,
                                  "system_msg": system_msg}
+        # Who did it (the gifter of a gift, the raider of a raid): the author may be
+        # someone else or absent, and an ignore must still find the row.
+        if tags.get("user-id"):
+            extra["actor_id"] = tags["user-id"]
         if tags.get("room-id"):
             extra["room_id"] = tags["room-id"]
 

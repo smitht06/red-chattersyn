@@ -324,6 +324,29 @@ class Helix:
                 return logins
             params = {**params, "after": cursor}
 
+    # -- block list (chat safety; user:read/manage:blocked_users) -------------------------
+
+    async def blocked_users(self, broadcaster_id: str) -> list[dict]:
+        """Everyone `broadcaster_id` (the token's own user) has blocked, following
+        pagination.cursor to the end: user_id, user_login and display_name each."""
+        rows: list[dict] = []
+        params: dict = {"broadcaster_id": broadcaster_id, "first": 100}
+        while True:
+            data = await self._send("GET", "/users/blocks", params)
+            rows += [{key: str(row.get(key) or "") for key in
+                      ("user_id", "user_login", "display_name")}
+                     for row in data.get("data", []) if row.get("user_id")]
+            cursor = (data.get("pagination") or {}).get("cursor")
+            if not cursor:
+                return rows
+            params = {**params, "after": cursor}
+
+    async def block_user(self, target_user_id: str) -> None:
+        await self._write("PUT", "/users/blocks", {"target_user_id": target_user_id})
+
+    async def unblock_user(self, target_user_id: str) -> None:
+        await self._write("DELETE", "/users/blocks", {"target_user_id": target_user_id})
+
     async def list_moderators(self, broadcaster_id: str) -> list[str]:
         return await self._list_logins("/moderation/moderators", broadcaster_id)
 

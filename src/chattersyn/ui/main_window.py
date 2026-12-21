@@ -12,7 +12,7 @@ import asyncio
 import contextlib
 import datetime as dt
 import functools
-import json
+import inspect
 import logging
 import sys
 import time
@@ -20,13 +20,12 @@ from collections.abc import Callable
 from pathlib import Path
 
 import httpx
-from PySide6.QtCore import QEvent, QFile, QIODevice, QSettings, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QSettings, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractButton,
     QApplication,
     QDialog,
-    QFileDialog,
     QInputDialog,
     QMainWindow,
     QMessageBox,
@@ -40,11 +39,12 @@ from ..config.secrets import SecretsStore
 from ..config.settings import Settings
 from ..core.bus import bridge
 from ..core.tasks import spawn
-from ..core.text import TWITCH_MESSAGE_LIMIT, YOUTUBE_MESSAGE_LIMIT, link_runs
-from ..models.message import Author, Message, MessageFlags, Platform, TextRun
+from ..core.text import TWITCH_MESSAGE_LIMIT, YOUTUBE_MESSAGE_LIMIT
+from ..models.message import Author, Message, Platform
 from ..services import updates
 from ..services.autocomplete import build_candidates
 from ..services.chat_index import ChatIndex
+from ..services.chat_safety import ChatSafety
 from ..services.commands import (
     CommandContext,
     CommandController,
@@ -53,35 +53,33 @@ from ..services.commands import (
     load_user_commands,
 )
 from ..services.emojis import emoji_dataset
-from ..services.emotes.youtube_emoji import emote_runs
 from ..services.highlights import HighlightController
 from ..services.logger import ChatLogger
-from ..services.moderation import STACK_MAX_MESSAGES, STACK_WINDOW, ModerationState
-from ..services.overlay_server import OverlayServer, load_page
+from ..services.moderation import ModerationState
+from ..services.overlay_server import OverlayServer
 from ..services.send import SendCoordinator, SendResult, SendTargets
 from ..services.twitch import auth as twitch_auth
 from ..services.twitch.auth import (
     DEFAULT_TWITCH_CLIENT_ID,
-    LEVELS,
     MODERATION_SCOPE,
-    TwitchAuthError,
 )
-from ..services.twitch.mapper import ClearChat, ClearMsg, RoomState, UserState
+from ..services.twitch.mapper import ClearChat, UserState
 from ..services.twitch.mod_commands import HelixCommand
-from ..services.twitch.service import EXPIRED_MESSAGE, REJECTED_MESSAGE, TwitchService
-from ..services.youtube.auth import YouTubeAuthError
+from ..services.twitch.service import TwitchService
 from ..services.youtube.quota import Pool
 from ..services.youtube.resolver import MINE_TARGET
 from ..services.youtube.service import (
-    NO_ACCOUNT_HINT,
-    QuotaPoolState,
-    WatchState,
     YouTubeService,
     YoutubeState,
 )
 from . import (
+    account_controller,
+    bridge_router,
+    chat_safety_controller,
     dashboard_controller,
     eventsub_controller,
+    moderation_controller,
+    overlay_controller,
     pin_controller,
     quota_texts,
     theme,
@@ -107,43 +105,19 @@ from .usercard import UsercardPopup, UsercardTarget, recent_messages_for
 
 log = logging.getLogger(__name__)
 
-_PLATFORM_LABEL = {Platform.TWITCH: "Twitch", Platform.YOUTUBE: "YouTube"}
-IDENTITY_RETRY_SECONDS = 300.0  # pause between YouTube identity retry attempts
-TWITCH_LIVE_POLL_SECONDS = 60.0  # Helix streams poll cadence per joined channel
 
-
-def _chat_mode_text(state: dict) -> str:
-    """Compact chat-mode summary from a mapped ROOMSTATE (docs/m4.md)."""
-    parts = []
-    if state.get("subs_only"):
-        parts.append("subs-only")
-    if state.get("emote_only"):
-        parts.append("emote-only")
-    if state.get("r9k"):
-        parts.append("r9k")
-    if state.get("followers_only", -1) >= 0:
-        parts.append("followers-only")
-    if state.get("slow"):
-        parts.append(f"slow {state['slow']}s")
-    return " · ".join(parts)
-
-
-def _format_resume(resume_at: dt.datetime) -> str:
-    """A quota resume time (aware UTC from the service) as local "HH:MM"."""
-    return resume_at.astimezone().strftime("%H:%M")
-
-
-def _read_picked_file(path: str) -> str:
-    """The text of a file the user picked in a file dialog, read through QFile: in
-    the App Store build's sandbox, Qt hands the file panel's access over to its own
-    security-scoped file engine, and a plain Python read is refused (EPERM)."""
-    file = QFile(path)
-    if not file.open(QIODevice.OpenModeFlag.ReadOnly):
-        raise OSError(f"{file.errorString()}: {path}")
+async def _shutdown_step(name: str, step: Callable[[], object]) -> None:
+    """One step of MainWindow.shutdown: an error is logged, never raised, so the
+    remaining steps run (AVF-92)."""
     try:
-        return file.readAll().data().decode("utf-8")
-    finally:
-        file.close()
+        result = step()
+        if inspect.isawaitable(result):
+            await result
+    except Exception:
+        log.exception("Shutdown step failed: %s", name)
+
+_PLATFORM_LABEL = {Platform.TWITCH: "Twitch", Platform.YOUTUBE: "YouTube"}
+TWITCH_LIVE_POLL_SECONDS = 60.0  # Helix streams poll cadence per joined channel
 
 
 def _tab_title(twitch_channel: str, youtube_target: str) -> str:
@@ -166,6 +140,7 @@ class MainWindow(QMainWindow):
         self._qsettings = qsettings or QSettings()
         super().__init__()
         self._settings = settings
+        self._safety = ChatSafety(settings)  # ignore list + hidden words
         self._demo = demo
         self._tabs: list[Tab] = []
         self._streamer_tabs: list[Tab] = []  # Stream tabs: own Twitch + own live YouTube
@@ -246,6 +221,7 @@ class MainWindow(QMainWindow):
             # HIGHLIGHTED so rows first paint in the highlighted state.
             self._highlights = HighlightController(settings)
             self._highlights.set_identity_provider(self._twitch.self_author)
+            self._highlights.set_skip(chat_safety_controller.skip_predicate(self))
             self._highlights.start(self)
             self._highlights.highlighted.connect(self._on_highlighted)
             self._commands = CommandController(settings, load_user_commands(config_dir()))
@@ -325,74 +301,11 @@ class MainWindow(QMainWindow):
 
     # -- OBS browser source ----------------------------------------------------------
 
-    _OVERLAY_PAGE_KEYS = ("font_family", "font_size", "text_color", "background",
-                          "background_fills_source", "outline",
-                          "show_platform_icons", "show_badges", "show_emotes",
-                          "show_timestamps", "fade_seconds", "max_messages")
-
     async def _apply_overlay(self) -> None:
-        """Start, stop, move or restyle the browser source from the settings.
-        Runs one at a time: startup and a Settings OK can overlap."""
-        async with self._overlay_lock:
-            await self._apply_overlay_locked()
-
-    async def _apply_overlay_locked(self) -> None:
-        conf = self._settings.get("browser_source") or {}
-        if not conf.get("enabled"):
-            await self._stop_overlay()
-            self._overlay_status = "Off."
-            return
-        raw_port = conf.get("port", 17830)
-        try:
-            port = int(raw_port)
-            if not 0 <= port <= 65535:
-                raise ValueError(port)
-        except (TypeError, ValueError):  # a hand-edited settings.json
-            await self._stop_overlay()
-            self._overlay_status = f"Port {raw_port} can't be used — choose another."
-            return
-        if self._overlay is not None and port not in (0, self._overlay.port):
-            await self._stop_overlay()
-        if self._overlay is None:
-            try:
-                server = OverlayServer(port=port, page=load_page())
-                started = await server.start()
-            except (OSError, OverflowError) as exc:
-                log.warning("browser source could not start: %s", exc)
-                started = False
-            if not started:
-                self._overlay_status = f"Port {port} is in use — choose another."
-                return
-            self._overlay = server
-        self._overlay_status = "Running — add it in OBS as a Browser Source."
-        self._overlay.set_limits(max_messages=int(conf.get("max_messages", 50)),
-                                 fade_seconds=float(conf.get("fade_seconds", 30)))
-        self._overlay.set_config({key: conf.get(key) for key in self._OVERLAY_PAGE_KEYS})
-        self._bind_overlay()
+        return await overlay_controller.apply_overlay(self)
 
     async def _stop_overlay(self) -> None:
-        if self._overlay_bridge is not None:
-            self._overlay_bridge.detach()
-            self._overlay_bridge = None
-        server, self._overlay = self._overlay, None
-        if server is not None:
-            await server.stop()
-
-    def _bind_overlay(self) -> None:
-        """Feed the first Stream tab's chat to the running browser source."""
-        model = self._streamer_tabs[0].view.message_model if self._streamer_tabs else None
-        bridge_model = self._overlay_bridge.model if self._overlay_bridge is not None else None
-        if self._overlay is None or model is None:
-            if self._overlay_bridge is not None:
-                self._overlay_bridge.detach()
-                self._overlay_bridge = None
-            return
-        if bridge_model is model:
-            return
-        if self._overlay_bridge is not None:
-            self._overlay_bridge.detach()
-        self._overlay_bridge = OverlayBridge(
-            model, self._overlay.publish_message, self._overlay.publish_remove)
+        return await overlay_controller.stop_overlay(self)
 
     def _announce_settings_problem(self) -> None:
         """Settings.load recovered from a damaged settings.json: say so once."""
@@ -605,6 +518,10 @@ class MainWindow(QMainWindow):
             connect_youtube=None if self._demo else self._connect_youtube,
             disconnect_youtube=None if self._demo else self._disconnect_youtube_account,
             use_own_youtube_client=None if self._demo else self._use_own_youtube_client,
+            has_own_client=(not self._demo and self._youtube is not None
+                            and self._youtube.auth.has_own_client()),
+            stop_using_own_client=None if self._demo else self._stop_using_own_client,
+            chat_safety=self._safety,
             parent=self,
         )
         if page:  # a QAction's triggered(bool) may pass False here
@@ -614,7 +531,12 @@ class MainWindow(QMainWindow):
             accepted = dialog.exec() == QDialog.DialogCode.Accepted
         finally:
             self._settings_dialog = None
+            dialog.deleteLater()  # it belongs to the window: without this, every
+            # Settings ever opened stayed in memory until quitting (AVF-89)
         if accepted:
+            for person in dialog.removed_people():  # what the card's Unignore does
+                chat_safety_controller.unignore(self, person.platform, person.user_id)
+            self._safety.set_hidden_words(dialog.hidden_words())
             self._apply_settings()
 
     def _save_youtube_api_key(self, value: str) -> None:
@@ -716,6 +638,7 @@ class MainWindow(QMainWindow):
         # Tokens loaded without an auth_state: the dashboard re-reads its page.
         self._sync_dashboard_channel()
         eventsub_controller.on_account_changed(self)
+        spawn(chat_safety_controller.sync_block_list(self))
         if self._youtube is not None:
             try:
                 await self._youtube.start()
@@ -740,13 +663,15 @@ class MainWindow(QMainWindow):
 
     async def _update_loop(self) -> None:
         """Wait a moment after start-up, then check once a day (counted across
-        restarts through updates.last_check)."""
+        restarts through updates.last_check). Each wait lasts at most
+        WAKE_CHECK_SECONDS and _check_for_update re-reads the wall clock, so a
+        check that came due while the computer slept runs soon after waking."""
         await self._update_sleep(updates.START_DELAY)
         while True:
             await self._check_for_update()
             last = float(self._settings.get("updates.last_check", 0.0) or 0.0)
             wait = last + updates.CHECK_INTERVAL - self._update_clock()
-            await self._update_sleep(max(60.0, wait))
+            await self._update_sleep(min(updates.WAKE_CHECK_SECONDS, max(60.0, wait)))
 
     async def _check_for_update(self) -> None:
         if edition.is_app_store() or not self._settings.get("updates.check", True):
@@ -856,464 +781,81 @@ class MainWindow(QMainWindow):
         return " · ".join(parts) or "live"
 
     async def shutdown(self) -> None:
+        """Stop everything at quit. A step that fails is logged and the others still
+        run (AVF-92); the chat logger stops last, whatever happened before it, to
+        write the log's tail after the services have stopped."""
+        async def stop_overlay() -> None:
+            async with self._overlay_lock:  # an apply still running must not restart it
+                await self._stop_overlay()
+
+        steps: list[tuple[str, Callable[[], object]]] = []
         if self._update_task is not None:
-            self._update_task.cancel()
-        await self._stop_pin_checks()
-        async with self._overlay_lock:  # an apply still running must not restart it
-            await self._stop_overlay()
-        if self._send is not None:
-            await self._send.stop()
-        if self._youtube is not None:
-            await self._youtube.stop()
-        if self._twitch is not None:
-            await self._twitch.stop()
-        if self._logger is not None:
-            await self._logger.stop()  # last: drain tail lines after services stop
-        if self._highlights is not None:
-            self._highlights.stop()
-        if self._chat_index is not None:
-            self._chat_index.stop()
+            steps.append(("update check", self._update_task.cancel))
+        steps += [("pin checks", self._stop_pin_checks), ("browser source", stop_overlay)]
+        for name, service in (("sending", self._send), ("YouTube", self._youtube),
+                              ("Twitch", self._twitch)):
+            if service is not None:
+                steps.append((name, service.stop))
+        try:
+            for name, step in steps:
+                await _shutdown_step(name, step)
+        finally:
+            for name, part in (("chat log", self._logger), ("highlights", self._highlights),
+                               ("chat search", self._chat_index)):
+                if part is not None:
+                    await _shutdown_step(name, part.stop)
+
+    def flush_logs_now(self) -> None:
+        """Write the chat logs' queued lines now: the quit watchdog calls this from its
+        own thread just before it ends the process (AVF-91)."""
+        logger = self._logger
+        if logger is not None:
+            logger.flush_now()
 
     # -- bridge routing -----------------------------------------------------------------
 
     def _on_bridge_message(self, msg: Message) -> None:
-        if msg.platform is Platform.YOUTUBE:
-            if self._send is not None and self._send.note_echo(msg):
-                return  # our own send echoing back — optimistic row already shown
-            emotified = False
-            for tab in self._tabs:
-                if ((msg.channel_id and tab.youtube_live_chat_id == msg.channel_id)
-                        or msg.extra.get("watch_key") == tab.tab_key):
-                    if not emotified:
-                        # One shared Message per live chat: convert once,
-                        # scoped to the first matching tab's Twitch channel.
-                        self._render_youtube_emotes(msg, tab.twitch_channel)
-                        emotified = True
-                    tab.add_message(msg)  # several tabs may share one live chat
-            # Feed events once per message, for the stream's YouTube channel.
-            owner = next((t for t in self._tabs if t.youtube_channel_id
-                          and msg.channel_id and t.youtube_live_chat_id == msg.channel_id),
-                         None)
-            if owner is not None:
-                dashboard_controller.note_youtube_message(self, msg, owner.youtube_channel_id)
-            return
-        routed = False
-        show = eventsub_controller.shows_in_chat(self._settings, msg)
-        for tab in self._tabs:
-            if tab.twitch_channel == msg.channel_id:
-                if show:
-                    tab.add_message(msg)
-                routed = True
-        if routed:
-            dashboard_controller.note_message(self, msg)  # once, not per tab
-            if not show:
-                return  # a switched-off EventSub row: feed only, not chat
-            # "(N times)" stacking window: count rows since the last
-            # ClearChat row; a new post by the user restarts their stack.
-            # Counted once per inbound message — several tabs may share one
-            # channel, and counting per tab would close the window early.
-            self._msgs_since_clearchat[msg.channel_id] = (
-                self._msgs_since_clearchat.get(msg.channel_id, 0) + 1)
-            if msg.author is not None:
-                self._moderation.clear_stack(msg.channel_id, msg.author.login)
+        return bridge_router.on_bridge_message(self, msg)
 
     def _render_youtube_emotes(self, msg: Message, twitch_channel: str) -> None:
-        """Show known emote names in a YouTube chat row as images (ChatterSyn
-        only — youtube.com shows the text). Plain chat rows only: system
-        rows and already-structured runs are left as they are."""
-        if msg.is_system or msg.runs != [TextRun(msg.plain)]:
-            return
-        registry = self._twitch.registry if self._twitch is not None else None
-        runs = emote_runs(msg.plain, registry, twitch_channel or None)
-        # Then links (chat-display): plain text pieces get http(s)/www. links.
-        linked: list = []
-        for run in runs:
-            if isinstance(run, TextRun) and not run.link:
-                linked.extend(link_runs(run.text))
-            else:
-                linked.append(run)
-        if linked != [TextRun(msg.plain)]:
-            msg.runs = linked
+        return bridge_router.render_youtube_emotes(self, msg, twitch_channel)
 
     def _on_bridge_event(self, event) -> None:
-        if isinstance(event, ClearChat):
-            if event.user is None:
-                # Full clear: rows stay visible but grayed (docs/m4.md
-                # "disable all") — scrollback survives for search/copy.
-                # The clear starts a new epoch: break every "(N times)"
-                # stack and the 20-message window so a later timeout folds
-                # below the clear marker, not onto the pre-clear row.
-                self._msgs_since_clearchat[event.channel] = 0
-                self._moderation.clear_stacks_for_channel(event.channel)
-                for tab in self._tabs:
-                    if tab.twitch_channel != event.channel:
-                        continue
-                    tab.view.message_model.update_flags_for_channel(
-                        event.channel, MessageFlags.DISABLED, True)
-                    tab.add_message(Message.system(
-                        Platform.TWITCH, event.channel,
-                        "Chat has been cleared by a moderator."))
-                return
-            # Bookkeeping runs ONCE per event — several tabs may share the
-            # channel, and per-tab runs would inflate stack counts and the
-            # 20-message window.
-            since = self._msgs_since_clearchat.get(event.channel, 0)
-            self._msgs_since_clearchat[event.channel] = 0
-            login = event.user.lower()
-            if event.duration == 0:
-                # /untimeout arrives as a ban-duration=0 ClearChat: un-gray,
-                # no stack entry, no "(N times)" inflation.
-                self._moderation.clear_disabled(event.channel, login)
-                self._moderation.clear_stack(event.channel, login)
-                for tab in self._tabs:
-                    if tab.twitch_channel != event.channel:
-                        continue
-                    tab.view.message_model.update_flags_for_user(
-                        event.channel, login, MessageFlags.DISABLED, False)
-                    tab.add_message(Message.system(
-                        Platform.TWITCH, event.channel, f"{event.user} was unbanned."))
-                return
-            if not self._clearchat_stackable(event.channel, login, since):
-                self._moderation.clear_stack(event.channel, login)
-            count = self._moderation.note_clearchat(
-                event.channel, login, event.duration)
-            for tab in self._tabs:
-                if tab.twitch_channel != event.channel:
-                    continue
-                # The user's rows stay visible but grayed (disabled overlay).
-                tab.view.message_model.update_flags_for_user(
-                    event.channel, login, MessageFlags.DISABLED, True)
-                if count > 1:
-                    row_id = self._clearchat_rows.get(
-                        (tab.tab_key, event.channel, login))
-                    if row_id is not None and tab.view.message_model.update_message(
-                            row_id, functools.partial(
-                                self._restack_clearchat, event=event, count=count)):
-                        continue  # stacked "(N times)" onto the existing row
-                msg = self._clearchat_row(tab, event, count)
-                tab.add_message(msg)
-                self._clearchat_rows[(tab.tab_key, event.channel, login)] = msg.id
-            if event.duration is not None and event.duration > 0:
-                # The timeout expires on its own: un-gray then. The timer is
-                # armed with the deadline it corresponds to — coarse timers
-                # fire up to ~5% early, and comparing against the wall clock
-                # at fire time would misread an early fire as "a newer ban
-                # is active" and never un-gray.
-                deadline = self._moderation.disabled_until(event.channel, login)
-                QTimer.singleShot(
-                    event.duration * 1000,
-                    functools.partial(self._expire_disable, event.channel, login, deadline))
-        elif isinstance(event, ClearMsg):
-            for tab in self._tabs:
-                if tab.twitch_channel == event.channel:
-                    tab.view.message_model.mark_deleted(event.target_msg_id)
-        elif isinstance(event, UserState):
-            self._on_user_state(event)
-        elif isinstance(event, RoomState):
-            # Chat-mode indicator (docs/m4.md: ROOMSTATE-driven menu; YouTube
-            # exposes no in-feed chat-mode signal, so Twitch-only). The last
-            # label is cached so tabs added later (same channel, no fresh
-            # ROOMSTATE — the IRC join is a no-op) replay it immediately.
-            # A partial ROOMSTATE carries only the changed mode: merge it.
-            merged = self._roomstate.setdefault(event.channel, {})
-            merged.update(event.state)
-            text = _chat_mode_text(merged)
-            self._roomstate_text[event.channel] = text
-            for tab in self._tabs:
-                if tab.twitch_channel == event.channel:
-                    tab.header.set_chat_modes(text)
-            dashboard_controller.on_roomstate(self, event.channel)
-        elif isinstance(event, YoutubeState):
-            self._on_youtube_state(event)
-        elif isinstance(event, QuotaPoolState):
-            self._on_quota_pool_state(event)
+        return bridge_router.on_bridge_event(self, event)
 
     def _expire_disable(self, channel: str, login: str, deadline: float | None) -> None:
-        """A timeout's duration has passed: un-gray the user's rows.
-        `deadline` is the entry value this timer was armed for — if a newer
-        timeout/ban replaced it (or an untimeout cleared it), leave the rows
-        alone. A missing entry means it was pruned as expired by an
-        is_disabled/disabled_logins call: nothing newer is active, so the
-        rows must still un-gray."""
-        if self._moderation.disabled_until(channel, login) != deadline:
-            if self._moderation.is_disabled(channel, login):
-                return
-        else:
-            self._moderation.clear_disabled(channel, login)
-        for tab in self._tabs:
-            if tab.twitch_channel == channel:
-                tab.view.message_model.update_flags_for_user(
-                    channel, login, MessageFlags.DISABLED, False)
-
-    def _clearchat_row(self, tab: Tab, event: ClearChat, count: int) -> Message:
-        """The "(N times)"-stackable system row for a timeout/ban."""
-        what = ("permanently banned" if event.duration is None
-                else f"timed out for {event.duration}s")
-        times = f" ({count} times)" if count > 1 else ""
-        return Message.system(
-            Platform.TWITCH, event.channel,
-            f"{event.user} was {what}.{times}",
-            extra={"clearchat_user": event.user.lower()})
+        return bridge_router.expire_disable(self, channel, login, deadline)
 
     @staticmethod
     def _restack_clearchat(m: Message, event: ClearChat, count: int) -> None:
-        what = ("permanently banned" if event.duration is None
-                else f"timed out for {event.duration}s")
-        m.plain = f"{event.user} was {what}. ({count} times)"
-        m.runs = [TextRun(m.plain)]
-        m.extra["clearchat_user"] = event.user.lower()
-
-    def _clearchat_stackable(self, channel: str, login: str, since: int) -> bool:
-        """True when a new ClearChat folds onto the previous row (5s /
-        20-message window; docs/m4.md). `since` is the message count before
-        this ClearChat."""
-        last = self._moderation.last_clearchat(channel, login)
-        if last is None:
-            return False
-        if time.monotonic() - last > STACK_WINDOW:
-            return False
-        return since <= STACK_MAX_MESSAGES
+        return bridge_router.restack_clearchat(m, event, count)
 
     def _on_user_state(self, event: UserState) -> None:
-        """USERSTATE: per-channel mod rights for the connected account."""
-        channel = event.channel.lstrip("#").lower()
-        self._moderation.set_twitch_mod(channel, event.mod)
-        self._moderation.note_twitch_self_badges(channel, event.badges)
-        author = self._twitch.self_author() if self._twitch is not None else None
-        if author is not None:
-            self._moderation.set_self_identity(author.name)
-        dashboard_controller.on_user_state(self, channel)
-        eventsub_controller.sync(self)  # moderator status may have changed
+        return bridge_router.on_user_state(self, event)
 
     def _on_youtube_state(self, event: YoutubeState) -> None:
-        tab = self._tab_by_key(event.watch_key)
-        if tab is None:
-            return
-        if event.live_chat_id:
-            tab.youtube_live_chat_id = event.live_chat_id
-        if event.video_id:
-            tab.youtube_video_id = event.video_id
-        if event.channel_id:
-            tab.youtube_channel_id = event.channel_id
-        youtube_dashboard_controller.on_state(self, tab, event)
-        state = event.state
-        if state is WatchState.LIVE:
-            if self._youtube is not None and event.live_chat_id and event.channel_id:
-                if self._youtube.self_channel_id():
-                    # Ownership known: record it (user card mod actions).
-                    self._moderation.set_youtube_owner(
-                        event.live_chat_id,
-                        self._youtube.owns_channel(event.channel_id))
-                elif self._youtube.tokens is not None:
-                    # Identity unknown (its startup fetch failed): retry it.
-                    # The event gate fires at most once per 5 minutes and
-                    # never while a retry loop is running; the loop itself
-                    # keeps retrying until the identity resolves — a stable
-                    # reader connection emits no further LIVE events to
-                    # re-trigger on.
-                    now = time.monotonic()
-                    if (now - self._identity_retry_at > 300
-                            and (self._identity_retry_task is None
-                                 or self._identity_retry_task.done())):
-                        self._identity_retry_at = now
-                        self._identity_retry_task = asyncio.ensure_future(
-                            self._retry_identity())
-            tab.set_youtube(event.title or tab.youtube_title, live=True)
-            tab.header.set_viewer_count(Platform.YOUTUBE, event.viewers or 0)
-            # Stats come from the initial resolution and the ~120 s refresh
-            # (service _stats_loop); parts present at the time are shown.
-            tab.set_youtube_status(self._format_stream_status(
-                event.channel_title or "", event.viewers or 0,
-                event.started_at.isoformat() if event.started_at else "") or "live")
-            # Reads continuing (the key pool) must not re-enable sends while
-            # the shared pool they bill against is used up.
-            if self._shared_pool_resume_at is None:
-                tab.header.set_youtube_send_enabled(True)
-        elif state is WatchState.UPCOMING:
-            tab.set_youtube(event.title or tab.youtube_title, live=False)
-            tab.header.set_viewer_count(Platform.YOUTUBE, None)
-            tab.set_youtube_status("upcoming — connecting when the stream starts")
-        elif state is WatchState.OFFLINE:
-            tab.set_youtube(event.title or tab.youtube_title, live=False)
-            tab.header.set_viewer_count(Platform.YOUTUBE, None)
-            # offlineAt: the header keeps "offline since HH:MM" until it goes
-            # live again (the resolver re-checks periodically).
-            tab.set_youtube_status(
-                "offline — connecting when the stream starts"
-                f" · offline since {dt.datetime.now():%H:%M}")
-        elif state is WatchState.ENDED:
-            tab.set_youtube(event.title or tab.youtube_title, live=False)
-            tab.header.set_viewer_count(Platform.YOUTUBE, None)
-            tab.set_youtube_status(f"stream ended · offline since {dt.datetime.now():%H:%M}")
-        elif state is WatchState.UNAVAILABLE:
-            tab.set_youtube_status("chat unavailable")
-            if event.detail:
-                tab.add_message(Message.system(
-                    Platform.YOUTUBE, event.live_chat_id or "",
-                    f"YouTube chat unavailable: {event.detail}",
-                    extra={"watch_key": tab.tab_key}))
-        elif state is WatchState.QUOTA_EXHAUSTED:
-            # Only this tab's READS wait. The send toggle follows the shared
-            # pool alone (QuotaPoolState), since sends always use the sign-in.
-            if event.resume_at is None:
-                tab.set_youtube_status("YouTube quota used up")
-            else:
-                tab.set_youtube_status(quota_texts.status_text(
-                    _format_resume(event.resume_at), shared=event.shared_limit))
-                self._add_quota_row(tab, event.quota_pool, event.resume_at,
-                                    event.shared_limit)
-        elif state is WatchState.AUTH_REQUIRED:
-            tab.set_youtube_status("YouTube auth required")
-            tab.header.set_youtube_send_enabled(
-                False, "Connect a Google account (Settings → Accounts) to send")
-        elif state is WatchState.NOT_FOUND:
-            tab.set_youtube("—", live=False)
-            tab.set_youtube_status("not found — check the URL/handle")
-        elif state is WatchState.RESOLVING:
-            tab.set_youtube_status("resolving…")
-        if (state in (WatchState.UPCOMING, WatchState.OFFLINE, WatchState.ENDED,
-                      WatchState.UNAVAILABLE, WatchState.NOT_FOUND)
-                and tab.youtube_live_chat_id):
-            # Every non-live resolution state means the old live chat is
-            # gone: drop the dead id, its ownership entry and the ban-id
-            # memory so Ban/Unban/Hide stop targeting it (and user cards
-            # stop offering them during the re-resolve gap). NOT_FOUND/OFFLINE/
-            # UPCOMING are normally unreachable with a live id (ENDED/
-            # UNAVAILABLE always precede them) but guard the exception
-            # bypass in the watch loop. QUOTA_EXHAUSTED/AUTH_REQUIRED keep
-            # the id — the chat is still alive, just unwatchable.
-            self._moderation.forget_youtube_chat(tab.youtube_live_chat_id)
-            tab.youtube_live_chat_id = ""
+        return bridge_router.on_youtube_state(self, event)
 
-    def _quota_block_reason(self) -> str:
-        resume_at = self._shared_pool_resume_at
-        if resume_at is None:
-            return ""
-        return quota_texts.block_reason(_format_resume(resume_at),
-                                        shared=self._shared_pool_limit)
+    def _on_connection_state(self, info: dict) -> None:
+        return bridge_router.on_connection_state(self, info)
 
-    def _add_quota_row(self, tab: Tab, pool: Pool | None, resume_at: dt.datetime,
-                       shared_limit: bool) -> None:
-        """One quota row per tab per run-out of `pool`, however often the tab
-        learns of it; the next one is due after that pool's reset."""
-        shown = self._quota_rows.setdefault(tab.tab_key, set())
-        if pool in shown:
-            return
-        shown.add(pool)
-        tab.add_message(quota_texts.quota_row(
-            tab.youtube_live_chat_id or "", _format_resume(resume_at),
-            shared_limit=shared_limit, watch_key=tab.tab_key))
-
-    def _on_quota_pool_state(self, event: QuotaPoolState) -> None:
-        """The shared pool ran out (block every tab's YouTube send toggle; under
-        the built-in client every YouTube tab gets the shared-limit row) or is
-        usable again (unblock; the header restores the earlier on/off). A pool
-        usable again makes its next run-out's rows due."""
-        if event.resume_at is None:
-            for shown in self._quota_rows.values():
-                shown.discard(event.pool)
-        if event.pool is not Pool.SHARED:
-            return  # key-pool reads never block sends
-        self._shared_pool_resume_at = event.resume_at
-        self._shared_pool_limit = event.resume_at is not None and event.shared_limit
-        for tab in self._tabs:
-            if event.resume_at is None:
-                tab.header.set_youtube_send_enabled(True)
-                continue
-            tab.header.set_youtube_send_enabled(False, self._quota_block_reason())
-            if self._shared_pool_limit and tab.youtube_target:
-                # Tabs reading with the user's API key get it too: their sends wait.
-                self._add_quota_row(tab, Pool.SHARED, event.resume_at, True)
+    def _on_auth_state(self, platform: str, ok: bool, detail: str) -> None:
+        return bridge_router.on_auth_state(self, platform, ok, detail)
 
     # -- moderation rights (user card mod actions) ------------------------------------
 
     def _refresh_youtube_ownership(self) -> None:
-        """Re-run the owner check once the connected identity is known
-        (identity loads after a LIVE event when connecting mid-stream)."""
-        if self._youtube is None or not self._youtube.self_channel_id():
-            return
-        for tab in self._tabs:
-            if tab.youtube_live_chat_id and tab.youtube_channel_id:
-                self._moderation.set_youtube_owner(
-                    tab.youtube_live_chat_id,
-                    self._youtube.owns_channel(tab.youtube_channel_id))
-        youtube_dashboard_controller.on_identity_changed(self)  # own stream: editable now
+        return moderation_controller.refresh_youtube_ownership(self)
 
     async def _retry_identity(self) -> None:
-        """Identity fetch failed at startup: retry until it resolves (or the
-        account signs out), re-checking ownership for every live tab after
-        each attempt. LIVE events won't re-trigger on a stable reader
-        connection, so the loop owns its cadence."""
-        if self._youtube is None:
-            return
-        while self._youtube.tokens is not None:
-            await self._youtube.load_identity()
-            self._refresh_youtube_ownership()
-            if self._youtube.self_channel_id():
-                return
-            await asyncio.sleep(IDENTITY_RETRY_SECONDS)
+        return await moderation_controller.retry_identity(self)
+
+    def _on_delete_requested(self, tab: Tab, msg: Message) -> None:
+        return moderation_controller.on_delete_requested(self, tab, msg)
 
     def _on_side_by_side_toggled(self, tab: Tab, enabled: bool) -> None:
         tab.set_side_by_side(enabled)
         self._save_tabs()
-
-    async def _yt_ban(self, tab: Tab, channel_id: str, duration: int = 0) -> None:
-        """liveChatBans.insert (permanent, or `duration` seconds). The ban id
-        comes back in the insert response and is remembered for Unban; the
-        live chat itself emits the ban event, so only failures add a row."""
-        assert self._youtube is not None
-        lcid = tab.youtube_live_chat_id
-        if not lcid:
-            self._yt_note(tab, "no live chat connected — ban not sent")
-            return
-        try:
-            resp = await self._youtube.api.live_chat_ban(lcid, channel_id, duration=duration)
-        except Exception as exc:
-            self._yt_note(tab, f"YouTube ban failed: {exc}")
-            return
-        ban_id = resp.get("id") if isinstance(resp, dict) else None
-        if ban_id:
-            self._moderation.remember_youtube_ban(lcid, channel_id, ban_id)
-
-    async def _yt_unban(self, tab: Tab, channel_id: str, name: str) -> None:
-        """liveChatBans.delete with the remembered ban id."""
-        assert self._youtube is not None
-        lcid = tab.youtube_live_chat_id
-        if not lcid:
-            self._yt_note(tab, "no live chat connected — unban not sent")
-            return
-        ban_id = self._moderation.youtube_ban_id(lcid, channel_id)
-        if ban_id is None:
-            self._yt_note(tab, f"no ban recorded for {name}")
-            return
-        try:
-            await self._youtube.api.live_chat_unban(ban_id)
-        except Exception as exc:
-            self._yt_note(tab, f"YouTube unban failed: {exc}")
-            return
-        self._moderation.clear_youtube_ban(lcid, channel_id)
-        self._yt_note(tab, f"unbanned {name}")
-
-    def _yt_hide_user(self, tab: Tab, channel_id: str, login: str, name: str) -> None:
-        """Local hide ('delete'): gray the user's rows without a server call."""
-        rows = tab.view.message_model.update_flags_for_user(
-            channel_id, login, MessageFlags.DISABLED, True)
-        self._yt_note(tab, f"You hid {name}'s messages ({rows} row{'s' if rows != 1 else ''})")
-
-    def _yt_note(self, tab: Tab, text: str) -> None:
-        tab.add_message(Message.system(
-            Platform.YOUTUBE, tab.youtube_live_chat_id or "",
-            text, extra={"watch_key": tab.tab_key}))
-
-    def _on_delete_requested(self, tab: Tab, msg: Message) -> None:
-        """'Moderate' > Delete message: YouTube = local hide of the one row;
-        Twitch runs /delete <id> (same scope check, failure row, Helix call)."""
-        if msg.platform is Platform.YOUTUBE:
-            tab.view.message_model.update_message(
-                msg.id, lambda m: setattr(m, "flags", m.flags | MessageFlags.DISABLED))
-            return
-        if msg.id:
-            self._run_command(tab, f"/delete {msg.id}")
 
     def _on_pin_requested(self, tab: Tab, msg: Message, duration=None) -> None:
         spawn(pin_controller.pin(self, tab, msg, duration))
@@ -1331,72 +873,6 @@ class MainWindow(QMainWindow):
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
-
-    def _on_connection_state(self, info: dict) -> None:
-        """Twitch reachability (bridge.connection_state). "unreachable" repeats
-        on every failed attempt, so it only re-shows the one status text."""
-        if info.get("platform") != "twitch":
-            return
-        self._update_welcome()
-        state, detail = info.get("state"), info.get("detail")
-        if state == "unreachable":
-            self._twitch_retrying = True
-            self.statusBar().showMessage("Twitch: can't reach Twitch — retrying…")
-        elif state == "connected" and detail == "signed_in":
-            if self._twitch_retrying:
-                self.statusBar().showMessage("Twitch connected")
-            self._twitch_retrying = False
-            self._twitch_auth_problem = ""
-        elif state == "connected" and detail == "anonymous" and self._twitch_retrying:
-            # A read-only connection is back too. An announced rejection has
-            # already cleared the flag, so its text stays.
-            self.statusBar().showMessage(
-                "Twitch connected (read-only — connect an account to send)", 8000)
-            self._twitch_retrying = False
-
-    def _on_auth_state(self, platform: str, ok: bool, detail: str) -> None:
-        self._update_welcome()
-        if ok:
-            self.statusBar().showMessage(f"{platform} authenticated", 5000)
-            if platform == "twitch":
-                self._twitch_auth_problem = ""
-                self._bind_streamer_tabs()
-                dashboard_controller.on_account_changed(self)
-                eventsub_controller.on_account_changed(self)
-            elif platform == "youtube":
-                if self._shared_pool_resume_at is None:
-                    for tab in self._tabs:
-                        tab.header.set_youtube_send_enabled(True)
-                # Fresh tokens apply immediately instead of after the
-                # 60-120 s poll sleep of the existing watch loop.
-                self._rewatch_streamer_tabs()
-                youtube_dashboard_controller.on_account_changed(self)
-            self._update_settings_account_row(platform)
-            return
-        text = detail if detail == NO_ACCOUNT_HINT else f"{platform}: {detail}"
-        if platform == "twitch":
-            self._twitch_retrying = False
-            # Only the announced sign-in messages go to the Settings account
-            # row; sign-out and failed Connect flows keep today's row.
-            if detail in (EXPIRED_MESSAGE, REJECTED_MESSAGE):
-                self._twitch_auth_problem = detail
-            if detail.startswith("Twitch"):
-                text = detail  # the new texts already name Twitch
-            dashboard_controller.on_account_changed(self)
-            eventsub_controller.on_account_changed(self)
-        self.statusBar().showMessage(text)
-        if platform == "youtube":
-            # The service cleared the identity — drop every recorded
-            # ownership entry or user cards would keep offering mod actions.
-            self._moderation.clear_youtube_ownership()
-            for tab in self._tabs:
-                tab.header.set_youtube_send_enabled(False, detail)
-            youtube_dashboard_controller.on_account_changed(self)
-        for tab in self._tabs:
-            tab.add_message(Message.system(
-                Platform.TWITCH if platform == "twitch" else Platform.SYSTEM,
-                tab.twitch_channel, text))
-        self._update_settings_account_row(platform)
 
     # -- send path ------------------------------------------------------------------------
 
@@ -1633,7 +1109,8 @@ class MainWindow(QMainWindow):
         tokens = getattr(twitch, "tokens", None)
         current = list(getattr(tokens, "scopes", None) or [])
         spawn(self._run_twitch_auth(
-            twitch_auth.grant_scopes(scope, current), grant=(tab, command)))
+            twitch_auth.grant_scopes(scope, current), grant=(tab, command),
+            block_target=twitch_permissions.grant_target(url)))
 
     def _command_context(self, tab: Tab) -> CommandContext:
         author = self._twitch.self_author() if self._twitch is not None else None
@@ -1726,7 +1203,7 @@ class MainWindow(QMainWindow):
                 # for the shared quota: say when it comes back.
                 tab.add_message(Message.system(
                     Platform.YOUTUBE, tab.youtube_live_chat_id,
-                    self._quota_block_reason(),
+                    bridge_router.quota_block_reason(self),
                     extra={"watch_key": tab.tab_key}))
                 return
             tab.add_message(Message.system(
@@ -1746,6 +1223,10 @@ class MainWindow(QMainWindow):
             reply_parent_login=reply_parent_login)
         for msg in optimistic.values():
             tab.add_message(msg)
+            # Twitch never echoes own messages, so log them here (AVF-106); a
+            # YouTube send reaches the log through its echo on the bridge.
+            if self._logger is not None and msg.platform is Platform.TWITCH:
+                self._logger.log_row(msg)
 
     def _on_send_result(self, result: SendResult) -> None:
         tab = self._tab_by_key(result.tab_key)
@@ -1811,124 +1292,39 @@ class MainWindow(QMainWindow):
         QMessageBox.warning runs a nested event loop: inside a coroutine, that loop
         resumes other tasks while this one is still running, asyncio refuses them
         ("Cannot enter into task"), they never run again, and quitting then waits
-        for them forever (MAS-74). An open modal dialog (Settings) owns the box:
-        owned by the main window, it opened behind Settings and blocked it."""
-        parent = QApplication.activeModalWidget() or self
+        for them forever (MAS-74). An open Settings owns the box: owned by the main
+        window, it opened behind Settings and blocked it. Never a short-lived dialog
+        such as a file picker: Qt deletes those when they close, and the box went
+        with them (AVF-88)."""
+        settings = self._settings_dialog
+        parent = settings if settings is not None and settings.isVisible() else self
         box = QMessageBox(QMessageBox.Icon.Warning, title, text,
                           QMessageBox.StandardButton.Ok, parent)
         box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         box.open()
 
     def _connect_youtube(self) -> bool:
-        """Every Connect YouTube (File menu, welcome panel, Dashboard, Settings).
-        True when a Google sign-in started."""
-        if self._youtube is None:
-            return False
-        if not self._youtube.auth.configured():
-            # No client at all (a build without the built-in client): ask for the
-            # user's own client_secrets.json.
-            return bool(self._use_own_youtube_client())
-        spawn(self._run_youtube_auth(None))
-        return True
+        return account_controller.connect_youtube(self)
 
     def _use_own_youtube_client(self) -> bool:
-        """Pick a client_secrets.json and sign in with it; True when one was picked."""
-        if self._youtube is None:
-            return False
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Select client_secrets.json", "", "JSON files (*.json)")
-        if not path:
-            return False
-        spawn(self._run_youtube_auth(path))
-        return True
+        return account_controller.use_own_youtube_client(self)
+
+    def _stop_using_own_client(self) -> None:
+        return account_controller.stop_using_own_client(self)
 
     async def _run_youtube_auth(self, path: str | None) -> None:
-        """Google sign-in in the browser; ``path`` first loads the user's own
-        client_secrets.json, None uses the configured (usually built-in) client."""
-        assert self._youtube is not None
-        try:
-            if path is not None:
-                self._youtube.auth.set_client_secrets(json.loads(_read_picked_file(path)))
-            auth_url = await self._youtube.auth.begin_flow()
-        except (YouTubeAuthError, OSError, json.JSONDecodeError) as exc:
-            what = "load client_secrets.json" if path is not None else "start Google sign-in"
-            self._warn("YouTube", f"Could not {what}:\n{exc}")
-            return
-        QDesktopServices.openUrl(QUrl(auth_url))
-        self.statusBar().showMessage("Complete sign-in in your browser…")
-        ok = await self._youtube.auth.wait_for_code()
-        self._youtube.tokens = await self._youtube.auth.ensure_valid()
-        if not ok or self._youtube.tokens is None:
-            bridge.auth_state.emit("youtube", False, "sign-in failed or timed out")
-            return
-        bridge.auth_state.emit("youtube", True, "connected")
-        # A shared-quota wait that belongs to another Google client ends now.
-        self._youtube.sign_in_completed()
-        await self._youtube.load_identity()
-        self._refresh_youtube_ownership()
-        self.statusBar().showMessage("YouTube account connected", 5000)
-
-    # -- Twitch account ---------------------------------------------------------------------
+        return await account_controller.run_youtube_auth(self, path)
 
     def _connect_twitch(self) -> bool:
-        """Ask which permission level to sign in with, then start sign-in.
-        False when there is no Twitch service or the chooser was cancelled."""
-        if self._twitch is None:
-            return False
-        level = twitch_permissions.choose_level(self)
-        if level is None:
-            return False
-        spawn(self._run_twitch_auth(LEVELS[level]))
-        return True
+        return account_controller.connect_twitch(self)
 
     async def _run_twitch_auth(self, scopes: list[str] | None = None,
                                grant: tuple[Tab, str] | None = None,
-                               from_dashboard: bool = False) -> None:
-        """Twitch sign-in in the browser asking for `scopes` (None = every
-        permission). `grant` is (tab, command) when a chat row's "Grant permission"
-        started it; `from_dashboard` when the dashboard's did (no chat row at all)."""
-        assert self._twitch is not None
-        try:
-            auth_url = await self._twitch.auth.begin_flow(scopes)
-        except TwitchAuthError as exc:
-            self._warn("Twitch", str(exc))
-            return
-        QDesktopServices.openUrl(QUrl(auth_url))
-        self.statusBar().showMessage("Complete Twitch sign-in in your browser…")
-        try:
-            tokens = await self._twitch.auth.wait_for_code()
-        except TwitchAuthError as exc:
-            self._warn("Twitch", f"Twitch sign-in failed: {exc}")
-            return
-        except Exception as exc:  # network hiccup in validate/exchange plumbing
-            log.exception("Twitch sign-in failed after the browser callback")
-            self._warn("Twitch", f"Twitch sign-in failed after the browser callback: {exc}")
-            return
-        if tokens is None:
-            if grant is not None or from_dashboard:
-                return  # declined or timed out: the saved login stays as it was
-            bridge.auth_state.emit("twitch", False, "sign-in failed or timed out")
-            return
-        # Fresh IRC connection on the new identity. reconnect() returns
-        # False when the token refresh failed and it kept the old
-        # connection — it has already emitted auth_state(False), so the
-        # status bar must not overwrite that with "connected". The success
-        # emit fires only AFTER the swap: the token check inside reconnect
-        # takes several network round trips, and announcing "authenticated"
-        # before it completes lies while a refresh is failing.
-        try:
-            connected = await self._twitch.reconnect()
-        except Exception as exc:
-            log.exception("Twitch reconnect failed after sign-in")
-            self._warn("Twitch", f"Twitch connection failed after sign-in: {exc}")
-            return
-        if connected:
-            bridge.auth_state.emit("twitch", True, "connected")
-            self.statusBar().showMessage("Twitch account connected", 5000)
-            if grant is not None:
-                grant_tab, command = grant
-                self._twitch_note(
-                    grant_tab, twitch_permissions.GRANTED_ROW.format(command=command))
+                               from_dashboard: bool = False,
+                               block_target: tuple[str, str] | None = None) -> None:
+        return await account_controller.run_twitch_auth(self, scopes, grant, from_dashboard, block_target)
+
+    # -- Twitch account ---------------------------------------------------------------------
 
     # -- tabs ------------------------------------------------------------------------
 
@@ -1972,9 +1368,9 @@ class MainWindow(QMainWindow):
         # still show the current modes.
         tab.header.set_chat_modes(self._roomstate_text.get(twitch_channel, ""))
         if self._shared_pool_resume_at is not None:
-            tab.header.set_youtube_send_enabled(False, self._quota_block_reason())
+            tab.header.set_youtube_send_enabled(False, bridge_router.quota_block_reason(self))
             if self._shared_pool_limit and youtube_target:
-                self._add_quota_row(tab, Pool.SHARED, self._shared_pool_resume_at, True)
+                bridge_router.add_quota_row(self, tab, Pool.SHARED, self._shared_pool_resume_at, True)
         self._sync_send_limits(tab)
         self._sync_empty_state()
         dashboard_controller.on_tabs_changed(self)
@@ -2039,7 +1435,7 @@ class MainWindow(QMainWindow):
         auto-attaches when they go live (waiting placeholder before that)."""
         tab = self.add_tab("", MINE_TARGET, side_by_side=side_by_side)
         self._streamer_tabs.append(tab)
-        self._bind_overlay()
+        overlay_controller.bind_overlay(self)
         tab.set_youtube("Your Stream")  # don't leak the "mine:" sentinel into the header
         tab.set_youtube_status("waiting for your live stream…")
         tab.header.show_viewer_counts(True)
@@ -2124,9 +1520,11 @@ class MainWindow(QMainWindow):
             self._tabs.remove(widget)
             if widget in self._streamer_tabs:
                 self._streamer_tabs.remove(widget)
-                self._bind_overlay()
+                overlay_controller.bind_overlay(self)
             self._offers.pop(widget.tab_key, None)
             self._quota_rows.pop(widget.tab_key, None)
+            youtube_dashboard_controller.on_tab_closed(self, widget.tab_key)
+            widget.pin_banner.stop()
             still_joined = widget.twitch_channel and any(
                 tab.twitch_channel == widget.twitch_channel for tab in self._tabs)
             if not still_joined:
@@ -2239,9 +1637,12 @@ class MainWindow(QMainWindow):
             delete_message_id=(msg.id if from_row and msg.platform is Platform.TWITCH
                                and self_is_mod and self._is_own_message(msg, target)
                                else ""),
+            ignored=self._safety.is_ignored(target.platform, target.user_id),
         )
         popup.action_requested.connect(
             functools.partial(self._on_usercard_action, tab, target))
+        popup.ignore_toggled.connect(
+            functools.partial(chat_safety_controller.on_card_ignore, self, target))
         popup.closed.connect(self._on_usercard_closed)
         self._usercard_popup = popup
         popup.show_at_cursor()
@@ -2298,19 +1699,19 @@ class MainWindow(QMainWindow):
             # Server-side actions need the channel id (liveChatBans can't
             # look users up by name); /delete is a local hide that only
             # needs the login.
-            self._yt_note(tab, f"no channel id recorded for {target.display_name} — action skipped")
+            moderation_controller.yt_note(self, tab, f"no channel id recorded for {target.display_name} — action skipped")
             return
         if cmd == "/ban":
-            spawn(self._yt_ban(tab, target.user_id))
+            spawn(moderation_controller.yt_ban(self, tab, target.user_id))
         elif cmd == "/unban":
-            spawn(self._yt_unban(tab, target.user_id, target.display_name))
+            spawn(moderation_controller.yt_unban(self, tab, target.user_id, target.display_name))
         elif cmd == "/timeout":
-            spawn(self._yt_ban(tab, target.user_id, duration=300))
+            spawn(moderation_controller.yt_ban(self, tab, target.user_id, duration=300))
         elif cmd == "/delete":
             # The chat the card's row came from (falls back to the tab id
             # for synthesized cards): rows survive a UNAVAILABLE/ENDED that
             # clears the tab id, and the local hide must keep working.
-            self._yt_hide_user(tab, target.channel_id or tab.youtube_live_chat_id,
+            moderation_controller.yt_hide_user(self, tab, target.channel_id or tab.youtube_live_chat_id,
                                target.login, target.display_name)
 
     def _on_usercard_live(self, msg: Message) -> None:
@@ -2349,8 +1750,9 @@ class MainWindow(QMainWindow):
         await usercard_controller.enrich_youtube_usercard(self, popup, target)
 
     def _warn_secrets_fallback(self, path: Path) -> None:
-        # Deferred: this fires from inside a sign-in or token-refresh call.
-        QTimer.singleShot(0, lambda: QMessageBox.warning(
+        # Deferred: this fires from inside a sign-in or token-refresh call. The window
+        # is the timer's context, so a window that went away drops it (AVF-87).
+        QTimer.singleShot(0, self, lambda: QMessageBox.warning(
             self, "ChatterSyn",
             "No system keyring is available, so your sign-in tokens are stored "
             f"unencrypted in:\n{path}\n\n"

@@ -191,10 +191,14 @@ delete it) and that `git status --short` lists it again.
    - "App Store version: Prepared X.Y.Z": verify then ends with the
      **Submit for Review** reminder. Pass it on: the developer presses Submit
      for Review in App Store Connect themselves, and CI never submits. The
-     first submission waits until the chat-safety change is released, Google
-     has verified the app, the relay's rate-limit rule is applied and a stable
-     release carries the built-in Google sign-in (step 16 of
-     docs/app-store-setup.md);
+     first submission waits until the version's build comes from a stable
+     release with the chat-safety features and the App Store build's built-in
+     YouTube key, and the App Review steps of docs/app-store-setup.md (steps
+     12 to 15) are done. It doesn't wait for Google's verification or the
+     sign-in relay: the App Store version uses neither;
+   - "App Store YouTube key": the APPSTORE_YOUTUBE_API_KEY secret is missing
+     (setup step 9). On a tag with the Apple secrets it fails the app-store
+     job before uploading; otherwise it's information;
    - "App Store version: Not prepared: …" (another version is waiting for
      review, or Apple hadn't processed the build within 60 minutes) and
      "App Store skipped" (Apple secrets missing): information, not failures.

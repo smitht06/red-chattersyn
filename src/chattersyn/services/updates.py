@@ -25,6 +25,7 @@ _FINAL = 1 << 30  # sorts after every release candidate number
 UPDATE_URL = "https://api.github.com/repos/smitht06/red-chattersyn/releases"
 CHECK_INTERVAL = 24 * 3600  # at most one request a day, counted across restarts
 START_DELAY = 10.0  # after start-up, so the check never competes with sign-in
+WAKE_CHECK_SECONDS = 900  # the longest single wait: a check due during sleep runs soon after
 
 APT_DIR = Path("/opt/chattersyn")  # where the .deb installs the app
 CASKROOM = Path("/opt/homebrew/Caskroom/chattersyn")

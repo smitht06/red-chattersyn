@@ -275,3 +275,18 @@ def test_ping_asset_is_a_valid_wav():
     data = PING_PATH.read_bytes()
     assert data[:4] == b"RIFF"
     assert data[8:12] == b"WAVE"
+
+
+def test_skipped_message_is_not_highlighted(controller):
+    """chat-safety AVF-20: a message the skip predicate names gets no highlight,
+    store entry or signal."""
+    controller.set_skip(lambda msg: msg.id == "skip")
+    controller.start()
+    got = []
+    controller.highlighted.connect(lambda msg: got.append(msg.id))
+    skipped = _msg("kappa here", id="skip")
+    bridge.message.emit(skipped)
+    bridge.message.emit(_msg("kappa too", id="keep"))
+    assert got == ["keep"]
+    assert not skipped.flags & MessageFlags.HIGHLIGHTED
+

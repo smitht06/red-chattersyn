@@ -64,7 +64,8 @@ def _connect_shown(w):
 def _live(w, index, *, channel_title="Alice Live", chat="chatA", channel_id="UCalice", **kw):
     tab = w._tabs[index]
     w._on_youtube_state(YoutubeState(
-        watch_key=tab.tab_key, state=kw.pop("state", WatchState.LIVE), video_id="vid1",
+        watch_key=tab.tab_key, state=kw.pop("state", WatchState.LIVE),
+        video_id=kw.pop("video_id", "vid1"),
         live_chat_id=chat, channel_id=channel_id, title=kw.pop("title", "Cozy stream"),
         channel_title=channel_title, **kw))
     return tab
@@ -248,6 +249,9 @@ class FakeYouTube:
 
     def can_read(self):
         return self.readable
+
+    async def load_identity(self):  # the window retries it while no identity is known
+        return None
 
     def shared_limit_reached(self):
         return Pool.SHARED in self.used_up and self.shared_builtin
@@ -892,7 +896,7 @@ async def test_save_result_after_switch_not_painted(yt, qtbot):
     """Review focus 2."""
     http = await _shown_own(yt)
     http.gate = asyncio.Event()
-    _live(yt, 2, channel_title="Bob", chat="chatB", channel_id="UCbob")
+    _live(yt, 2, channel_title="Bob", chat="chatB", channel_id="UCbob", video_id="vidB")
     s = _section(yt)
     qtbot.keyClicks(s.title_edit, "!")
     s.save_button.click()
@@ -1021,3 +1025,197 @@ async def test_save_keeps_audio_language(yt, qtbot):
     await _settle()
     sent = http.puts[-1]["snippet"]
     assert sent["defaultAudioLanguage"] == "de" and sent["defaultLanguage"] == "de"
+
+
+async def test_dashboard_connect_opens_box_AVF_85(yt, app_store, monkeypatch):
+    """AVF-85: the YouTube section's Connect YouTube in the App Store build with no own
+    client opens the App Store YouTube box, and no browser opens."""
+    from PySide6.QtGui import QDesktopServices
+    from PySide6.QtWidgets import QMessageBox
+
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url))
+    yt.fake_yt.readable = False
+    yt.fake_yt.auth = types.SimpleNamespace(has_own_client=lambda: False,
+                                            configured=lambda: True)
+    yt._dashboard_host.show_panel()
+    s = _section(yt)
+    s.connect_button.click()
+    boxes = [b for b in yt.findChildren(QMessageBox) if b.isVisible()]
+    assert [b.text().startswith("The App Store version reads public YouTube chats")
+            for b in boxes] == [True]
+    assert opened == []
+    for box in boxes:
+        box.close()
+
+
+async def test_dashboard_reads_with_key_AVF_123(yt, app_store, monkeypatch):
+    """AVF-123: the App Store build with no sign-in and no own key reads a public
+    channel's live stream with its built-in key: the section shows it, no Connect."""
+    from chattersyn import edition
+    from chattersyn.services.youtube.service import YouTubeService
+
+    monkeypatch.setattr(edition, "APP_STORE_YOUTUBE_KEY", "BUILTIN")
+    real = YouTubeService(Settings({}), types.SimpleNamespace(
+        get=lambda k: None, set=lambda k, v: None, delete=lambda k: None))
+    try:
+        yt.fake_yt.tokens = None
+        yt.fake_yt.can_read = real.can_read
+
+        async def no_identity():
+            return None
+
+        yt.fake_yt.load_identity = no_identity  # no sign-in: the window retries it
+        yt._dashboard_host.show_panel()
+        _live(yt, 1)
+        s = _section(yt)
+        assert not s.connect_button.isVisibleTo(s)
+        assert s.state_label.text() == "Live"
+    finally:
+        await real.stop()
+
+
+
+# -- saves follow their tab and stream (AVF-76..79) ------------------------------------------
+
+
+async def test_save_finishes_while_hidden_AVF_76(yt, qtbot):
+    """AVF-76: Save, hide the panel before it finishes, show it after: the title field
+    shows the saved title and isn't marked as edited."""
+    http = await _shown_own(yt)
+    http.gate = asyncio.Event()
+    s = _section(yt)
+    qtbot.keyClicks(s.title_edit, "!")
+    s.save_button.click()
+    await asyncio.sleep(0.05)
+    yt._dashboard_host.hide_panel()
+    http.gate.set()
+    await _settle()
+    yt._dashboard_host.show_panel()
+    await _settle()
+    assert s.title_edit.text() == "Cozy stream!"
+    assert s.edited_fields() == set()
+
+
+async def test_save_needs_signin_keeps_edits_AVF_77(yt, qtbot):
+    """AVF-77: a save refused because YouTube wants a new sign-in keeps the title and
+    category edits, still marked as edited (also once signed in again)."""
+    http = await _shown_own(yt)
+    s = _section(yt)
+    qtbot.keyClicks(s.title_edit, "!")
+    s.category_combo.setCurrentIndex(s.category_combo.findData("20"))
+    s.category_combo.activated.emit(s.category_combo.currentIndex())
+
+    async def no_token():
+        return None
+
+    yt.fake_yt.api._get_token = no_token  # the grant is gone: 401 before any call
+    s.save_button.click()
+    await _settle()
+    assert s.status.text().startswith("Save failed")
+    yt.fake_yt.own = ""
+    yt._on_auth_state("youtube", False, "youtube re-authorization required")
+    _own(yt, state=WatchState.AUTH_REQUIRED)
+    assert s.edited_fields() == {"title", "category"}
+    assert s.title_edit.text() == "Cozy stream!"
+    yt.fake_yt.own = "UCme"
+    yt._refresh_youtube_ownership()
+    _own(yt)
+    await _settle()
+    assert s.save_button.isVisibleTo(s)
+    assert s.edited_fields() == {"title", "category"}
+    assert s.edits() == ("Cozy stream!", "20")
+    assert not http.puts
+
+
+async def test_error_stays_with_its_tab_AVF_78(yt, qtbot):
+    """AVF-78: a failed save's error line shows on its tab only, again on return, until
+    its ✕."""
+    http = await _shown_own(yt)
+    http.refuse = "The title is too long."
+    _live(yt, 2, channel_title="Bob", chat="chatB", channel_id="UCbob", video_id="vidB")
+    s = _section(yt)
+    qtbot.keyClicks(s.title_edit, "!")
+    s.save_button.click()
+    await _settle()
+    assert s.status.text() == "Save failed: The title is too long."
+    _go(yt, 2)
+    assert not s.status.isVisibleTo(s)
+    _go(yt, 1)
+    assert s.status.isVisibleTo(s)
+    assert s.status.text() == "Save failed: The title is too long."
+    s.status.dismiss_button.click()
+    _go(yt, 2)
+    _go(yt, 1)
+    assert not s.status.isVisibleTo(s)
+
+
+async def test_second_tab_gets_new_title_AVF_79(yt, qtbot):
+    """AVF-79: after a save on one tab, a second tab on the same stream shows the new
+    title at once."""
+    await _shown_own(yt)
+    _own(yt, 2)  # tab 2 follows the same stream (vid1)
+    s = _section(yt)
+    qtbot.keyClicks(s.title_edit, "!")
+    s.save_button.click()
+    await _settle()
+    _go(yt, 2)
+    assert s.title_edit.text() == "Cozy stream!"
+    assert s.title_label.text() == "Cozy stream!"
+
+
+async def test_new_broadcast_category_cleared_AVF_80(yt):
+    """AVF-80 (panel): a new broadcast id without a category shows no old category."""
+    await _shown_own(yt, category_id="20")
+    s = _section(yt)
+    assert s.category_combo.currentData() == "20"
+    _own(yt, video_id="vid2", category_id="")
+    assert s.category_combo.currentData() in (None, "")
+
+
+async def test_likes_with_first_viewers_AVF_81(yt):
+    """AVF-81: the first LIVE event's likes show with its first viewer count."""
+    yt._dashboard_host.show_panel()
+    _live(yt, 1, viewers=12, likes=87)
+    s = _section(yt)
+    assert s.likes_label.isVisibleTo(s) and s.likes_label.text() == "87 likes"
+    assert s.viewers_label.text() == "12 viewers"
+
+
+async def test_uptime_stops_after_close_AVF_83(yt):
+    """AVF-83: closing the panel stops the uptime; no later repaint starts it again,
+    and neither does one after the window closed."""
+    from chattersyn.ui import youtube_dashboard_controller as ydc
+
+    yt._dashboard_host.show_panel()
+    _live(yt, 1, started_at=dt.datetime.now(dt.UTC) - dt.timedelta(minutes=5))
+    s = _section(yt)
+    assert s._timer.isActive()
+    yt._dashboard_host.hide_panel()
+    assert not s._timer.isActive()
+    ydc.paint(yt)  # a late repaint (a read finishing)
+    _live(yt, 1, started_at=dt.datetime.now(dt.UTC) - dt.timedelta(minutes=6))
+    assert not s._timer.isActive()
+    yt._dashboard_host.show_panel()
+    assert s._timer.isActive()
+    ydc.stop(yt)  # the window closes
+    assert not s._timer.isActive()
+    ydc.paint(yt)
+    assert not s._timer.isActive()
+
+
+async def test_closed_tab_leaves_no_record_AVF_84(yt, qtbot):
+    """AVF-84: a closed YouTube tab the panel showed leaves no record behind."""
+    from chattersyn.ui import youtube_dashboard_controller as ydc
+
+    await _shown_own(yt)
+    tab = yt._tabs[1]
+    s = _section(yt)
+    qtbot.keyClicks(s.title_edit, "!")
+    _go(yt, 2)  # its edits are kept for its return
+    state = ydc._state(yt)
+    assert tab.tab_key in state.tabs and any(k[0] == tab.tab_key for k in state.edits)
+    yt._close_tab(yt._notebook.indexOf(tab))
+    assert tab.tab_key not in state.tabs
+    assert not any(k[0] == tab.tab_key for k in state.edits)
+    assert state.painted is None or state.painted[0] != tab.tab_key

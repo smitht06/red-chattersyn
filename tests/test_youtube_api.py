@@ -11,6 +11,7 @@ from chattersyn.services.youtube.api import (
     YouTubeApi,
     YoutubeApiError,
 )
+from chattersyn.services.youtube.quota import Pool
 
 
 def _client(handler):
@@ -375,3 +376,66 @@ async def test_update_video_snippet_charges_50():
     assert seen["body"] == {"id": "vid1", "snippet": snippet}
     assert QUOTA["update"] == 50
     assert api.quota.used == 50
+
+
+# -- the App Store build's built-in key (AVF-62, AVF-27) ----------------------------
+
+
+def _builtin_api(handler, *, token=None, key=None):
+    return YouTubeApi(lambda: _token(token), QuotaTracker(), client=_client(handler),
+                      get_key=lambda: key, get_builtin_key=lambda: "BUILTIN")
+
+
+async def test_own_key_pays_in_app_store_build_AVF_62():
+    """AVF-62: no sign-in and no own key: a channel check uses the built-in key and
+    counts in the App Store pool; with an own key, the own key pays."""
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return _json_response(request, {"items": []})
+
+    api = _builtin_api(handler)
+    await api.channel_by_handle("@chan")
+    assert seen[-1].url.params.get("key") == "BUILTIN"
+    assert "authorization" not in seen[-1].headers
+    assert api.quota.used_in(Pool.APP_STORE) == 1
+    assert await api.read_pool() is Pool.APP_STORE
+
+    own = _builtin_api(handler, key="MINE")
+    await own.channel_by_handle("@chan")
+    assert seen[-1].url.params.get("key") == "MINE"
+    assert own.quota.used_in(Pool.KEY) == 1
+    assert own.quota.used_in(Pool.APP_STORE) == 0
+
+
+async def test_signin_pays_before_the_builtin_key_AVF_27():
+    """AVF-27: a sign-in (own client) pays for public reads before the built-in key."""
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return _json_response(request, {"items": []})
+
+    api = _builtin_api(handler, token="tok")
+    await api.channel_by_handle("@chan")
+    assert seen[-1].headers.get("authorization") == "Bearer tok"
+    assert "key" not in seen[-1].url.params
+    assert api.quota.used_in(Pool.APP_STORE) == 0
+    assert await api.read_pool() is Pool.SHARED
+
+
+async def test_builtin_key_quota_marks_the_app_store_pool():
+    """A quota error on a built-in-key read uses up the App Store pool only."""
+    def handler(request):
+        return _json_response(request, {"error": {"code": 403, "message": "q", "errors": [
+            {"reason": "quotaExceeded", "message": "q"}]}}, 403)
+
+    api = _builtin_api(handler)
+    with pytest.raises(YoutubeApiError):
+        await api.channel_by_handle("@chan")
+    assert api.quota.exhausted(Pool.APP_STORE)
+    assert not api.quota.exhausted(Pool.SHARED)
+    with pytest.raises(YoutubeApiError) as caught:
+        await api.channel_by_handle("@chan")  # no call while it waits
+    assert caught.value.is_quota

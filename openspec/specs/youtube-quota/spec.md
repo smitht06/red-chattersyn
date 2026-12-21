@@ -18,7 +18,8 @@ with it: channel and video checks, viewer statistics, name lookups, user-card
 lookups, and reading live chats through the streaming reader. Sending, bans and
 unbans, everything the Stream tab does (checks, chat reading, viewer statistics)
 and the REST chat reader SHALL use the Google sign-in. Without an API key, every
-call SHALL use the sign-in.
+call SHALL use the sign-in, except that the App Store build makes public reads with
+its built-in key while the user isn't signed in (see the app-store capability).
 
 #### Scenario: YQB-21 channel checks with an API key
 - **WHEN** a signed-in user who set an API key has a channel tab open
@@ -41,6 +42,11 @@ call SHALL use the sign-in.
 #### Scenario: YQB-25 no API key
 - **WHEN** a signed-in user has not set an API key
 - **THEN** all YouTube calls use the sign-in
+
+#### Scenario: AVF-62 App Store build without a sign-in
+- **WHEN** an App Store build user with no sign-in and no own API key has a channel tab
+  open
+- **THEN** the channel tab's checks are made with the built-in key
 
 ### Requirement: Chats the key cannot read
 When YouTube refuses the user's API key for one live chat (for example a
@@ -242,8 +248,9 @@ out under SHALL end the wait at once, because that used-up state belongs to the 
 client's Google project: the waiting tabs start again as after a reset, the YouTube
 send toggles are enabled again in the on/off state they had before, and the shared
 pool's estimate starts again from zero. A sign-in with the same client SHALL keep the
-wait. An API key saved during the wait SHALL let public reads go on with the key at
-once, while sends keep waiting.
+wait, and the YouTube send toggles' tooltips SHALL show the wait's text again. An API
+key saved during the wait SHALL let public reads go on with the key at once, while sends
+keep waiting.
 
 #### Scenario: GSI-28 own client ends the wait
 - **WHEN** the shared pool ran out while the sign-in used the built-in client, and the
@@ -262,6 +269,12 @@ once, while sends keep waiting.
 - **THEN** public chats are read again at once with the key, and the YouTube send
   toggles stay off until the reset
 
+#### Scenario: AVF-63 tooltip after signing in again
+- **WHEN** the shared pool ran out while the sign-in used the built-in client, and the
+  user disconnects YouTube and signs in again with the built-in client
+- **THEN** the YouTube send toggle's tooltip reads "Shared YouTube quota used up —
+  resumes at HH:MM", not that YouTube is signed out
+
 ### Requirement: Quota rows
 When the shared pool runs out under the built-in client, every tab with a YouTube chat
 SHALL get the shared-limit row: tabs whose reads wait, and tabs whose reads go on with
@@ -274,7 +287,8 @@ own Google client (for everything) avoids it: Settings → Accounts"
 where "Settings → Accounts" is a link that opens Settings on its Accounts page. When
 the key pool runs out, or the shared pool runs out under the user's own Google client,
 the tabs whose reads wait SHALL get "YouTube quota used up · resumes at HH:MM" instead.
-HH:MM is the resume time in local time, the same as in the tabs' status.
+HH:MM is the resume time in local time, the same as in the tabs' status. Every quota row
+SHALL also be written to its tab's chat log.
 
 #### Scenario: GSI-11 the shared-limit row
 - **WHEN** the shared pool runs out under the built-in client, and a tab reads its chat
@@ -298,6 +312,10 @@ HH:MM is the resume time in local time, the same as in the tabs' status.
 - **THEN** the chats of the tabs whose reads wait show "YouTube quota used up ·
   resumes at HH:MM", and no shared-limit row appears
 
+#### Scenario: AVF-64 quota rows in the chat log
+- **WHEN** the shared-limit row appears in a tab while chat logging is on
+- **THEN** that channel's chat log has the row's text
+
 ### Requirement: When a quota row appears
 A tab SHALL get one quota row per run-out of a pool, however often it learns of that
 run-out. A tab opened while the pool is still used up SHALL get the row as well.
@@ -312,3 +330,60 @@ run-out. A tab opened while the pool is still used up SHALL get the row as well.
   built-in client is still waiting
 - **THEN** the new tab's chat shows the shared-limit row once, without a call to
   YouTube
+
+### Requirement: The App Store pool
+In the App Store build, reads made with the built-in key SHALL count in the App Store
+pool: the daily quota of the App Store build's Google project, shared by everyone who uses
+the App Store build. It SHALL run out and resume like the key pool (see "Quota pools run
+out separately"), while calls made with an own Google client's sign-in go on.
+
+#### Scenario: AVF-112 the pool runs out and resets
+- **WHEN** YouTube reports the App Store pool used up while two tabs read with the
+  built-in key
+- **THEN** both tabs wait without further calls, and they read again after the next
+  midnight Pacific Time without a restart
+
+### Requirement: App Store pool texts
+While the App Store pool is used up, the tabs whose reads wait SHALL show "Shared YouTube
+quota used up · resumes at HH:MM", and each of them SHALL get one row per run-out (as "When
+a quota row appears" says): "The App Store version's daily YouTube quota, shared by
+everyone who uses it, is used up until HH:MM. Your own YouTube API key avoids it: Settings
+→ Accounts", where "Settings → Accounts" is a link that opens Settings on its Accounts
+page.
+
+#### Scenario: AVF-59 App Store pool used up
+- **WHEN** the App Store pool runs out while an App Store build user who isn't signed in
+  reads two public chats
+- **THEN** both tabs show "Shared YouTube quota used up · resumes at HH:MM" and get the
+  row once each, with a working "Settings → Accounts" link
+
+#### Scenario: AVF-60 own key during the wait
+- **WHEN** the user saves their own API key during that wait
+- **THEN** both chats are read again at once with the key
+
+### Requirement: A failing built-in key
+When Google rejects the built-in key as invalid, expired, restricted, or for an API that
+is not enabled, the App Store build SHALL stop its reads with that key until it restarts,
+the tabs whose reads used it SHALL show "YouTube reading paused · add your own API key in
+Settings → Accounts", and Settings → Accounts SHALL show under the Data API key field
+"ChatterSyn's YouTube key isn't working — add your own API key to read YouTube chats".
+
+#### Scenario: AVF-61 key rejected
+- **WHEN** Google rejects the built-in key during a channel check
+- **THEN** YouTube reading stops, the tab shows "YouTube reading paused · add your own API
+  key in Settings → Accounts", and Settings → Accounts shows "ChatterSyn's YouTube key
+  isn't working — add your own API key to read YouTube chats"
+
+### Requirement: Own credentials end the built-in key's pause
+In the App Store build, saving an own API key, or completing a sign-in with an own Google
+client, SHALL start the reads paused by a failing built-in key, or waiting for the App
+Store pool, again at once, with the key or the sign-in.
+
+#### Scenario: AVF-124 own key after the key failed
+- **WHEN** the built-in key was rejected and the user saves their own API key
+- **THEN** the paused tabs read again at once with the user's key
+
+#### Scenario: AVF-125 own client during an App Store pool wait
+- **WHEN** the App Store pool is used up and the user completes a sign-in with their own
+  Google client
+- **THEN** the waiting tabs read again at once with that sign-in

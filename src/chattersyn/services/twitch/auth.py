@@ -45,10 +45,13 @@ BROADCAST_SCOPE = "channel:manage:broadcast"
 # rewards and Power-ups; hype trains). Follows use FOLLOWERS_SCOPE.
 REDEMPTIONS_SCOPE = "channel:read:redemptions"
 HYPE_TRAIN_SCOPE = "channel:read:hype_train"
+# Chat safety: mirror the user's Twitch block list, and block or unblock from ChatterSyn.
+BLOCKS_READ_SCOPE = "user:read:blocked_users"
+BLOCKS_MANAGE_SCOPE = "user:manage:blocked_users"
 # Sign-in asks for one of three cumulative permission levels (the chooser in
 # ui/twitch_permissions.py); a command that needs more offers "Grant permission",
 # which signs in again at the lowest level that has the missing scope.
-_CHAT_SCOPES = ["chat:read", "chat:edit"]
+_CHAT_SCOPES = ["chat:read", "chat:edit", BLOCKS_READ_SCOPE, BLOCKS_MANAGE_SCOPE]
 _MODERATE_SCOPES = [
     MODERATION_SCOPE, FOLLOWERS_SCOPE, WARNINGS_SCOPE, ANNOUNCEMENTS_SCOPE,
     CHAT_SETTINGS_SCOPE, SHOUTOUTS_SCOPE, SHIELD_SCOPE, CHAT_MESSAGES_SCOPE,
@@ -64,8 +67,11 @@ SCOPES = LEVELS["channel"]  # every permission ChatterSyn can use
 
 
 def level_for_scope(scope: str) -> str:
-    """The lowest level above Chat that includes `scope` ("moderate" or "channel")."""
-    return "moderate" if scope in LEVELS["moderate"] else "channel"
+    """The lowest level that includes `scope`: "chat", "moderate" or "channel"."""
+    for level in ("chat", "moderate"):
+        if scope in LEVELS[level]:
+            return level
+    return "channel"
 
 
 def grant_scopes(missing: str, current: list[str]) -> list[str]:
@@ -193,9 +199,21 @@ class TwitchAuth:
         self._generation = 0
 
     async def close(self) -> None:
+        """Stop the sign-in server and close the HTTP client. A renewal still waiting
+        for Twitch finishes and saves first: closing the client fails the waiting
+        request, and Twitch may already have spent the single-use refresh token, so
+        the next start would be signed out (AVF-90). The quit deadline bounds it."""
         await self._stop_server()
+        pending = self.pending_refresh()
+        if pending is not None:
+            await asyncio.wait({pending})
         if self._owns_client:
             await self._client.aclose()
+
+    def pending_refresh(self) -> asyncio.Future | None:
+        """The shielded renewal while it runs, else None."""
+        task = self._refresh_task
+        return task if task is not None and not task.done() else None
 
     def configured(self) -> bool:
         return bool(self.client_id)

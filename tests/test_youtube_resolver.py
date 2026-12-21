@@ -605,3 +605,28 @@ async def test_resolution_without_likes_is_none():
     resolution = await LiveChatResolver(_api(handler)).resolve("dQw4w9WgXcQ")
     assert resolution.likes is None
     assert resolution.category_id == ""
+
+
+async def test_channel_live_stream_has_likes_at_once_AVF_81():
+    """AVF-81: a channel tab's first resolution of its live stream carries the likes
+    (the batched video read asks for statistics, at no extra cost)."""
+    parts = []
+
+    def handler(request):
+        if request.url.path.endswith("/channels"):
+            return httpx.Response(200, json=_channel(), request=request)
+        if request.url.path.endswith("/playlistItems"):
+            return httpx.Response(200, json={"items": [
+                {"contentDetails": {"videoId": "liveNow"}}]}, request=request)
+        if request.url.path.endswith("/videos"):
+            parts.append(request.url.params["part"])
+            video = _video("liveNow", live="live", chat_id="Cg0KC2Zvbw")
+            if "statistics" in request.url.params["part"]:
+                video["statistics"] = {"likeCount": "87"}
+            return httpx.Response(200, json={"items": [video]}, request=request)
+        raise AssertionError(request.url.path)
+
+    resolution = await LiveChatResolver(_api(handler)).resolve("@forsen", deep=True)
+    assert resolution.state is ResolveState.LIVE
+    assert resolution.likes == 87
+    assert all("statistics" in part for part in parts)

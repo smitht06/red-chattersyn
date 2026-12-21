@@ -3,6 +3,7 @@
 import asyncio
 import datetime as dt
 import logging
+import threading
 
 import pytest
 
@@ -232,3 +233,87 @@ async def test_queue_overflow_drops_lines(tmp_path, logger, monkeypatch):
         log_inst._on_message(_msg(id=str(i), plain=f"msg {i}"))
     await log_inst.stop()
     assert not list(tmp_path.iterdir())
+
+
+async def test_flush_now_twice_writes_once(logger, tmp_path):
+    """MAS-74/AVF-91: the quit watchdog writes the queued lines from its own thread
+    just before the process ends. A second call writes nothing again, and lines the
+    writer already handled aren't written twice."""
+    log_inst = logger()
+    log_inst._today = lambda: "2026-10-16"
+    log_inst.start()
+    bridge.message.emit(_msg(id="a", plain="first"))
+    await wait_until(lambda: log_inst._queue.empty())  # the writer has it, unflushed
+    bridge.message.emit(_msg(id="b", plain="second"))  # still queued
+    other = threading.Thread(target=log_inst.flush_now)
+    other.start()
+    other.join()  # the event loop waits: the writer can't run meanwhile
+    log_inst.flush_now()
+    text = (tmp_path / "twitch-forsen" / "2026-10-16.log").read_text(encoding="utf-8")
+    assert text.splitlines() == ["[09:05:07] Alice: first", "[09:05:07] Alice: second"]
+    await log_inst.stop()
+    assert (tmp_path / "twitch-forsen" / "2026-10-16.log").read_text(
+        encoding="utf-8") == text
+
+
+async def test_log_row_writes_a_row_that_never_passed_the_bridge(tmp_path, logger):
+    """AVF-64: log_row queues a row like a bridge message; off when logging is off."""
+    log_inst = logger()
+    log_inst._today = lambda: "2026-10-16"
+    log_inst.start()
+    log_inst.log_row(_msg(platform=Platform.YOUTUBE, channel_id="Cg0K",
+                          extra={"video_id": "vid1"}))
+    await log_inst.stop()
+    assert (tmp_path / "youtube-vid1" / "2026-10-16.log").read_text(
+        encoding="utf-8") == "[09:05:07] Alice: hello world\n"
+    off = logger(enabled=False)
+    off._today = lambda: "2026-10-17"
+    off.start()
+    off.log_row(_msg(platform=Platform.YOUTUBE, channel_id="Cg0K", extra={"video_id": "v2"}))
+    await off.stop()
+    assert not (tmp_path / "youtube-v2").exists()
+
+
+async def test_own_message_logged_once_AVF_106(qapp, tmp_path, logger):
+    """AVF-106: an own message sent to Twitch is in its chat log once; a YouTube
+    send reaches the log through its echo, so it isn't logged twice."""
+    from PySide6.QtCore import QSettings
+
+    from chattersyn.ui.main_window import MainWindow
+    win = MainWindow(Settings({"tabs": [{"twitch_channel": "forsen"}]}), demo=True,
+                     qsettings=QSettings(str(tmp_path / "qt.ini"), QSettings.Format.IniFormat))
+    for feed in list(win._feeds):
+        feed.stop()
+    win._feeds.clear()
+    log_inst = logger()
+    log_inst._today = lambda: "2026-10-16"
+    log_inst.start()
+    win._logger = log_inst
+    twitch_row = _msg(id="optimistic-1", author=Author(name="Me"), plain="hello")
+    youtube_row = _msg(id="optimistic-2", platform=Platform.YOUTUBE, channel_id="Cg0K",
+                       author=Author(name="Me"), plain="hello", extra={"video_id": "vid1"})
+
+    class FakeSend:
+        def discard_request(self, key):
+            pass
+
+        def send(self, tab_key, text, targets, reply_parent_id=None, reply_parent_login=None):
+            return {Platform.TWITCH: twitch_row, Platform.YOUTUBE: youtube_row}
+
+        def note_echo(self, msg):
+            return True
+
+    tab = win._tabs[0]
+    tab.youtube_live_chat_id = "Cg0K"
+    win._send = FakeSend()
+    win._send_text(tab, "hello")
+    echo = _msg(id="yt-1", platform=Platform.YOUTUBE, channel_id="Cg0K",
+                author=Author(name="Me"), plain="hello", extra={"video_id": "vid1"})
+    bridge.message.emit(echo)  # the reader delivers the YouTube echo
+    await log_inst.stop()
+    win._logger = None
+    win.close()
+    assert (tmp_path / "twitch-forsen" / "2026-10-16.log").read_text(
+        encoding="utf-8") == "[09:05:07] Me: hello\n"
+    assert (tmp_path / "youtube-vid1" / "2026-10-16.log").read_text(
+        encoding="utf-8") == "[09:05:07] Me: hello\n"

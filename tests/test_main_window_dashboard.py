@@ -868,7 +868,7 @@ async def test_grant_click_asks_for_level_plus_existing_scopes(dwin, monkeypatch
 
     dwin._twitch.auth = Auth()
     dwin._twitch.reconnect = reconnect
-    monkeypatch.setattr("chattersyn.ui.main_window.QDesktopServices",
+    monkeypatch.setattr("chattersyn.ui.account_controller.QDesktopServices",
                         types.SimpleNamespace(openUrl=opened.append))
     bridge.auth_state.connect(dwin._on_auth_state)  # demo windows skip it; production has it
     await _shown(dwin)
@@ -898,7 +898,7 @@ async def test_quick_actions_grant_click_uses_its_scope(dwin, monkeypatch):
             return None  # declined
 
     dwin._twitch.auth = Auth()
-    monkeypatch.setattr("chattersyn.ui.main_window.QDesktopServices",
+    monkeypatch.setattr("chattersyn.ui.account_controller.QDesktopServices",
                         types.SimpleNamespace(openUrl=lambda url: None))
     await _shown(dwin)
     before = _rows(dwin)

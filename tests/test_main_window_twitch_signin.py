@@ -207,3 +207,34 @@ async def test_rejected_message_is_stored(win):
     win._twitch = types.SimpleNamespace(tokens=None)
     win._on_auth_state("twitch", False, REJECTED_MESSAGE)
     assert win._twitch_account_status() == f"Not connected — {REJECTED_MESSAGE}"
+
+
+async def test_old_login_keeps_working_AVF_66(win, monkeypatch):
+    """AVF-66: a login saved before the block permissions were added (chat:read and
+    chat:edit only) starts and connects with no row or dialog asking to reconnect."""
+    from PySide6.QtWidgets import QDialog, QMessageBox
+
+    from chattersyn.ui import twitch_permissions
+    asked = []
+    monkeypatch.setattr(twitch_permissions, "choose_level", lambda parent: asked.append(1))
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: asked.append(args))
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: asked.append(args))
+    service = _Service(TwitchTokens(access_token="a", refresh_token="r", login="red",
+                                    scopes=["chat:read", "chat:edit"]),
+                       on_event=win._on_connection_state)
+    service.start = _connected_start(service)
+    win._twitch = service
+    await win._start_services()
+    win._on_auth_state("twitch", True, "connected")
+    rows = [row for tab in win._tabs for row in _system_texts(tab)]
+    assert not any("ermission" in row or "econnect" in row for row in rows)
+    assert asked == []
+    assert not [d for d in win.findChildren(QDialog) if d.isVisible()]
+    assert win._twitch_account_status() == "Connected as red"
+
+
+def _connected_start(service):
+    async def start():
+        service.started = True
+        service._on_event(_event("connected", "signed_in"))
+    return start

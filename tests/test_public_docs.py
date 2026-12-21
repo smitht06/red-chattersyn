@@ -50,7 +50,7 @@ def test_bug_form_requires_the_basics():
         assert field in blocks and _required(blocks[field]), field
     install = blocks["install"]
     assert install.startswith("dropdown")
-    for option in ("Homebrew", "APT", "Flatpak", "Windows zip", "macOS DMG", "From source"):
+    for option in ("Homebrew", "APT", "Flatpak", "Windows zip", "macOS DMG", "Mac App Store", "From source"):
         assert f"- {option}" in install, option
     assert "log" in blocks and not _required(blocks["log"])
     assert "Open Diagnostic Log Folder" in blocks["log"]
@@ -88,13 +88,8 @@ def test_privacy_app_store_section():
     assert "~/Library/Containers/net.redcyberdragon.ChatterSyn" in section
     assert "Keychain" in section and "net.redcyberdragon.ChatterSyn" in section.replace(
         "~/Library/Containers/net.redcyberdragon.ChatterSyn", "")
-    # The App Store version signs in to YouTube through the relay like the others.
-    assert "relay" not in section
-    flat = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", page))
-    assert "No sign-in relay" not in flat
-    assert "doesn't use the Google sign-in relay" not in flat
     updated = re.search(r"Last updated: ([^<]+)<", page).group(1).strip()
-    assert updated not in ("1 November 2026", "30 November 2026", "10 December 2026")
+    assert updated not in ("1 November 2026", "30 November 2026", "10 December 2026", "20 December 2026")
 
 
 def test_privacy_names_the_relay_host():
@@ -211,3 +206,45 @@ def test_bug_form_install_methods():
     install = _blocks(_read(".github/ISSUE_TEMPLATE/bug.yml"))["install"]
     assert "- macOS DMG" in install
     assert "macOS zip" not in install
+
+
+SUPPORT = "support@redcyberdragon.net"
+ISSUES = "https://github.com/smitht06/red-chattersyn/issues"
+
+
+def _flat_page(path: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", _read(path)))
+
+
+def test_contact_on_site_AVF_93():
+    for path in ("site/index.html", "site/privacy.html"):
+        page = _read(path)
+        assert f'href="mailto:{SUPPORT}"' in page and SUPPORT in _flat_page(path), path
+        assert f'href="{ISSUES}"' in page and "GitHub Issues" in _flat_page(path), path
+
+
+def test_policy_chat_safety_AVF_94():
+    page = _read("site/privacy.html")
+    match = re.search(r"<h2>Chat safety</h2>(.*?)(?=<h2>)", page, flags=re.DOTALL)
+    assert match, "no chat safety section"
+    section = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", match.group(1)))
+    for words in ("ignore list", "hidden words", "stay on your computer", "blocks them",
+                  "Twitch account", "block list"):
+        assert words in section, words
+    assert SUPPORT in _flat_page("site/privacy.html")
+    updated = re.search(r"Last updated: ([^<]+)<", page).group(1).strip()
+    assert updated != "20 December 2026"
+
+
+def test_policy_app_store_youtube_AVF_95():
+    page = _read("site/privacy.html")
+    match = re.search(r"<h2>([^<]*App Store[^<]*)</h2>(.*?)(?=<h2>)", page, flags=re.DOTALL)
+    section = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", match.group(2)))
+    for words in ("public YouTube chats", "its own YouTube Data API key", "without a Google account",
+                  "doesn't use ChatterSyn's Google sign-in", "sign-in relay", "own Google client"):
+        assert words in section, words
+
+
+def test_bug_form_mac_app_store_AVF_96():
+    install = _blocks(_read(".github/ISSUE_TEMPLATE/bug.yml"))["install"]
+    assert "- Mac App Store" in install

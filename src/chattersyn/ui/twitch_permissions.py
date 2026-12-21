@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..models.message import Message, Platform, TextRun
+from ..services.twitch.auth import BLOCKS_MANAGE_SCOPE
 
 DEFAULT_LEVEL = "moderate"
 
@@ -32,7 +33,7 @@ GRANTED_ROW = "Twitch permission granted — try /{command} again."
 
 # (level, choice label, what it allows) — texts from the accounts spec.
 LEVEL_CHOICES: list[tuple[str, str, str]] = [
-    ("chat", "Chat", "Read and send chat messages."),
+    ("chat", "Chat", "Read and send chat messages, and block people."),
     ("moderate", "Chat + moderate",
      "Also moderate where you're a moderator: bans, timeouts, deleting and pinning "
      "messages, announcements, chat modes, warnings, shoutouts, shield mode and "
@@ -95,8 +96,9 @@ def choose_level(parent: QWidget | None) -> str | None:
 # -- "Grant permission" rows ---------------------------------------------------------------
 
 
-def grant_link(command: str, scope: str) -> str:
-    return GRANT_PREFIX + urllib.parse.urlencode({"command": command, "scope": scope})
+def grant_link(command: str, scope: str, **fields: str) -> str:
+    return GRANT_PREFIX + urllib.parse.urlencode({"command": command, "scope": scope,
+                                                  **fields})
 
 
 def parse_grant_link(url: str) -> tuple[str, str] | None:
@@ -107,6 +109,30 @@ def parse_grant_link(url: str) -> tuple[str, str] | None:
     command = (query.get("command") or [""])[0]
     scope = (query.get("scope") or [""])[0]
     return (command, scope) if command and scope else None
+
+
+BLOCK_COMMAND = "block"  # the grant link of the row an ignore adds (chat safety)
+BLOCK_GRANTED_ROW = "Twitch permission granted — {name} is blocked on Twitch too."
+BLOCK_FAILED_ROW = "Twitch permission granted, but couldn't block {name} on Twitch: {reason}."
+
+
+def block_grant_row(platform: Platform, channel: str, user_id: str, name: str) -> Message:
+    """The row an ignore adds when the login lacks the block permission."""
+    text = f"Blocking {name} on Twitch too needs a new Twitch permission. "
+    msg = Message.system(platform, channel, text + "Grant permission")
+    link = grant_link(BLOCK_COMMAND, BLOCKS_MANAGE_SCOPE, user_id=user_id, name=name)
+    msg.runs = [TextRun(text), TextRun("Grant permission", link=link)]
+    return msg
+
+
+def grant_target(url: str) -> tuple[str, str] | None:
+    """(user id, name) of the person a block grant link is for, else None."""
+    grant = parse_grant_link(url)
+    if grant is None or grant[0] != BLOCK_COMMAND:
+        return None
+    query = urllib.parse.parse_qs(url[len(GRANT_PREFIX):])
+    user_id = (query.get("user_id") or [""])[0]
+    return (user_id, (query.get("name") or [user_id])[0]) if user_id else None
 
 
 def grant_row(platform: Platform, channel: str, command: str, scope: str) -> Message:

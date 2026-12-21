@@ -180,7 +180,9 @@ delete it) and that `git status --short` lists it again.
    (`for i in 1 2 3 4 5; do uv run python scripts/release_tools.py verify X.Y.ZrcN && break; sleep 120; done`).
    verify also prints the app-store job's notices: "App Store upload" means
    the rc is on TestFlight; "App Store skipped" (Apple secrets missing) is
-   information. An rc never gets the Submit for Review reminder. A failed
+   information; "App Store YouTube key" means the APPSTORE_YOUTUBE_API_KEY
+   secret is missing (setup step 9 of docs/app-store-setup.md), which fails
+   the app-store job before uploading when the Apple secrets are set. An rc never gets the Submit for Review reminder. A failed
    app-store job makes verify exit 1 while it still reports the checks above.
 3. **Failure:** name the failed job(s) from the run URL, check the README's
    "Releasing" section for known causes, and **ask before** rewriting a

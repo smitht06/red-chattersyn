@@ -85,6 +85,9 @@ DEFAULTS: dict[str, Any] = {
     # Daily check for a newer ChatterSyn (Settings → General); the notice's ✕
     # stores the dismissed version.
     "updates": {"check": True, "last_check": 0.0, "dismissed": ""},
+    # Chat safety (services/chat_safety.py): ignored people as
+    # {"platform", "user_id", "name", "blocked_for"}, and the hidden words.
+    "safety": {"ignored": [], "hidden_words": []},
 }
 
 

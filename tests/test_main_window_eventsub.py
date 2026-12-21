@@ -533,3 +533,43 @@ async def test_unreachable_launch_still_starts_the_client(qapp, tmp_path):
         assert client.helix() is w._twitch.helix
     finally:
         w.close()
+
+
+# -- stacking and highlights (AVF-100, AVF-101) ----------------------------------------
+
+
+async def test_follow_between_timeouts_stacks_AVF_100(win):
+    """AVF-100: bob is timed out, a follow row (by bob) arrives, bob is timed out again:
+    the second timeout stacks onto the first as "(2 times)"."""
+    from chattersyn.services.twitch.mapper import ClearChat
+
+    win._on_bridge_event(ClearChat(channel="me", user="Bob", duration=600))
+    win._on_bridge_message(_follow_row("me", login="bob"))
+    win._on_bridge_event(ClearChat(channel="me", user="Bob", duration=600))
+    timeouts = [m.plain for m in _rows(win, 0) if "timed out" in m.plain]
+    assert timeouts == ["Bob was timed out for 600s. (2 times)"]
+
+
+async def test_switched_off_follow_no_highlight_AVF_101(win, monkeypatch):
+    """AVF-101: "Show follows in chat" off: a follow by a highlighted name makes no
+    highlight or sound."""
+    from chattersyn.core.bus import bridge
+    from chattersyn.services.highlights import HighlightController
+    from chattersyn.ui import chat_safety_controller
+
+    win._settings.set("eventsub.show_follows", False)
+    win._settings.set("highlights", [{"text": "alice", "sound": True}])
+    highlights = HighlightController(win._settings)
+    highlights.set_skip(chat_safety_controller.skip_predicate(win))
+    sounds = []
+    monkeypatch.setattr(highlights, "_play_sound", lambda: sounds.append(1))
+    highlights.start(None)
+    try:
+        bridge.message.emit(_follow_row("me", login="alice"))
+        win._settings.set("eventsub.show_follows", True)
+        shown = _follow_row("me", login="alice", message_id="m2")
+        bridge.message.emit(shown)
+    finally:
+        highlights.stop()
+    assert highlights.messages() == [shown]  # only the follow shown in chat highlights
+    assert sounds == [1]

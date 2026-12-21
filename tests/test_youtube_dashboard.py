@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+from chattersyn.services.feed_text import feed_text
 from chattersyn.services.youtube.dashboard import (
-    feed_text,
     likes_text,
     next_editable,
     region_and_language,

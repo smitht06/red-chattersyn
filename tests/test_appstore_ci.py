@@ -548,3 +548,72 @@ def test_cert_der(tmp_path, monkeypatch):
     monkeypatch.setenv("P12_PASSWORD", "pw")
     assert appstore_ci.main(["cert-der", str(p12), str(cer)]) == 0
     assert cer.read_bytes() == certificate.public_bytes(serialization.Encoding.DER)
+
+
+# -- the built-in YouTube key (app-store-view-only-and-fixes 7.1) ------------------------
+
+
+def test_tag_without_key_fails_AVF_39(monkeypatch, capsys):
+    monkeypatch.delenv("APPSTORE_YOUTUBE_API_KEY", raising=False)
+    assert appstore_ci.main(["youtube-key", "--would-upload", "yes"]) == 1
+    out = capsys.readouterr().out
+    assert out.startswith("::notice") and "APPSTORE_YOUTUBE_API_KEY" in out
+
+
+def test_push_without_key_notice_AVF_40(monkeypatch, capsys):
+    monkeypatch.setenv("APPSTORE_YOUTUBE_API_KEY", "")
+    assert appstore_ci.main(["youtube-key", "--would-upload", "no"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("::notice") and "APPSTORE_YOUTUBE_API_KEY" in out
+
+
+def test_key_set_passes_quietly(monkeypatch, capsys):
+    monkeypatch.setenv("APPSTORE_YOUTUBE_API_KEY", "AIzaSECRET")
+    assert appstore_ci.main(["youtube-key", "--would-upload", "yes"]) == 0
+    assert "AIzaSECRET" not in capsys.readouterr().out
+
+
+def test_error_line_whole_AVF_42(cli, monkeypatch, capsys):
+    """AVF-42: a two-line refusal with "100%" arrives as one whole ::error line."""
+    def prepare(store, **kwargs):
+        raise AppStoreConnectError(409, "first line\nsecond: 100% used")
+
+    monkeypatch.setattr(appstore_ci, "prepare_version", prepare)
+    assert appstore_ci.main(cli) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 1 and lines[0].startswith("::error ")
+    assert "first line%0Asecond: 100%25 used" in lines[0]
+
+
+# -- What's New leaves out other platforms (7.3) ----------------------------------------
+
+
+def test_other_platforms_left_out_AVF_57():
+    block = ("## Latest release: v0.10.18 (2026-12-20)\n\n### New\n"
+             "- **Signed Mac app:** the DMG and Homebrew install a signed app\n"
+             "- **Flatpak:** a new bundle\n- **APT:** faster index\n"
+             "- **Windows zip:** smaller\n- **Linux tarball:** fixed\n"
+             "- **Package:** chattersyn.deb now ships icons\n"
+             "- **Pins:** banner fixed\n")
+    text = whats_new(_readme(block))
+    assert text == "New\n• Pins: banner fixed"
+
+
+def test_platform_words_only_as_written_AVF_126():
+    block = ("### Fixed\n- **Pop-out chat windows:** keep their size after a screen capture\n"
+             "- **Aptly named:** the apt-style windowsill linuxy dmgs stay\n")
+    text = whats_new(_readme(block))
+    assert "• Pop-out chat windows: keep their size after a screen capture" in text
+    assert "• Aptly named: the apt-style windowsill linuxy dmgs stay" in text
+
+
+def test_heading_left_empty_is_dropped():
+    """A section whose every line named another platform loses its heading too."""
+    block = ("### New\n- **Pins:** banner fixed\n\n### Fixed\n"
+             "- **Twitch chat on Mac:** in the Homebrew and DMG versions, fixed\n")
+    assert whats_new(_readme(block)) == "New\n• Pins: banner fixed"
+
+
+def test_parent_heading_with_filled_subsections_kept():
+    block = "## Highlights\n### New\n- **Pins:** fixed\n### Fixed\n- **DMG:** signed\n"
+    assert whats_new(_readme(block)) == "Highlights\nNew\n• Pins: fixed"

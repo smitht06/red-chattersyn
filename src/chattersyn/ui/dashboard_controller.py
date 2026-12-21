@@ -1,7 +1,10 @@
-"""The Twitch dashboard panel's brain: follows the current tab's channel, picks
-the panel page (no account / no channel / content), and keeps the stream-info
-section fresh. MainWindow keeps one-line hooks; the state lives on
-`win._dashboard`.
+"""The Dashboard panel's brain (the panel opens on every tab): follows the current
+tab's Twitch channel, picks which sections show (the Connect Twitch line replaces
+only the Twitch sections), keeps Stream info and Quick actions fresh and saves
+Twitch title and category edits, and fills the Activity feed with Twitch and
+YouTube events by their own time. The YouTube section has its own controller,
+youtube_dashboard_controller. MainWindow keeps one-line hooks; the state lives
+on `win._dashboard`.
 
 Rules that every later part of the dashboard relies on:
 - Reads (channel info, followers, and later the shield state) happen only for
@@ -33,6 +36,12 @@ from ..services.twitch.dashboard import (
     pick_category,
 )
 from . import dashboard_actions, eventsub_controller, youtube_dashboard_controller
+from .dashboard_shared import current as _current
+from .dashboard_shared import has_account as _has_account
+from .dashboard_shared import helix as _helix
+from .dashboard_shared import panel as _panel
+from .dashboard_shared import reason as _reason
+from .dashboard_shared import shown_channel
 from .pin_controller import broadcaster_id
 from .tab import Tab
 
@@ -78,6 +87,8 @@ def _connect(win, state: DashboardState) -> None:
     panel.feed.entry_clicked.connect(lambda entry: _on_entry_clicked(win, entry))
     panel.youtube.connect_clicked.connect(lambda: win._connect_youtube())
     panel.youtube.save_requested.connect(lambda: spawn(youtube_dashboard_controller.save(win)))
+    panel.youtube.status.dismiss_button.clicked.connect(
+        lambda: youtube_dashboard_controller.on_error_dismissed(win))
     dashboard_actions.connect(win)
 
 
@@ -163,6 +174,14 @@ def note_message(win, msg: Message) -> None:
         _paint_feed(win)
 
 
+def forget_person(win, platform: Platform, user_id: str) -> None:
+    """Drop an ignored person's Activity feed entries, and repaint."""
+    if getattr(win, "_dashboard_host", None) is None:
+        return
+    if _state(win).feed.forget(platform, user_id):
+        _paint_feed(win)
+
+
 def _paint_feed(win) -> None:
     """The current tab's feed: its Twitch channel's and its YouTube channel's."""
     keys = [shown_channel(win), _youtube_feed_key(win)]
@@ -175,31 +194,6 @@ def on_roomstate(win, channel: str) -> None:
     if getattr(win, "_dashboard_host", None) is not None:
         _state(win)
         dashboard_actions.on_roomstate(win, channel)
-
-
-def _panel(win):
-    return win._dashboard_host.panel
-
-
-def _helix(win):
-    twitch = getattr(win, "_twitch", None)
-    return getattr(twitch, "helix", None) if twitch is not None else None
-
-
-def _has_account(win) -> bool:
-    return getattr(getattr(win, "_twitch", None), "tokens", None) is not None
-
-
-def shown_channel(win) -> str:
-    """The Twitch channel of the current tab ("" for none)."""
-    widget = win._notebook.currentWidget()
-    return (widget.twitch_channel or "") if isinstance(widget, Tab) else ""
-
-
-def _current(win, channel: str) -> bool:
-    """True while `channel` is still what the panel shows, panel visible."""
-    return (bool(channel) and win._dashboard_host.shown and shown_channel(win) == channel
-            and _has_account(win))
 
 
 def _apply_page(win) -> None:
@@ -368,10 +362,6 @@ async def refresh(win) -> None:
 
 
 # -- saving ---------------------------------------------------------------------------
-
-def _reason(exc: BaseException) -> str:
-    return (str(exc).splitlines() or [""])[0].strip() or type(exc).__name__
-
 
 async def save(win) -> None:
     """Save the edited title and/or category in one Helix call."""

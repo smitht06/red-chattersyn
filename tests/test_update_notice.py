@@ -98,7 +98,27 @@ async def test_restart_the_same_day_waits(win):
     with pytest.raises(asyncio.CancelledError):
         await win._update_loop()
     assert net.calls == 0
-    assert delays[1] == pytest.approx(22 * 3600)
+    assert delays[1] <= updates.WAKE_CHECK_SECONDS  # wakes often, still no request
+
+
+async def test_check_after_sleep_AVF_105(win):
+    """AVF-105: the Mac sleeps 30 h during a wait that began 20 h after the
+    last check; the check runs within one wake interval of waking."""
+    win._settings.set("updates.last_check", NOW - 20 * 3600)
+    net = _Net(win, [[]])
+    delays = []
+
+    async def sleep(seconds):
+        delays.append(seconds)
+        if len(delays) == 2:
+            net.now += 30 * 3600  # the wall clock jumps; monotonic time didn't
+        if len(delays) >= 3:
+            raise asyncio.CancelledError
+    win._update_sleep = sleep
+    with pytest.raises(asyncio.CancelledError):
+        await win._update_loop()
+    assert delays[1] <= updates.WAKE_CHECK_SECONDS == 900
+    assert net.calls == 1
 
 
 async def test_setting_off_sends_nothing(win):

@@ -26,8 +26,7 @@ API = "https://api.appstoreconnect.apple.com"
 PREVIEW = ("Fields that differ from packaging/appstore/ (nothing written; run again with "
            "--apply to write them):")
 UP_TO_DATE = "The listing is up to date."
-NOTES_WAITING = ("review notes: differ from review-notes.md; answer the Google review account's email and "
-                 "password, the YouTube API key and the screen recording link to write them")
+NOTES_WAITING = ("review notes: differ from review-notes.md; answer the screen recording link to write them")
 WRITES =("PATCH", "POST", "PUT", "DELETE")
 SHOTS = ("1-chat.png", "2-dashboard.png", "3-tabs.png")
 
@@ -132,6 +131,10 @@ class FakeConnect:
         self.received: dict[str, bytes] = {}  # screenshot → its bytes, joined at the commit
         self.processing_failures: dict[str, tuple[str, str]] = {}  # file name → (code, description)
         self.stay_processing = False  # committed screenshots never finish processing
+        self.finish_after_gets: int | None = None  # with stay_processing: done after N reads
+        self.shot_gets: dict[str, int] = {}
+        self.upload_status: int | None = None  # refuse every upload part with this status
+        self.refuse_text: tuple[str, int, str] | None = None  # (type, status, plain-text body)
         self.objects: dict[tuple[str, str], dict] = {}
         self.add("apps", "app1", {
             "accessibilityUrl": None, "name": "ChatterSyn", "bundleId": BUNDLE_ID, "sku": "CHATTERSYN",
@@ -213,12 +216,20 @@ class FakeConnect:
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
+        parts = request.url.path.split("/")
+        if (request.method == "GET" and self.finish_after_gets is not None and len(parts) == 4
+                and parts[2] == "appScreenshots" and ("appScreenshots", parts[3]) in self.objects):
+            self.shot_gets[parts[3]] = self.shot_gets.get(parts[3], 0) + 1
+            if self.shot_gets[parts[3]] >= self.finish_after_gets:
+                self.attributes("appScreenshots", parts[3])["assetDeliveryState"]["state"] = "COMPLETE"
         if request.method == "GET":
             return self._get(request)
         if request.method == "PATCH":
             return self._patch(request)
         if request.method == "POST":
             return self._post(request)
+        if request.method == "PUT" and request.url.host == "upload.example" and self.upload_status:
+            return httpx.Response(self.upload_status, text="<html>upload refused</html>")
         if request.method == "PUT" and request.url.host == "upload.example":
             shot, part = request.url.path.strip("/").split("/")
             self.parts.setdefault(shot, {})[int(part)] = request.content
@@ -303,6 +314,8 @@ class FakeConnect:
         return httpx.Response(201, json={"data": self._json("appStoreReviewDetails", id_, set())})
 
     def _refused(self, type_: str, attributes: dict) -> httpx.Response | None:
+        if self.refuse_text and self.refuse_text[0] == type_:
+            return httpx.Response(self.refuse_text[1], text=self.refuse_text[2])  # not JSON
         for refused_type, attribute, status, detail in self.refusals:
             if refused_type == type_ and attribute in attributes:
                 return _error(status, detail)
@@ -411,13 +424,9 @@ def fill_from_kit(fake: FakeConnect, kit: Path, *, screenshots: bool = True) -> 
         supportUrl=listing["support_url"], marketingUrl=listing["marketing_url"])
 
 
-def _filled_notes(kit: Path, key: str = "old-youtube-key", link: str = "https://youtu.be/old-recording",
-                  email: str = "old-review@example.com", password: str = "old-google-pass") -> str:
-    """The kit's review notes as an earlier run wrote them, with `key`, `link` and the
-    Google review account's `email` and `password`."""
-    return ((kit / "review-notes.md").read_text(encoding="utf-8").strip()
-            .replace("<screen recording link>", link).replace("<Google account email>", email)
-            .replace("<Google account password>", password).replace("<YouTube API key>", key))
+def _filled_notes(kit: Path, link: str = "https://youtu.be/old-recording") -> str:
+    """The kit's review notes as an earlier run wrote them, with `link`."""
+    return (kit / "review-notes.md").read_text(encoding="utf-8").strip().replace("<screen recording link>", link)
 
 
 @pytest.fixture
@@ -574,7 +583,7 @@ def test_kit_values(kit):
     assert loaded.version_localization["description"] == raw.strip() != raw
     assert loaded.version_localization["keywords"].startswith("live,stream,")
     assert loaded.version_localization["supportUrl"] == "https://chattersyn.redcyberdragon.net"
-    assert loaded.notes.startswith("ChatterSyn is a chat client") and loaded.notes.endswith("<YouTube API key>")
+    assert loaded.notes.startswith("ChatterSyn is a chat client") and loaded.notes.endswith("Ignore and Report.")
     assert loaded.screenshots == tuple(kit / "screenshots" / name for name in SHOTS)
 
 
@@ -594,11 +603,11 @@ def test_kit_answer_it_cannot_map(kit, line, replacement, named):
         load_kit(kit)
 
 
-def test_notes_need_both_placeholders(kit):
-    """The notes get the YouTube API key where they say: without the place, stop."""
+def test_notes_need_the_placeholder(kit):
+    """The notes get the recording link where they say: without the place, stop."""
     notes = kit / "review-notes.md"
-    notes.write_text(notes.read_text(encoding="utf-8").replace("<YouTube API key>", ""), encoding="utf-8")
-    with pytest.raises(ValueError, match="<YouTube API key>"):
+    notes.write_text(notes.read_text(encoding="utf-8").replace("<screen recording link>", ""), encoding="utf-8")
+    with pytest.raises(ValueError, match="<screen recording link>"):
         load_kit(kit)
 
 
@@ -703,14 +712,12 @@ def test_refusal_stops(fake, push):
 
 PROMPT_LABELS = ("Twitch review account user name", "Twitch review account password", "contact first name",
                  "contact last name", "contact phone", "contact email",
-                 "Google review account email for the review notes",
-                 "Google review account password for the review notes",
-                 "YouTube API key for the review notes", "screen recording link for the review notes")
+                 "screen recording link for the review notes")
 # Answers in prompt order: Twitch user name and password, first name, last name, phone,
-# email, Google review account email and password, YouTube API key, screen-recording link.
+# email, screen-recording link.
 ALL_ANSWERS = ("chattersyn_review", "s3cret-pass", "Avery", "Quinn", "+1 555 0199", "dev@example.com",
-               "review@example.com", "g00gle-pass", "test-youtube-key-123", "https://youtu.be/review-recording")
-# The four review-notes answers alone (the other six left empty).
+               "https://youtu.be/review-recording")
+# The review-notes answer alone (the other six left empty).
 NOTES_ANSWERS = ("", "", "", "", "", "", *ALL_ANSWERS[6:])
 
 
@@ -804,8 +811,7 @@ def test_refusal_message_hides_values(fake, kit, push):
 
 
 def test_notes_filled_in(fake, kit, push):
-    """ALP-11: with all four notes answers, each value takes its placeholder's place, and
-    the key is still the last line."""
+    """ALP-11: with the link, it takes its placeholder's place."""
     fill_from_kit(fake, kit)
     fake.add_review(notes="Old notes")
     code, lines = push(answers=NOTES_ANSWERS)
@@ -814,24 +820,16 @@ def test_notes_filled_in(fake, kit, push):
     assert code == 0
     written = fake.attributes("appStoreReviewDetails", "review1")["notes"]
     kit_notes = (kit / "review-notes.md").read_text(encoding="utf-8").strip()
-    assert written == (kit_notes.replace("<screen recording link>", "https://youtu.be/review-recording")
-                       .replace("<Google account email>", "review@example.com")
-                       .replace("<Google account password>", "g00gle-pass")
-                       .replace("<YouTube API key>", "test-youtube-key-123"))
+    assert written == kit_notes.replace("<screen recording link>", "https://youtu.be/review-recording")
     assert "SCREEN RECORDING\nhttps://youtu.be/review-recording\nIt shows" in written
-    assert ("GOOGLE DEMO ACCOUNT FOR REVIEW\nEmail address on the first line, password on the second:\n"
-            "review@example.com\ng00gle-pass\n") in written
-    assert written.endswith("YOUTUBE DATA API KEY FOR REVIEW\ntest-youtube-key-123")
-    assert "<" not in written.split("SCREEN RECORDING")[1]
+    assert "<" not in written  # no placeholder reaches App Review
 
 
-def test_notes_kept_without_key(fake, kit, push):
-    """ALP-12: the Google account and the link are given, the key is left empty: the
-    notes are kept."""
+def test_notes_kept_without_the_link(fake, kit, push):
+    """ALP-12: the link is left empty: the notes are kept."""
     fill_from_kit(fake, kit)
     fake.add_review(notes="Old notes")
-    answers = ("", "", "", "", "", "dev@example.com", "review@example.com", "g00gle-pass", "",
-               "https://youtu.be/review-recording")
+    answers = ("", "", "", "", "", "dev@example.com", "")
     assert push("--apply", answers=answers) == (0, ["contact email: will change", NOTES_WAITING,
                                                     "Wrote 1 change."])
     assert fake.attributes("appStoreReviewDetails", "review1")["notes"] == "Old notes"
@@ -841,14 +839,11 @@ def test_notes_kept_without_key(fake, kit, push):
 
 @pytest.mark.parametrize("answers", [
     (),
-    ("", "", "", "", "", "", "", "", "test-youtube-key-123"),
-    ("", "", "", "", "", "", "review@example.com", "", "test-youtube-key-123",
-     "https://youtu.be/review-recording"),
-], ids=["no answers", "key only", "all but the Google password"])
-def test_changed_notes_need_all_four_answers(fake, kit, push, answers):
-    """ALP-21: review-notes.md changed since App Store Connect got the notes: without all
-    four notes answers (the Google review account's email and password, the key and the
-    link) the run can't write them, and says so instead of up to date."""
+    ("", "", "", "", "", "", ""),
+], ids=["no answers", "empty link"])
+def test_changed_notes_need_the_link(fake, kit, push, answers):
+    """ALP-21: review-notes.md changed since App Store Connect got the notes: without the
+    link the run can't write them, and says so instead of up to date."""
     fill_from_kit(fake, kit)
     fake.add_review(notes=_filled_notes(kit))
     notes = kit / "review-notes.md"
@@ -856,30 +851,6 @@ def test_changed_notes_need_all_four_answers(fake, kit, push, answers):
     assert push(answers=answers) == (0, [PREVIEW, NOTES_WAITING])
     assert push("--apply", answers=answers) == (0, [NOTES_WAITING])
     assert fake.writes() == []
-
-
-def test_google_account_answers_are_hidden(fake, kit, push):
-    """GSI-9: the Google review account's email and password are asked with hidden
-    prompts and show neither in the preview, nor in the --apply output, nor in a
-    refusal."""
-    fill_from_kit(fake, kit)
-    fake.add_review(notes="Old notes")
-    code, preview = push(answers=NOTES_ANSWERS)
-    assert code == 0
-    hidden = " (not shown; empty keeps App Store Connect's): "
-    assert push.prompts[6:8] == [
-        "Google review account email for the review notes" + hidden,
-        "Google review account password for the review notes" + hidden]
-    code, applied = push("--apply", answers=NOTES_ANSWERS)
-    assert code == 0
-    fake.attributes("appStoreReviewDetails", "review1")["notes"] = "Old notes"
-    fake.refuse("appStoreReviewDetails", "notes", 409,
-                "notes with review@example.com and g00gle-pass are not valid")
-    code, refused = push("--apply", answers=NOTES_ANSWERS)
-    assert code == 1
-    assert refused[-1].endswith("notes with <hidden> and <hidden> are not valid")
-    for line in [*preview, *applied, *refused]:
-        assert "review@example.com" not in line and "g00gle-pass" not in line, line
 
 
 def test_notes_compared_without_the_answers(fake, kit, push):
@@ -894,6 +865,7 @@ def test_notes_compared_without_the_answers(fake, kit, push):
 
 
 REPLACED = "screenshots: will be replaced with 1-chat.png, 2-dashboard.png, 3-tabs.png"
+UPLOADING = [f"Uploading {name}…" for name in SHOTS]  # one line per file as it uploads
 
 
 def _screenshot_reads(fake) -> list[str]:
@@ -914,7 +886,7 @@ def test_changed_screenshot_replaces_the_set(fake, kit, push):
     fill_from_kit(fake, kit)
     fake.attributes("appScreenshots", "old2")["sourceFileChecksum"] = "0" * 32
     assert push() == (0, [PREVIEW, REPLACED])
-    assert push("--apply") == (0, [REPLACED, "Wrote 1 change."])
+    assert push("--apply") == (0, [*UPLOADING, REPLACED, "Wrote 1 change."])
     assert ("appScreenshots", "old1") not in fake.objects and ("appScreenshots", "old2") not in fake.objects
     shots = fake.screenshots()
     assert [shot["fileName"] for shot in shots] == list(SHOTS)
@@ -937,7 +909,7 @@ def test_interrupted_replacement(fake, kit, push):
     fake.add_screenshot_set([("1-chat.png", _md5(kit / "screenshots" / "1-chat.png"), "COMPLETE"),
                              ("2-dashboard.png", None, "AWAITING_UPLOAD")])
     assert push() == (0, [PREVIEW, REPLACED])
-    assert push("--apply") == (0, [REPLACED, "Wrote 1 change."])
+    assert push("--apply") == (0, [*UPLOADING, REPLACED, "Wrote 1 change."])
     assert [shot["fileName"] for shot in fake.screenshots()] == list(SHOTS)
     assert all(shot["assetDeliveryState"]["state"] == "COMPLETE" for shot in fake.screenshots())
 
@@ -946,7 +918,7 @@ def test_no_set_creates_one(fake, kit, push):
     """ALP-16: without a Mac screenshot set, the push makes one for the English (U.S.)
     version localization."""
     fill_from_kit(fake, kit, screenshots=False)
-    assert push("--apply") == (0, [REPLACED, "Wrote 1 change."])
+    assert push("--apply") == (0, [*UPLOADING, REPLACED, "Wrote 1 change."])
     created = next(request for request in fake.writes() if request.url.path == "/v1/appScreenshotSets")
     assert _body(created) == {"type": "appScreenshotSets", "attributes": {"screenshotDisplayType": "APP_DESKTOP"},
                               "relationships": {"appStoreVersionLocalization": {
@@ -969,8 +941,11 @@ def test_still_processing_is_reported(fake, kit, push):
     fill_from_kit(fake, kit, screenshots=False)
     fake.stay_processing = True
     code, lines = push("--apply")
-    assert (code, lines) == (0, [REPLACED, "Apple is still processing the screenshots; App Store Connect "
-                                           "shows them when it's done.", "Wrote 1 change."])
+    waiting = [f"Waiting for Apple to process the screenshots ({seconds} s so far)…"
+               for seconds in range(30, 300, 30)]
+    assert (code, lines) == (0, [*UPLOADING, *waiting, REPLACED,
+                                 "Apple is still processing the screenshots; App Store Connect "
+                                 "shows them when it's done.", "Wrote 1 change."])
 
 
 def test_reordered_screenshots_are_replaced(fake, kit, push):
@@ -979,4 +954,95 @@ def test_reordered_screenshots_are_replaced(fake, kit, push):
     fill_from_kit(fake, kit, screenshots=False)
     fake.add_screenshot_set([(name, _md5(kit / "screenshots" / name), "COMPLETE")
                              for name in ("3-tabs.png", "1-chat.png", "2-dashboard.png")])
+    assert push() == (0, [PREVIEW, REPLACED])
+
+
+# -- app-store-view-only-and-fixes 7.4 ---------------------------------------------------
+
+
+def _push_timed(fake, kit, api_key, *args, answers=()):
+    """push() with a clock: (exit code, events), events being ("out", line) and
+    ("sleep", seconds) in the order they happened."""
+    events: list[tuple[str, object]] = []
+    replies = iter(answers)
+    code = appstore_listing.main(
+        ["--api-key-p8", str(api_key), "--key-id", "KEY123", "--issuer-id", "issuer-uuid",
+         "--kit", str(kit), *args],
+        getpass=lambda prompt: next(replies, ""), out=lambda line: events.append(("out", line)),
+        client=httpx.Client(transport=httpx.MockTransport(fake)),
+        sleep=lambda seconds: events.append(("sleep", seconds)))
+    return code, events
+
+
+def test_waiting_line_every_30s_AVF_44(fake, kit, api_key):
+    """AVF-44: Apple takes 2 minutes: a waiting line at least every 30 seconds."""
+    fill_from_kit(fake, kit, screenshots=False)
+    fake.stay_processing = True
+    fake.finish_after_gets = 25  # 24 checks 5 s apart: 2 minutes
+    code, events = _push_timed(fake, kit, api_key, "--apply")
+    assert code == 0
+    waited = 0
+    for kind, value in events:
+        if kind == "sleep":
+            waited += value
+            assert waited <= 30, events
+        elif "Waiting for Apple" in value or value.startswith("Uploading "):
+            waited = 0
+    lines = [value for kind, value in events if kind == "out"]
+    assert sum("Waiting for Apple" in line for line in lines) >= 3
+    assert lines[-2:] == [REPLACED, "Wrote 1 change."]
+
+
+def test_failed_without_reason_AVF_45(fake, kit, push):
+    fill_from_kit(fake, kit, screenshots=False)
+    fake.processing_failures["1-chat.png"] = ("", "")
+    code, lines = push("--apply")
+    assert code == 1
+    assert lines[-1].endswith("Apple couldn't process 1-chat.png and gave no reason.")
+
+
+def test_no_google_questions_AVF_54(fake, kit, push):
+    """AVF-54 / GSI-9: no Google review account or key is asked for."""
+    fill_from_kit(fake, kit)
+    push()
+    asked = " ".join(push.prompts).lower()
+    assert "google" not in asked and "api key" not in asked
+    assert push.prompts == [f"{label} (not shown; empty keeps App Store Connect's): "
+                            for label in PROMPT_LABELS]
+
+
+def test_password_as_typed_AVF_55(fake, kit, push):
+    fill_from_kit(fake, kit)
+    fake.add_review(demoAccountName="chattersyn_review", demoAccountPassword="old",
+                    demoAccountRequired=True, notes=_filled_notes(kit))
+    code, _lines = push("--apply", answers=("", "pass word "))
+    assert code == 0
+    assert fake.attributes("appStoreReviewDetails", "review1")["demoAccountPassword"] == "pass word "
+
+
+def test_hidden_before_shortening_AVF_56(fake, kit, push):
+    """AVF-56: a long non-JSON answer repeating the email across its 300th character."""
+    fill_from_kit(fake, kit)
+    fake.add_review()
+    email = "dev@example.com"
+    body = "x" * 292 + email + " and more " * 40
+    fake.refuse_text = ("appStoreReviewDetails", 500, body)
+    code, lines = push("--apply", answers=("", "", "", "", "", email))
+    assert code == 1
+    for piece in ("dev@", "@example", "example.com", "dev@exa"):
+        assert not any(piece in line for line in lines), piece
+    assert "<hidden>" in lines[-1]
+
+
+def test_upload_refused_with_http_error(fake, kit, push):
+    fill_from_kit(fake, kit, screenshots=False)
+    fake.upload_status = 500
+    code, lines = push("--apply")
+    assert code == 1
+    assert "500" in lines[-1] and "1-chat.png" in lines[-1]
+
+
+def test_failed_screenshot_found_at_preview(fake, kit, push):
+    fill_from_kit(fake, kit, screenshots=False)
+    fake.add_screenshot_set([(name, _md5(kit / "screenshots" / name), "FAILED") for name in SHOTS])
     assert push() == (0, [PREVIEW, REPLACED])

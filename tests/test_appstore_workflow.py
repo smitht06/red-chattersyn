@@ -83,6 +83,17 @@ def test_no_job_needs_app_store():
     for name, job in _jobs().items():
         for needs in re.findall(r"^    needs: (.*)$", job, flags=re.MULTILINE):
             assert "app-store" not in needs, name
+        # block-list form: "    needs:" then "      - job" lines
+        for block in re.findall(r"^    needs:\n((?:      - .*\n)+)", job, flags=re.MULTILINE):
+            assert "app-store" not in block, name
+
+
+def test_no_job_needs_app_store_sees_block_lists(monkeypatch):
+    jobs = {"x": "    runs-on: y\n    needs:\n      - build\n      - app-store\n    steps:\n"}
+    import sys
+    monkeypatch.setattr(sys.modules[__name__], "_jobs", lambda: jobs)
+    with pytest.raises(AssertionError):
+        test_no_job_needs_app_store()
 
 
 def test_smoke_runs_after_adhoc_signing():
@@ -236,3 +247,38 @@ def test_cleanup_removes_every_apple_file():
             "installer.cer"} <= written
     for name in written:
         assert f'"$RUNNER_TEMP/{name}"' in step, name
+
+
+# -- the built-in YouTube key (app-store-view-only-and-fixes 7.1) ------------------------
+
+
+def test_only_app_store_job_has_key_AVF_41():
+    """AVF-41: only the App Store job names the secret; its build step gets it."""
+    for name, job in _jobs().items():
+        if name != "app-store":
+            assert "APPSTORE_YOUTUBE_API_KEY" not in job, name
+            assert "CHATTERSYN_APPSTORE_YOUTUBE_KEY" not in job, name
+    [build] = [s for s in _steps(_app_store()) if s.startswith("name: Build (App Store)")]
+    assert "CHATTERSYN_APPSTORE_YOUTUBE_KEY: ${{ secrets.APPSTORE_YOUTUBE_API_KEY }}" in build
+
+
+def test_key_check_runs_every_time_before_upload_AVF_39_AVF_40():
+    steps = _steps(_app_store())
+    names = [s.split("\n", 1)[0] for s in steps]
+    [key] = [s for s in steps if s.startswith("name: Built-in YouTube key")]
+    assert _step_if(key) == ""
+    assert "youtube-key --would-upload" in key
+    assert f"{TAG} && {READY} && 'yes' || 'no'" in re.sub(r"\s+", " ", key)
+    index = names.index("name: Built-in YouTube key")
+    assert names.index("name: Apple secrets") < index
+    assert index < next(i for i, s in enumerate(steps) if "altool" in s)
+
+
+def test_signing_files_ignored_AVF_43():
+    """AVF-43: dist.p12 and ChatterSyn.provisionprofile in the repo root are ignored."""
+    if shutil.which("git") is None:
+        pytest.skip("needs git")
+    root = WORKFLOW.parent.parent.parent
+    for name in ("dist.p12", "ChatterSyn.provisionprofile"):
+        result = subprocess.run(["git", "check-ignore", "-q", name], cwd=root)
+        assert result.returncode == 0, name

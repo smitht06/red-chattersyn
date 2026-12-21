@@ -28,7 +28,7 @@ from pathlib import Path
 
 import httpx
 from appstore_bundle import BUNDLE_ID
-from appstore_ci import EDITABLE, RELEASED, AppStoreConnect, AppStoreConnectError
+from appstore_ci import EDITABLE, RELEASED, AppStoreConnect, AppStoreConnectError, shorten
 
 KIT = Path(__file__).resolve().parent.parent / "packaging" / "appstore"
 LOCALE = "en-US"
@@ -57,8 +57,6 @@ _YES_NO = {"Yes": True, "No": False}
 _LEVELS = {"None": "NONE", "Infrequent/Mild": "INFREQUENT_OR_MILD", "Frequent/Intense": "FREQUENT_OR_INTENSE",
            "Infrequent": "INFREQUENT", "Frequent": "FREQUENT"}
 _LEVEL_WORDS = {value: words for words, value in _LEVELS.items()}
-PLACEHOLDERS = ("<screen recording link>", "<Google account email>", "<Google account password>",
-                "<YouTube API key>")
 
 # App information that App Store Connect no longer lets anyone edit.
 _CLOSED_INFO = frozenset({"READY_FOR_DISTRIBUTION", "REPLACED_WITH_NEW_INFO"})
@@ -78,7 +76,8 @@ _LABELS = {
 
 # The App Review values that must never be in the repository: asked on every run without
 # showing what is typed, sent only to App Store Connect. (key, label), in asking order;
-# the first six are appStoreReviewDetails attributes, the last four fill in the notes.
+# the first six are appStoreReviewDetails attributes, the rest fill in the notes. No
+# Google account or YouTube API key: the App Store build reads YouTube with its own key.
 PRIVATE = (
     ("demoAccountName", "Twitch review account user name"),
     ("demoAccountPassword", "Twitch review account password"),
@@ -86,24 +85,23 @@ PRIVATE = (
     ("contactLastName", "contact last name"),
     ("contactPhone", "contact phone"),
     ("contactEmail", "contact email"),
-    ("google_email", "Google review account email for the review notes"),
-    ("google_password", "Google review account password for the review notes"),
-    ("youtube_key", "YouTube API key for the review notes"),
     ("recording_link", "screen recording link for the review notes"),
 )
-# Each notes answer and the placeholder it takes the place of.
-NOTES_ANSWERS = (("recording_link", "<screen recording link>"), ("google_email", "<Google account email>"),
-                 ("google_password", "<Google account password>"), ("youtube_key", "<YouTube API key>"))
+_REVIEW_KEYS = 6  # PRIVATE[:6] are appStoreReviewDetails attributes
+# The one table of review-notes placeholders: each notes answer and the placeholder in
+# review-notes.md it takes the place of.
+NOTES_PLACEHOLDERS = (("recording_link", "<screen recording link>"),)
+_AS_TYPED = frozenset({"demoAccountPassword"})  # sent exactly as typed, spaces included
 HIDDEN = "<hidden>"
 
 SCREENSHOT_TYPE = "APP_DESKTOP"  # the Mac screenshot set
 _SHOT_DONE = frozenset({"UPLOAD_COMPLETE", "COMPLETE"})  # uploaded; Apple processing or done
 _PROCESSING_CHECKS = 60  # at most 5 minutes, 5 s apart
+_CHECKS_PER_LINE = 6  # a waiting line every 30 s of processing
 STILL_PROCESSING = "Apple is still processing the screenshots; App Store Connect shows them when it's done."
 
 UP_TO_DATE = "The listing is up to date."
-NOTES_WAITING = ("review notes: differ from review-notes.md; answer the Google review account's email and "
-                 "password, the YouTube API key and the screen recording link to write them")
+NOTES_WAITING = ("review notes: differ from review-notes.md; answer the screen recording link to write them")
 PREVIEW = ("Fields that differ from packaging/appstore/ (nothing written; run again with "
            "--apply to write them):")
 NO_OPEN_VERSION = ("No version is open in App Store Connect: a new version must exist first "
@@ -165,7 +163,7 @@ def load_kit(folder: Path = KIT) -> Kit:
     else:
         raise ValueError(f"content_rights must start with Yes or No, not {rights!r}")
     notes = (folder / "review-notes.md").read_text(encoding="utf-8").strip()
-    for placeholder in PLACEHOLDERS:
+    for _key, placeholder in NOTES_PLACEHOLDERS:
         if placeholder not in notes:
             raise ValueError(f"review-notes.md has no {placeholder} to fill in")
     screenshots = tuple(sorted((folder / "screenshots").glob("*.png")))
@@ -293,7 +291,7 @@ class ListingConnect(AppStoreConnect):
         return self._resource(found) if found else None
 
     def replace_screenshots(self, localization_id: str, set_id: str | None, old_ids: Sequence[str],
-                            files: Sequence[Path], sleep) -> bool:
+                            files: Sequence[Path], sleep, progress=lambda line: None) -> bool:
         """Replace the Mac set with `files`, in that order: delete the old screenshots,
         reserve, upload and commit each file, set the order, then wait for Apple's
         processing. False when Apple is still processing after the wait."""
@@ -307,6 +305,7 @@ class ListingConnect(AppStoreConnect):
             self._call("DELETE", f"/v1/appScreenshots/{shot_id}")
         uploaded: list[tuple[str, str]] = []
         for path in files:
+            progress(f"Uploading {path.name}…")
             data = path.read_bytes()
             reserved = self._call("POST", "/v1/appScreenshots", body={"data": {
                 "type": "appScreenshots", "attributes": {"fileName": path.name, "fileSize": len(data)},
@@ -321,7 +320,7 @@ class ListingConnect(AppStoreConnect):
             uploaded.append((reserved["id"], path.name))
         self._call("PATCH", f"/v1/appScreenshotSets/{set_id}/relationships/appScreenshots",
                    body={"data": [{"type": "appScreenshots", "id": shot_id} for shot_id, _name in uploaded]})
-        return self._processed(uploaded, sleep)
+        return self._processed(uploaded, sleep, progress)
 
     def _upload(self, name: str, operation: dict, data: bytes) -> None:
         """One part of an upload, to Apple's presigned URL: its own headers only, never
@@ -334,18 +333,24 @@ class ListingConnect(AppStoreConnect):
         except httpx.HTTPError as exc:
             raise AppStoreConnectError(None, f"uploading {name}: {exc!r}") from exc
         if response.status_code >= 400:
-            raise AppStoreConnectError(response.status_code, f"uploading {name}: {response.text[:300]}")
+            raise AppStoreConnectError(response.status_code, f"uploading {name}: {response.text}")
 
-    def _processed(self, shots: list[tuple[str, str]], sleep) -> bool:
+    def _processed(self, shots: list[tuple[str, str]], sleep, progress) -> bool:
         pending = dict(shots)
         for check in range(_PROCESSING_CHECKS):
+            if check and check % _CHECKS_PER_LINE == 0:  # a line at least every 30 s (AVF-44)
+                progress(f"Waiting for Apple to process the screenshots ({check * 5} s so far)…")
             for shot_id, name in list(pending.items()):
                 state = self._data(f"/v1/appScreenshots/{shot_id}")["attributes"].get("assetDeliveryState") or {}
                 if state.get("state") == "COMPLETE":
                     del pending[shot_id]
                 elif state.get("state") == "FAILED":
-                    errors = "; ".join(f"{error.get('code')}: {error.get('description')}"
+                    errors = "; ".join(": ".join(part for part in (error.get("code"), error.get("description"))
+                                                 if part)
                                        for error in state.get("errors") or [])
+                    errors = "; ".join(part for part in errors.split("; ") if part)
+                    if not errors:
+                        raise AppStoreConnectError(None, f"Apple couldn't process {name} and gave no reason.")
                     raise AppStoreConnectError(None, f"Apple couldn't process {name}: {errors}")
             if not pending:
                 return True
@@ -388,9 +393,13 @@ def same(old, new) -> bool:
 
 def ask_private(getpass) -> dict[str, str]:
     """One hidden prompt per private App Review value, in PRIVATE order; "" keeps App
-    Store Connect's value."""
-    return {key: getpass(f"{label} (not shown; empty keeps App Store Connect's): ").strip()
-            for key, label in PRIVATE}
+    Store Connect's value. The password is kept exactly as typed (AVF-55); the rest
+    lose surrounding spaces."""
+    answers = {}
+    for key, label in PRIVATE:
+        typed = getpass(f"{label} (not shown; empty keeps App Store Connect's): ")
+        answers[key] = typed if key in _AS_TYPED else typed.strip()
+    return answers
 
 
 def hide(text: str, private: dict[str, str]) -> str:
@@ -404,14 +413,14 @@ def _review_changes(kit: Kit, review: Resource, private: dict[str, str]) -> list
     current = review.attributes
     labels = dict(PRIVATE)
     found = [Change(review, key, labels[key], current.get(key), private[key], private=True)
-             for key, _label in PRIVATE[:6] if private.get(key) and not same(current.get(key), private[key])]
+             for key, _label in PRIVATE[:_REVIEW_KEYS] if private.get(key) and not same(current.get(key), private[key])]
     if (private.get("demoAccountName") or private.get("demoAccountPassword")) \
             and current.get("demoAccountRequired") is not True:
         found.append(Change(review, "demoAccountRequired", "Sign-in required", current.get("demoAccountRequired"),
                             True))
     if _notes_answered(private):
         notes = kit.notes
-        for key, placeholder in NOTES_ANSWERS:
+        for key, placeholder in NOTES_PLACEHOLDERS:
             notes = notes.replace(placeholder, private[key])
         if not same(current.get("notes"), notes):
             found.append(Change(review, "notes", "review notes", current.get("notes"), notes, private=True))
@@ -419,22 +428,23 @@ def _review_changes(kit: Kit, review: Resource, private: dict[str, str]) -> list
 
 
 def _notes_answered(private: dict[str, str]) -> bool:
-    """All four notes answers given: only then are the notes written, so App Review
-    never gets a placeholder."""
-    return all(private.get(key) for key, _placeholder in NOTES_ANSWERS)
+    """Every notes answer given: only then are the notes written, so App Review never
+    gets a placeholder."""
+    return all(private.get(key) for key, _placeholder in NOTES_PLACEHOLDERS)
 
 
 def _matches_notes(kit_notes: str, notes) -> bool:
     """Whether `notes` are the kit's notes with some one-line value where each
     placeholder is: how an earlier run's notes compare without the private answers."""
-    pieces = re.split("|".join(re.escape(placeholder) for placeholder in PLACEHOLDERS), kit_notes)
+    pieces = re.split("|".join(re.escape(placeholder) for _key, placeholder in NOTES_PLACEHOLDERS),
+                      kit_notes)
     return re.fullmatch("[^\n]+".join(re.escape(piece) for piece in pieces), _text(notes)) is not None
 
 
 def notes_waiting(kit: Kit, snapshot: Snapshot, private: dict[str, str]) -> bool:
     """Whether App Review's notes differ from review-notes.md while this run can't write
-    them: one of the four notes answers left empty. Before App Review details exist, the
-    notes are setup step 15's job, not a difference."""
+    them: a notes answer left empty. Before App Review details exist, the
+    notes are setup step 14's job, not a difference."""
     if snapshot.review is None or _notes_answered(private):
         return False
     return not _matches_notes(kit.notes, snapshot.review.attributes.get("notes"))
@@ -500,13 +510,13 @@ def describe(change: Change) -> list[str]:
     return [f"{change.label}: {_show(change.old)} → {_show(change.new)}"]
 
 
-def _write(store, version_id: str, snapshot: Snapshot, group: list[Change], sleep) -> bool:
+def _write(store, version_id: str, snapshot: Snapshot, group: list[Change], sleep, progress) -> bool:
     """Write one resource's changes; False when Apple is still processing screenshots."""
     target = group[0].target
     if target.type == "appScreenshotSets":
         [change] = group
         return store.replace_screenshots(snapshot.version_localization.id, target.id or None, change.old,
-                                         change.new, sleep)
+                                         change.new, sleep, progress)
     attributes = {change.key: change.new for change in group if not change.relationship}
     if target.type == "appStoreReviewDetails" and not target.id:
         store.create_review_detail(version_id, attributes)
@@ -550,7 +560,7 @@ def run(store, kit: Kit, *, apply: bool, getpass, out, sleep) -> int:
         # ends the run, and what was written before it stays written.
         for _target, grouped in itertools.groupby(found, key=lambda change: (change.target.type, change.target.id)):
             group = list(grouped)
-            processed = _write(store, version.id, snapshot, group, sleep)
+            processed = _write(store, version.id, snapshot, group, sleep, out)
             for change in group:
                 for line in describe(change):
                     out(line)
@@ -562,7 +572,7 @@ def run(store, kit: Kit, *, apply: bool, getpass, out, sleep) -> int:
             out(f"Wrote {len(found)} change{'' if len(found) == 1 else 's'}.")
         return 0
     except AppStoreConnectError as exc:
-        out(hide(str(exc), private))
+        out(shorten(hide(str(exc), private)))  # hidden first, then cut (AVF-56)
         return 1
 
 

@@ -151,3 +151,21 @@ def test_update_message_mutates_pending_row(qapp):
 def test_update_message_unknown_id(qapp):
     model = MessageModel()
     assert model.update_message("nope", lambda m: None) is False
+
+
+def test_remove_where_drops_shown_and_queued_rows(qapp):
+    """chat-safety AVF-1: ignoring removes a person's rows, shown or still queued."""
+    model = MessageModel(max_messages=10)
+    for msg_id in ("1", "2", "3"):
+        model.add(_msg(msg_id))
+    model.flush()
+    model.add(_msg("4"))
+    removed = []
+    model.rowsRemoved.connect(lambda *args: removed.append(args[1:]))
+    gone = model.remove_where(lambda m: m.id in ("1", "3", "4"))
+    assert sorted(m.id for m in gone) == ["1", "3", "4"]
+    model.flush()
+    assert [m.id for m in model.all_messages()] == ["2"]
+    assert removed  # views were told
+    assert model.remove_where(lambda m: False) == []
+

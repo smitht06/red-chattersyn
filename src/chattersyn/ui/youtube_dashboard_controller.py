@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from PySide6.QtCore import QDateTime, QLocale, QTimer
@@ -32,6 +33,7 @@ from ..services.youtube.dashboard import (
 )
 from ..services.youtube.quota import Pool
 from ..services.youtube.service import WatchState, YoutubeState
+from .tab import Tab
 
 log = logging.getLogger(__name__)
 
@@ -60,6 +62,8 @@ class TabYouTube:
     shared_limit: bool = False  # the wait is the built-in client's shared quota
     editable: bool = False  # the user's own stream, live or scheduled
     settled: WatchState | None = None  # last state that was not a check/wait/hiccup
+    save_error: str = ""  # this tab's failed save, shown on it until its ✕
+    signin_lost: bool = False  # not editable only for want of a sign-in: edits kept
 
 
 EditKey = tuple[str, str]  # (tab key, video id)
@@ -80,6 +84,7 @@ class YouTubeDashState:
     categories: list[tuple[str, str]] | None = None  # (id, name); None = not read
     categories_reading: bool = False
     saving: set[EditKey] = field(default_factory=set)  # one save at a time per video
+    closed: bool = False  # the window closed: nothing paints or ticks any more
 
 
 def _state(win) -> YouTubeDashState:
@@ -101,7 +106,6 @@ def _section(win):
 
 
 def _current_tab(win):
-    from .tab import Tab
     widget = win._notebook.currentWidget()
     return widget if isinstance(widget, Tab) and widget.youtube_target else None
 
@@ -125,8 +129,10 @@ def _format_time(when: dt.datetime) -> str:
 
 # -- hooks -------------------------------------------------------------------------------
 
-def on_state(win, tab, event: YoutubeState) -> None:
-    """A YouTube state event for `tab` (after the tab recorded its ids)."""
+def on_state(win, tab, event: YoutubeState, on_tab_changed: Callable[[object, Tab], None]) -> None:
+    """A YouTube state event for `tab` (after the tab recorded its ids).
+    `on_tab_changed(win, tab)` lets the dashboard header and feed follow; it is
+    passed in because dashboard_controller imports this module."""
     state = _state(win)
     record = state.tabs.setdefault(tab.tab_key, TabYouTube())
     channel_known = bool(record.channel_id)
@@ -156,10 +162,13 @@ def on_state(win, tab, event: YoutubeState) -> None:
     own = youtube is not None and youtube.owns_channel(record.channel_id)
     was_editable = record.editable
     record.editable = next_editable(own, event.state, was_editable)
-    if was_editable and not record.editable:
+    if record.editable:
+        record.signin_lost = False
+    elif event.state is WatchState.AUTH_REQUIRED and (was_editable or record.signin_lost):
+        _keep_edits(win, tab.tab_key, record)  # a new sign-in brings them back
+    elif was_editable:
         state.edits.pop((tab.tab_key, record.video_id), None)  # ended: edits dropped
-    from . import dashboard_controller  # here: dashboard_controller imports this module
-    dashboard_controller.on_youtube_tab_changed(win, tab)
+    on_tab_changed(win, tab)
     if tab is _current_tab(win) and _shown(win):
         paint(win)
         if not channel_known and record.channel_id:
@@ -205,7 +214,11 @@ def on_identity_changed(win) -> None:
         own = youtube is not None and youtube.owns_channel(record.channel_id)
         was_editable = record.editable
         record.editable = own and record.settled in (WatchState.LIVE, WatchState.UPCOMING)
-        if was_editable and not record.editable:
+        if record.editable:
+            record.signin_lost = False
+        elif was_editable and (youtube is None or not youtube.self_channel_id()):
+            _keep_edits(win, tab_key, record)  # signed out: kept for the next sign-in
+        elif was_editable:
             state.edits.pop((tab_key, record.video_id), None)
     if _shown(win):
         paint(win)
@@ -215,10 +228,43 @@ def on_identity_changed(win) -> None:
 def stop(win) -> None:
     """Window closing: no timer may fire afterwards."""
     state = getattr(win, "_youtube_dash", None)
-    if state is not None and state.timer is not None:
-        state.timer.stop()
+    if state is not None:
+        state.closed = True
+        if state.timer is not None:
+            state.timer.stop()
     if _host(win) is not None:
         _section(win).stop()
+
+
+def on_tab_closed(win, tab_key: str) -> None:
+    """A tab closed: the panel keeps nothing of it (AVF-84)."""
+    state = getattr(win, "_youtube_dash", None)
+    if state is None:
+        return
+    state.tabs.pop(tab_key, None)
+    for key in [key for key in state.edits if key[0] == tab_key]:
+        del state.edits[key]
+    if state.painted is not None and state.painted[0] == tab_key:
+        state.painted = None
+
+
+def _keep_edits(win, tab_key: str, record: TabYouTube) -> None:
+    """The stream stops being editable only for want of a sign-in: keep its edits
+    (the section's, if it holds them) for when the user signs in again."""
+    record.signin_lost = True
+    state = _state(win)
+    key: EditKey = (tab_key, record.video_id)
+    if state.painted == key and _host(win) is not None:
+        edits = _section(win).edits()
+        if edits != (None, None):
+            state.edits[key] = edits
+
+
+def on_error_dismissed(win) -> None:
+    """The ✕ of the YouTube section's error line: that tab's save error is gone."""
+    tab = _current_tab(win)
+    if tab is not None:
+        record_for(win, tab).save_error = ""
 
 
 def channel_name(win, tab) -> str:
@@ -242,7 +288,7 @@ def _needs_connect(win, record: TabYouTube) -> bool:
 def paint(win) -> None:
     """The current tab's YouTube stream into the section."""
     tab = _current_tab(win)
-    if tab is None or _host(win) is None:
+    if tab is None or _host(win) is None or _state(win).closed:
         return
     record = record_for(win, tab)
     section = _section(win)
@@ -259,12 +305,24 @@ def paint(win) -> None:
             dash.edits[old] = section.edits()  # another tab: keep them for its return
         section.clear_edits()  # the same tab on another video: dropped (D20)
         restore = dash.edits.pop(key, None)
+        if old is None or old[0] != key[0]:
+            # The error line belongs to its tab (AVF-78).
+            if record.save_error:
+                section.status.show_error(record.save_error)
+            else:
+                section.status.clear()
         dash.painted = key
-    if not record.editable:
+    if record.signin_lost and not record.editable:
+        # Kept for the next sign-in (AVF-77): the fields hold them, still marked.
+        if restore is None and not section.edited_fields():
+            restore = dash.edits.get(key)
+    elif not record.editable:
         dash.edits.pop(key, None)
         if section.edited_fields():
             section.clear_edits()
         restore = None
+    elif restore is None and not section.edited_fields() and key in dash.edits:
+        restore = dash.edits.pop(key)  # signed in again: the kept edits return
     section.set_categories(dash.categories)
     section.set_values(record.title, record.category_id)
     if restore is not None:
@@ -272,6 +330,8 @@ def paint(win) -> None:
     section.set_editable(record.editable)
     live = state is WatchState.LIVE
     section.set_live(live, record.started_at, record.viewers, record.likes)
+    if not _shown(win):
+        section.stop()  # the uptime ticks only while the panel shows it (AVF-83)
     if not live:
         scheduled = format_when(record.scheduled_start) if record.scheduled_start else ""
         resume = _format_time(record.resume_at) if record.resume_at else ""
@@ -384,7 +444,8 @@ async def save(win) -> None:
     resume = youtube.pool_resume_at(Pool.SHARED)
     if resume is not None:
         quota = "Shared YouTube quota" if youtube.shared_limit_reached() else "YouTube quota"
-        section.status.show_error(f"{quota} used up until {_format_time(resume)}.")
+        record.save_error = f"{quota} used up until {_format_time(resume)}."
+        section.status.show_error(record.save_error)
         return
     key: EditKey = (tab.tab_key, record.video_id)
     video_id = record.video_id
@@ -416,14 +477,28 @@ async def _save(win, youtube, section, key: EditKey, video_id: str,
     except asyncio.CancelledError:
         raise
     except Exception as exc:
-        if _is_painted(win, key):
-            section.status.show_error(f"Save failed: {_reason(exc)}")
+        if record.video_id == video_id:
+            record.save_error = f"Save failed: {_reason(exc)}"  # its tab's, until ✕
+            if _is_painted(win, key):
+                section.status.show_error(record.save_error)
+        if isinstance(exc, YoutubeApiError) and exc.is_unauthenticated:
+            _keep_edits(win, key[0], record)  # a new sign-in is needed: keep them
         return
     dash = _state(win)
     dash.edits.pop(key, None)
-    if record.video_id == video_id:  # the tab did not move to another video meanwhile
-        record.title = title if title is not None else record.title
-        record.category_id = category if category is not None else record.category_id
+    if record.video_id == video_id:
+        record.save_error = ""
+    # Every tab on this stream shows the saved values at once (AVF-79), and the
+    # section, shown or hidden, drops this tab's now-saved edits (AVF-76).
+    for other in dash.tabs.values():
+        if other.video_id == video_id:
+            other.title = title if title is not None else other.title
+            other.category_id = category if category is not None else other.category_id
+    if dash.painted == key and _host(win) is not None:
+        section.clear_edits()
+        section.set_values(record.title, record.category_id)
+    elif dash.painted is not None and dash.painted[1] == video_id and _host(win) is not None:
+        section.set_values(record.title, record.category_id)
     if not _is_painted(win, key):
         return  # saved, but the user moved on: nothing to paint
     sentences = []
@@ -431,8 +506,6 @@ async def _save(win, youtube, section, key: EditKey, video_id: str,
         sentences.append(f"Title set to {title}.")
     if category is not None:
         sentences.append(f"Category set to {_category_name(win, category)}.")
-    section.clear_edits()
-    section.set_values(record.title, record.category_id)
     section.status.show_success(" ".join(sentences))
 
 

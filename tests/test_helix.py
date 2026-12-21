@@ -608,3 +608,51 @@ async def test_delete_eventsub_subscription():
         lambda h: h.delete_eventsub_subscription("sub-1"))
     assert params == {"id": "sub-1"}
     assert body is None and result is None
+
+
+# -- block list (chat safety) ------------------------------------------------------------
+
+
+@respx.mock
+async def test_blocked_users_follows_pagination():
+    _, helix = make_helix(["tok"])
+    route = respx.get(f"{BASE}/users/blocks").mock(side_effect=[
+        httpx.Response(200, json={"data": [{"user_id": "1", "user_login": "carol",
+                                            "display_name": "Carol"}],
+                                  "pagination": {"cursor": "next"}}),
+        httpx.Response(200, json={"data": [{"user_id": "2", "user_login": "dan",
+                                            "display_name": "Dan"}],
+                                  "pagination": {}}),
+    ])
+    rows = await helix.blocked_users("7")
+    assert rows == [{"user_id": "1", "user_login": "carol", "display_name": "Carol"},
+                    {"user_id": "2", "user_login": "dan", "display_name": "Dan"}]
+    first, second = (call.request.url.params for call in route.calls)
+    assert dict(first) == {"broadcaster_id": "7", "first": "100"}
+    assert dict(second) == {"broadcaster_id": "7", "first": "100", "after": "next"}
+
+
+@respx.mock
+async def test_block_and_unblock_user():
+    _, helix = make_helix(["tok"])
+    put = respx.put(f"{BASE}/users/blocks", params={"target_user_id": "123"}).mock(
+        return_value=httpx.Response(204))
+    delete = respx.delete(f"{BASE}/users/blocks", params={"target_user_id": "123"}).mock(
+        return_value=httpx.Response(204))
+    await helix.block_user("123")
+    await helix.unblock_user("123")
+    assert put.called and delete.called
+
+
+@respx.mock
+async def test_block_failure_raises_helix_error():
+    _, helix = make_helix(["tok"])
+    respx.put(f"{BASE}/users/blocks").mock(return_value=httpx.Response(
+        400, json={"message": "Invalid target_user_id"}))
+    try:
+        await helix.block_user("x")
+    except HelixError as exc:
+        assert str(exc) == "Invalid target_user_id"
+    else:
+        raise AssertionError("no HelixError")
+

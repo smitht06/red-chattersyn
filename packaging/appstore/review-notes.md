@@ -14,15 +14,24 @@ The Twitch demo account's user name and password are in App Review Information (
 If Twitch asks the demo account for an email code, the screen recording below shows the whole flow.
 
 YOUTUBE
-The Google demo account's email and password are on the last lines of these notes.
-1. Choose File > Connect YouTube Account… and sign in with the Google demo account in the browser window that opens.
-2. Choose File > New YouTube Tab and enter the URL of any live YouTube stream.
-3. Type a message in the box at the bottom of the tab and press Return.
-If Google asks the demo account for a verification code, or ChatterSyn says the shared YouTube quota is used up, read public chats with the YouTube Data API key on the last line of these notes instead: open Settings > Accounts, paste it into "Data API key" under "YouTube: advanced", click OK, and do step 2.
+No account is needed: ChatterSyn reads public YouTube chats with its own API key.
+1. Choose File > New YouTube Tab and enter @LofiGirl (Lofi Girl's channel, live around the clock).
+2. The stream's live chat appears in the tab within a few seconds.
+Sending, moderating and editing a stream on YouTube need the user's own Google Cloud client (Settings > Accounts > Use Own Google Client…), which review doesn't need.
+
+CHAT SAFETY
+• The agreement to the Twitch and YouTube community guidelines opens at first launch, before any chat.
+• Click a name in chat to open the user card: Ignore hides that person's messages (it also blocks them on Twitch when signed in), and Report… opens their channel page on Twitch or YouTube, where the platform's own Report is.
+• Settings > Safety lists the ignored people and has Hidden words, which hide every message that contains them.
+• Settings > About gives the support contact.
+• Twitch's AutoMod and YouTube's own chat filters also apply to every chat ChatterSyn shows.
+
+WHY CHATTERSYN ASKS FOR READ-WRITE ACCESS TO PICKED FILES
+Qt, which ChatterSyn is built with, opens every file the user picks read-write, so the app has the read-write entitlement for user-selected files. ChatterSyn only reads them (a sound file, a client_secrets.json file).
 
 WHY CHATTERSYN LISTENS ON LOCALHOST
 ChatterSyn listens on localhost (127.0.0.1) only, never on other network interfaces:
-• during a sign-in, to receive the browser's redirect back to the app (Twitch or Google);
+• during a sign-in, to receive the browser's redirect back to the app (Twitch or an own Google client);
 • when the user turns on Settings > Browser Sources, to serve the chat to OBS Studio as a browser source at http://localhost:17830/chat. It is off by default.
 
 THE KO-FI LINK
@@ -30,12 +39,4 @@ Settings > About has a link to the developer's Ko-fi page, where people can leav
 
 SCREEN RECORDING
 <screen recording link>
-It shows the Twitch sign-in, a message sent to Twitch, the YouTube sign-in and a YouTube chat read with the API key.
-
-GOOGLE DEMO ACCOUNT FOR REVIEW
-Email address on the first line, password on the second:
-<Google account email>
-<Google account password>
-
-YOUTUBE DATA API KEY FOR REVIEW
-<YouTube API key>
+It shows the terms agreement, the Twitch sign-in, a message sent to Twitch, a public YouTube chat read without signing in, and the user card's Ignore and Report.

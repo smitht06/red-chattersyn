@@ -197,3 +197,29 @@ async def test_api_key_problem_texts():
         assert svc.api_key_problem() == ""
     finally:
         await svc.stop()
+
+
+async def test_own_key_replaces_builtin_key_AVF_58(app_store, monkeypatch):
+    """AVF-58: an App Store build user who isn't signed in and saved their own key
+    reads with it; the App Store pool's estimate doesn't grow."""
+    from chattersyn import edition
+
+    monkeypatch.setattr(edition, "APP_STORE_YOUTUBE_KEY", "BUILTIN")
+    store = Store()
+    store.set("youtube_api_key", "KEY")
+    svc = YouTubeService(Settings({}), store)
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, json={"items": []}, request=request)
+
+    await svc.api._client.aclose()
+    svc.api._client = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url=BASE)
+    try:
+        await svc.api.channel_by_handle("@chan")
+        assert seen[-1].url.params.get("key") == "KEY"
+        assert svc.quota.used_in(Pool.APP_STORE) == 0
+        assert svc.public_pool() is Pool.KEY
+    finally:
+        await svc.stop()

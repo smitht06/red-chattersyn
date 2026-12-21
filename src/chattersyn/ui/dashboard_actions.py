@@ -1,6 +1,6 @@
 """Quick actions of the Twitch dashboard: ad, marker, raid, shield mode and chat
-modes. Called from `dashboard_controller`, which owns the shown channel and the
-stale-result guard (`_current`); this module only wires the section's signals to
+modes. Called from `dashboard_controller`; the shown channel and the stale-result
+guard (`current`) come from `dashboard_shared`; this module only wires the section's signals to
 Helix, remembers the numbers and keeps the raid countdowns.
 
 Rules:
@@ -20,7 +20,7 @@ from PySide6.QtCore import QTimer
 
 from ..core.tasks import spawn
 from ..services.twitch.dashboard import Control
-from . import dashboard_controller as dc
+from . import dashboard_shared as shared
 from .pin_controller import broadcaster_id
 from .tab import Tab
 
@@ -45,7 +45,7 @@ def _state(win) -> ActionsState:
 
 
 def _qa(win):
-    return dc._panel(win).quick_actions
+    return shared.panel(win).quick_actions
 
 
 def connect(win) -> None:
@@ -56,11 +56,11 @@ def connect(win) -> None:
     qa.set_ad_length(_load(settings, _AD))
     qa.set_mode_defaults(_load(settings, _SLOW), _load(settings, _FOLLOWERS))
     qa.ad_length_changed.connect(lambda n: settings.setValue(_AD, n))
-    qa.run_ad.connect(lambda n: _go(win, run_ad(win, dc.shown_channel(win), n)))
-    qa.add_marker.connect(lambda: _go(win, add_marker(win, dc.shown_channel(win))))
-    qa.raid.connect(lambda target: _go(win, raid(win, dc.shown_channel(win), target)))
-    qa.cancel_raid.connect(lambda: _go(win, cancel_raid(win, dc.shown_channel(win))))
-    qa.shield.connect(lambda on: _go(win, set_shield(win, dc.shown_channel(win), on)))
+    qa.run_ad.connect(lambda n: _go(win, run_ad(win, shared.shown_channel(win), n)))
+    qa.add_marker.connect(lambda: _go(win, add_marker(win, shared.shown_channel(win))))
+    qa.raid.connect(lambda target: _go(win, raid(win, shared.shown_channel(win), target)))
+    qa.cancel_raid.connect(lambda: _go(win, cancel_raid(win, shared.shown_channel(win))))
+    qa.shield.connect(lambda on: _go(win, set_shield(win, shared.shown_channel(win), on)))
     qa.chat_mode.connect(lambda m, on, v: _chat_mode(win, m, on, v))
     qa.mode_value.connect(lambda m, v: _mode_value(win, m, v))
 
@@ -75,7 +75,7 @@ def _load(settings, key: str) -> int:
 
 
 def _go(win, coro) -> None:
-    if dc._helix(win) is None:
+    if shared.helix(win) is None:
         coro.close()
         return
     spawn(coro)
@@ -117,12 +117,12 @@ def on_channel(win, channel: str, changed: bool) -> None:
 
 
 def on_roomstate(win, channel: str) -> None:
-    if getattr(win, "_dashboard_actions", None) is not None and channel == dc.shown_channel(win):
+    if getattr(win, "_dashboard_actions", None) is not None and channel == shared.shown_channel(win):
         _qa(win).set_modes(win._roomstate.get(channel, {}))
 
 
 def shield_usable(win) -> bool:
-    entry = dc._state(win).access.get(Control.SHIELD)
+    entry = shared.access(win).get(Control.SHIELD)
     return entry is not None and entry.usable
 
 
@@ -131,7 +131,7 @@ def moderator_id(win) -> str:
 
 
 def paint_shield(win, channel: str, active: bool | None) -> None:
-    if dc._current(win, channel):
+    if shared.current(win, channel):
         _qa(win).set_shield(active if shield_usable(win) else None)
 
 
@@ -139,7 +139,7 @@ def paint_shield(win, channel: str, active: bool | None) -> None:
 
 async def _run(win, channel: str, action: str, call, ok: str) -> bool:
     """`call(helix, broadcaster_id)`; paint `ok` or "<action> failed: ..." if still shown."""
-    helix = dc._helix(win)
+    helix = shared.helix(win)
     if helix is None or not channel:
         return False
     status = _qa(win).status
@@ -151,10 +151,10 @@ async def _run(win, channel: str, action: str, call, ok: str) -> bool:
     except asyncio.CancelledError:
         raise
     except Exception as exc:
-        if dc._current(win, channel):
-            status.show_error(f"{action} failed: {dc._reason(exc)}")
+        if shared.current(win, channel):
+            status.show_error(f"{action} failed: {shared.reason(exc)}")
         return False
-    if dc._current(win, channel):
+    if shared.current(win, channel):
         status.show_success(ok)
     return True
 
@@ -171,7 +171,7 @@ async def add_marker(win, channel: str) -> None:
 
 async def raid(win, channel: str, target: str) -> None:
     target = target.strip().lstrip("#").lower()
-    helix = dc._helix(win)
+    helix = shared.helix(win)
     if helix is None or not target:
         return
     try:
@@ -179,11 +179,11 @@ async def raid(win, channel: str, target: str) -> None:
     except asyncio.CancelledError:
         raise
     except Exception as exc:
-        user, error = None, dc._reason(exc)
+        user, error = None, shared.reason(exc)
     else:
         error = f"no Twitch channel named {target}." if not user or not user.get("id") else ""
     if error:
-        if dc._current(win, channel):
+        if shared.current(win, channel):
             _qa(win).status.show_error(f"Raid failed: {error}")
         return
     if await _run(win, channel, "Raid", lambda h, b: h.start_raid(b, str(user["id"])),
@@ -200,12 +200,12 @@ def _start_countdown(win, channel: str) -> None:
         timer.setInterval(RAID_COUNTDOWN_MS)
         timer.timeout.connect(lambda: _countdown_over(win, channel))
     timer.start()
-    if dc.shown_channel(win) == channel:
+    if shared.shown_channel(win) == channel:
         _qa(win).set_raid_pending(True)
 
 
 def _countdown_over(win, channel: str) -> None:
-    if dc.shown_channel(win) == channel:
+    if shared.shown_channel(win) == channel:
         _qa(win).set_raid_pending(False)
 
 
@@ -241,12 +241,12 @@ async def set_shield(win, channel: str, active: bool) -> None:
 def _chat_mode(win, mode: str, on: bool, value: int) -> None:
     if mode in _MODE_KEYS and on:
         win._qsettings.setValue(_MODE_KEYS[mode], value)
-    _go(win, set_chat_mode(win, dc.shown_channel(win), mode, on, value))
+    _go(win, set_chat_mode(win, shared.shown_channel(win), mode, on, value))
 
 
 def _mode_value(win, mode: str, value: int) -> None:
     win._qsettings.setValue(_MODE_KEYS[mode], value)
-    state = win._roomstate.get(dc.shown_channel(win), {})
+    state = win._roomstate.get(shared.shown_channel(win), {})
     key = {"slow": "slow", "followers": "followers_only"}[mode]
     current = state.get(key)
     if isinstance(current, int) and (current > 0 if mode == "slow" else current >= 0):

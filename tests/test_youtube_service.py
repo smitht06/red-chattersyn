@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from chattersyn import edition
 from chattersyn.config.settings import Settings
 from chattersyn.core.bus import bridge
 from chattersyn.services.youtube import names as names_mod
@@ -1761,3 +1762,348 @@ def test_public_pool_follows_key(service):
     assert plain.pool_resume_at(Pool.SHARED) is None
     resume = plain.quota.mark_exhausted(Pool.SHARED)
     assert plain.pool_resume_at(Pool.SHARED) == resume
+
+
+# -- the App Store build's built-in key (AVF-26, 27, 28, 112) ----------------------------
+
+
+@pytest.fixture
+def builtin_key(app_store, monkeypatch):
+    """The App Store build with the built-in YouTube key CI writes at build time."""
+    monkeypatch.setattr(edition, "APP_STORE_YOUTUBE_KEY", "BUILTIN")
+
+
+async def test_public_chat_with_builtin_key_AVF_26(
+        builtin_key, service, signals, fake_readers, fast):
+    """AVF-26: no sign-in, no own key: a public live chat is read with the built-in
+    key, and the stream connection counts in the App Store pool."""
+    events, messages = signals
+    svc = service()
+    svc.resolver = FakeResolver([LIVE])
+    FakeGrpcReader.script = [([_rest_item("m1", "hello there")], None), StreamEnded("done")]
+    assert svc.can_read()
+    svc.watch(VIDEO_URL, "k1")
+    assert await wait_until(lambda: any(m.plain == "hello there" for m in messages))
+    assert FakeGrpcReader.instances[0].metadata == (("x-goog-api-key", "BUILTIN"),)
+    assert svc.quota.used_in(Pool.APP_STORE) >= 5
+    assert svc.quota.used_in(Pool.SHARED) == 0
+    assert WatchState.AUTH_REQUIRED not in [e.state for e in _states(events)]
+
+
+async def test_own_client_signin_pays_AVF_27(
+        builtin_key, service, signals, fake_readers, fast):
+    """AVF-27: signed in with an own Google client and no own key: the chat is read
+    with the sign-in, not with the built-in key."""
+    svc = service()
+    _sign_in(svc, client="own.apps.googleusercontent.com")
+    svc.resolver = FakeResolver([LIVE])
+    FakeGrpcReader.script = [StreamEnded("done")]
+    svc.watch(VIDEO_URL, "k1")
+    assert await wait_until(lambda: FakeGrpcReader.instances)
+    assert FakeGrpcReader.instances[0].metadata == (("authorization", "Bearer tok"),)
+    assert svc.quota.used_in(Pool.SHARED) == 5
+    assert svc.quota.used_in(Pool.APP_STORE) == 0
+
+
+async def test_other_builds_have_no_key_AVF_28(service, signals, fake_readers, fast,
+                                               monkeypatch):
+    """AVF-28: a Homebrew build with no sign-in and no key reads nothing and still
+    says to connect a Google account, even if a key constant were present."""
+    monkeypatch.setattr(edition, "APP_STORE_YOUTUBE_KEY", "BUILTIN")
+    events, _ = signals
+    hints = []
+    conn = bridge.auth_state.connect(lambda p, ok, detail: hints.append((p, ok, detail)))
+    try:
+        svc = service()
+        await svc.start()
+        assert hints == [("youtube", False,
+                          "Connect your Google account to see YouTube chat here.")]
+        assert not svc.can_read()
+        svc.resolver = FakeResolver([LIVE])
+        svc.watch(VIDEO_URL, "k1")
+        assert await wait_until(
+            lambda: any(e.state is WatchState.AUTH_REQUIRED for e in _states(events)))
+        assert FakeGrpcReader.instances == []
+    finally:
+        bridge.auth_state.disconnect(conn)
+
+
+async def test_app_store_build_with_key_has_no_connect_hint(builtin_key, service):
+    """The App Store build with its built-in key reads public chats: no hint at start."""
+    hints = []
+    conn = bridge.auth_state.connect(lambda p, ok, detail: hints.append((p, ok, detail)))
+    try:
+        svc = service()
+        await svc.start()
+        assert hints == []
+    finally:
+        bridge.auth_state.disconnect(conn)
+
+
+async def test_app_store_pool_runs_out_and_resets_AVF_112(
+        builtin_key, service, clock, signals):
+    """AVF-112: the App Store pool runs out while two tabs read with the built-in
+    key: both wait without further calls, then read again after the next midnight
+    Pacific Time without a restart."""
+    events, _ = signals
+    svc, naps = _scheduled(service, clock, [OFFLINE, OFFLINE, QUOTA_ERR, OFFLINE])
+    svc.watch("@chanone", "k1")
+    svc.watch("@chantwo", "k2")
+    assert await wait_until(lambda: naps.dues("k1") and naps.dues("k2"))
+    clock.advance(120)
+    naps.wake("k1")  # k1's check learns the App Store pool is used up
+    assert await wait_until(lambda: _waits(events, "k1") and _waits(events, "k2"))
+    await settle()
+    resume = svc.quota.resume_at(Pool.APP_STORE)
+    assert resume is not None and not svc.quota.exhausted(Pool.SHARED)
+    assert [e.quota_pool for e in _waits(events, "k1") + _waits(events, "k2")] == [
+        Pool.APP_STORE, Pool.APP_STORE]
+    assert svc.resolver.calls.count("@chantwo") == 1  # no call of its own
+    assert naps.dues("k1")[-1] == resume and naps.dues("k2")[-1] == resume
+    calls = len(svc.resolver.calls)
+    clock.t = resume
+    naps.wake("k1")
+    naps.wake("k2")
+    assert await wait_until(lambda: len(svc.resolver.calls) == calls + 2)
+    assert set(svc.resolver.calls[calls:]) == {"@chanone", "@chantwo"}
+    assert (Pool.APP_STORE, None) in _pool_states(events)
+
+
+def _key_rejected_response(request):
+    return httpx.Response(400, json={"error": {
+        "code": 400, "message": "bad key",
+        "errors": [{"reason": "badRequest", "message": "bad key"}],
+        "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                     "reason": "API_KEY_INVALID"}]}}, request=request)
+
+
+async def test_own_key_during_pool_wait_AVF_60(
+        builtin_key, service, clock, signals, fake_readers):
+    """AVF-60: the App Store pool is used up; saving an own key reads both chats again
+    at once with the key."""
+    events, _ = signals
+    svc, naps = _scheduled(service, clock, [LIVE])
+    FakeGrpcReader.script = [StreamEnded("done"), StreamEnded("done")]
+    svc.quota.mark_exhausted(Pool.APP_STORE)
+    svc.watch(VIDEO_URL, "k1")
+    svc.watch("https://www.youtube.com/watch?v=vid2", "k2")
+    assert await wait_until(lambda: _waits(events, "k1") and _waits(events, "k2"))
+    await settle()
+    assert svc.resolver.calls == []
+    svc.set_api_key("MINE")
+    assert await wait_until(lambda: len(FakeGrpcReader.instances) == 2)
+    assert {i.metadata for i in FakeGrpcReader.instances} == {(("x-goog-api-key", "MINE"),)}
+
+
+async def test_builtin_key_rejected_AVF_61(builtin_key, service, signals, fast):
+    """AVF-61: Google rejects the built-in key during a channel check: reading stops
+    (no more calls with it), the tab is paused, and Settings → Accounts explains."""
+    events, _ = signals
+    svc = service()
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return _key_rejected_response(request)
+
+    await _mock_rest(svc, handler)
+    svc.watch(CHANNEL, "k1")
+    assert await wait_until(lambda: any(
+        e.state is WatchState.AUTH_REQUIRED for e in _states(events)))
+    paused = [e for e in _states(events) if e.state is WatchState.AUTH_REQUIRED]
+    assert paused[-1].detail == \
+        "YouTube reading paused · add your own API key in Settings → Accounts"
+    assert svc.api.builtin_key_problem
+    assert not svc.can_read()
+    assert svc.api_key_problem() == \
+        "ChatterSyn's YouTube key isn't working — add your own API key to read YouTube chats"
+    seen = len(calls)
+    await asyncio.sleep(0.1)
+    assert len(calls) == seen  # no further calls with the rejected key
+
+
+async def test_builtin_key_refused_by_the_stream_pauses(
+        builtin_key, service, signals, fake_readers, fast):
+    """AVF-61 (stream): the stream refuses the built-in key: the tab is paused, not
+    "chat unavailable"."""
+    events, _ = signals
+    svc = service()
+    svc.resolver = FakeResolver([LIVE])
+    FakeGrpcReader.script = [ReadRefused("API_KEY_INVALID", key_invalid=True)]
+    svc.watch(VIDEO_URL, "k1")
+    assert await wait_until(lambda: any(
+        e.state is WatchState.AUTH_REQUIRED for e in _states(events)))
+    assert [e.detail for e in _states(events) if e.state is WatchState.AUTH_REQUIRED][-1] \
+        == "YouTube reading paused · add your own API key in Settings → Accounts"
+    assert WatchState.UNAVAILABLE not in [e.state for e in _states(events)]
+    assert svc.api.builtin_key_problem
+
+
+async def test_own_key_after_key_failed_AVF_124(
+        builtin_key, service, signals, fake_readers, monkeypatch, fast):
+    """AVF-124: the built-in key was rejected; saving an own key reads at once with it."""
+    monkeypatch.setattr(service_mod, "RE_RESOLVE_INTERVAL", 3600)
+    events, _ = signals
+    svc = service()
+    svc.resolver = FakeResolver([LIVE])
+    FakeGrpcReader.script = [ReadRefused("API_KEY_INVALID", key_invalid=True),
+                             StreamEnded("done")]
+    svc.watch(VIDEO_URL, "k1")
+    assert await wait_until(lambda: any(
+        e.state is WatchState.AUTH_REQUIRED for e in _states(events)))
+    svc.set_api_key("MINE")
+    assert await wait_until(lambda: len(FakeGrpcReader.instances) == 2)
+    assert FakeGrpcReader.instances[1].metadata == (("x-goog-api-key", "MINE"),)
+    assert svc.api.builtin_key_problem  # stays rejected until a restart
+
+
+async def test_own_client_during_pool_wait_AVF_125(
+        builtin_key, service, clock, signals, fake_readers):
+    """AVF-125: the App Store pool is used up; a sign-in with an own client reads the
+    waiting tab again at once with that sign-in."""
+    events, _ = signals
+    svc, naps = _scheduled(service, clock, [LIVE])
+    FakeGrpcReader.script = [StreamEnded("done")]
+    svc.quota.mark_exhausted(Pool.APP_STORE)
+    svc.watch(VIDEO_URL, "k1")
+    assert await wait_until(lambda: _waits(events, "k1"))
+    await settle()
+    _sign_in(svc, client="own.apps.googleusercontent.com")
+    svc.sign_in_completed()
+    assert await wait_until(lambda: FakeGrpcReader.instances)
+    assert FakeGrpcReader.instances[0].metadata == (("authorization", "Bearer tok"),)
+
+
+def _stored_grant(client_id):
+    return json.dumps({
+        "token": "acc", "refresh_token": "ref", "token_uri": "https://oauth2.googleapis.com/token",
+        "client_id": client_id, "client_secret": "s", "expiry": "2099-01-01T00:00:00Z"})
+
+
+async def test_builtin_grant_forgotten_quietly_AVF_32(builtin_key, monkeypatch, signals):
+    """AVF-32: a TestFlight tester's built-in sign-in is deleted at start: nothing goes
+    to Google's revoke address, no dialog or row, and public chats read with the key."""
+    from chattersyn.services.youtube import auth as auth_mod
+
+    monkeypatch.setattr(auth_mod, "BUILTIN_CLIENT_ID", "builtin.apps.googleusercontent.com")
+    revoked, states = [], []
+
+    async def fake_revoke(self, token):
+        revoked.append(token)
+        return True
+
+    monkeypatch.setattr(auth_mod.YouTubeAuth, "revoke", fake_revoke)
+    conn = bridge.auth_state.connect(lambda *a: states.append(a))
+    store = Store()
+    store.set(auth_mod.TOKEN_KEY, _stored_grant("builtin.apps.googleusercontent.com"))
+    svc = YouTubeService(Settings({}), store)
+
+    async def no_identity():  # never reach Google from a test
+        return None
+
+    svc.load_identity = no_identity
+    try:
+        await svc.start()
+        assert store.get(auth_mod.TOKEN_KEY) is None
+        assert svc.tokens is None
+        assert revoked == [] and states == []
+        assert [m for m in signals[1] if m.is_system] == []
+        assert svc.can_read() and svc.public_pool() is Pool.APP_STORE
+    finally:
+        bridge.auth_state.disconnect(conn)
+        await svc.stop()
+
+
+async def test_own_client_grant_kept_AVF_33(builtin_key, monkeypatch):
+    """AVF-33: a stored sign-in made with an own Google client is kept and used."""
+    from chattersyn.services.youtube import auth as auth_mod
+
+    monkeypatch.setattr(auth_mod, "BUILTIN_CLIENT_ID", "builtin.apps.googleusercontent.com")
+    store = Store()
+    store.set(auth_mod.CLIENT_SECRETS_KEY, json.dumps(OWN_CLIENT))
+    store.set(auth_mod.TOKEN_KEY, _stored_grant(OWN_CLIENT_ID))
+    svc = YouTubeService(Settings({}), store)
+
+    async def no_identity():
+        return None
+
+    svc.load_identity = no_identity
+    try:
+        await svc.start()
+        assert store.get(auth_mod.TOKEN_KEY) is not None
+        assert svc.tokens is not None and svc.tokens.client_id == OWN_CLIENT_ID
+        assert svc.public_pool() is Pool.SHARED
+    finally:
+        await svc.stop()
+
+
+async def test_new_broadcast_drops_old_category_AVF_80(service, signals, fake_readers, fast):
+    """AVF-80: the Stream tab moves from a finished broadcast in "Gaming" (20) to a new
+    one whose category isn't known yet: no event for the new one says "Gaming"."""
+    events, _ = signals
+    svc = service()
+    _sign_in(svc)
+    first = Resolution(state=ResolveState.LIVE, video_id="b1", live_chat_id="chat1",
+                       title="Old", channel_title="Me", category_id="20")
+    second = Resolution(state=ResolveState.LIVE, video_id="b2", live_chat_id="chat2",
+                        title="New", channel_title="Me", category_id="")
+    svc.resolver = FakeResolver([first, second])
+    FakeGrpcReader.script = [StreamEnded("done"), StreamEnded("done"), StreamEnded("done")]
+    svc.watch(MINE_URL, "k1")
+    assert await wait_until(lambda: any(e.video_id == "b2" for e in _states(events)))
+    await settle()
+    svc.unwatch("k1")
+    assert {e.category_id for e in _states(events) if e.video_id == "b1"} == {"20"}
+    assert {e.category_id for e in _states(events) if e.video_id == "b2"} <= {""}
+
+
+# -- 9.1: gaps the sign-in review found (characterization) ------------------------------
+
+
+async def test_unreadable_grant_at_sign_in_completed(service, clock, signals, caplog):
+    """A sign-in whose grant can't be read at sign_in_completed: nothing raises, and the
+    shared pool's wait is kept (an unknown client never ends it)."""
+    events, _ = signals
+    svc, _naps = _scheduled(service, clock, [OFFLINE])
+    _sign_in(svc)
+    resume = svc.quota.mark_exhausted(Pool.SHARED)
+
+    class BrokenGrant:
+        token = "tok"
+
+        @property
+        def client_id(self):
+            raise RuntimeError("keyring locked")
+
+    svc.tokens = BrokenGrant()
+    svc.sign_in_completed()
+    assert svc.quota.exhausted(Pool.SHARED)
+    assert _pool_states(events) == [(Pool.SHARED, resume)]
+    assert "keyring locked" in caplog.text
+
+
+async def test_no_runout_time_then_signin(service, clock, signals):
+    """A shared run-out recorded with no sign-in client (None), then a sign-in with the
+    built-in client: today that counts as another client, so the wait ends."""
+    events, _ = signals
+    svc, _naps = _scheduled(service, clock, [OFFLINE])
+    svc.tokens = None
+    resume = svc.quota.mark_exhausted(Pool.SHARED)
+    assert svc._shared_run_out_client is None
+    _sign_in(svc)
+    svc.sign_in_completed()
+    assert not svc.quota.exhausted(Pool.SHARED)
+    assert _pool_states(events) == [(Pool.SHARED, resume), (Pool.SHARED, None)]
+
+
+async def test_signin_when_pool_not_used_up_changes_nothing(service, clock, signals):
+    """A sign-in while the shared pool isn't used up: no pool event, the estimate kept."""
+    events, _ = signals
+    svc, _naps = _scheduled(service, clock, [OFFLINE])
+    _sign_in(svc)
+    svc.quota.charge(500, Pool.SHARED)
+    svc.auth.set_client_secrets(OWN_CLIENT)
+    _sign_in(svc, client=OWN_CLIENT_ID)
+    svc.sign_in_completed()
+    assert _pool_states(events) == []
+    assert svc.quota.used_in(Pool.SHARED) == 500

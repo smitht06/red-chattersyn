@@ -15,7 +15,7 @@
 
 <main>
   <h1>Privacy policy</h1>
-  <p class="updated">Last updated: 20 December 2026</p>
+  <p class="updated">Last updated: 21 December 2026</p>
 
   <p>ChatterSyn is a desktop app that runs on your computer. It has no user accounts of its own, and it sends no analytics, telemetry or advertising data. Its only server is a sign-in relay for Google, described below, which stores nothing. The developer of ChatterSyn never receives your data.</p>
 
@@ -47,12 +47,20 @@
     <li><strong>A diagnostic log</strong> of technical events, with sign-in tokens and keys removed, for troubleshooting. It never leaves your computer unless you choose to share it (Settings → About → Open Diagnostic Log Folder).</li>
   </ul>
 
+  <h2>Chat safety</h2>
+  <ul>
+    <li><strong>Ignore and hidden words.</strong> The people you ignore (your ignore list) and your hidden words stay on your computer, in ChatterSyn's settings. They are never sent to the developer.</li>
+    <li><strong>Blocking on Twitch.</strong> When you are signed in to Twitch, ignoring someone on Twitch also blocks them on your Twitch account, and unignoring them unblocks them. To keep the two in step, ChatterSyn reads your Twitch account's block list from Twitch.</li>
+    <li><strong>Reporting.</strong> Report opens the person's channel page on Twitch or YouTube, where you report them to the platform. ChatterSyn sends no report itself.</li>
+  </ul>
+
   <h2>The App Store version</h2>
   <p>ChatterSyn from the Mac App Store (ChatterSyn.app) works like the other versions, with these differences:</p>
   <ul>
     <li><strong>No update check.</strong> The App Store keeps it up to date, so it never asks GitHub for new versions.</li>
     <li><strong>Its own folder.</strong> It keeps its settings, chat logs, image cache and diagnostic log in <code>~/Library/Containers/net.redcyberdragon.ChatterSyn</code>. Removing that folder deletes them.</li>
     <li><strong>Its own Keychain entries.</strong> It keeps its sign-in tokens in the macOS Keychain under the name <code>net.redcyberdragon.ChatterSyn</code>, apart from other versions of ChatterSyn.</li>
+    <li><strong>YouTube without signing in.</strong> It reads public YouTube chats with its own YouTube Data API key, straight from Google, without a Google account. It doesn't use ChatterSyn's Google sign-in or the sign-in relay. If you sign in with your own Google client (Settings → Accounts), that sign-in goes straight to Google.</li>
   </ul>
 
   <h2>Removing your data and revoking access</h2>
@@ -69,7 +77,7 @@
   <p>If this policy changes, the new version is posted on this page with a new date.</p>
 
   <h2>Contact</h2>
-  <p>Questions about privacy: open an issue on <a href="https://github.com/smitht06/red-chattersyn/issues">GitHub</a>. For a security problem or anything private, report it privately instead: <a href="https://github.com/smitht06/red-chattersyn/security/advisories/new">private report</a>.</p>
+  <p>Questions about privacy: email <a href="mailto:support@redcyberdragon.net">support@redcyberdragon.net</a> or open an issue on <a href="https://github.com/smitht06/red-chattersyn/issues">GitHub Issues</a>. For a security problem or anything private, report it privately instead: <a href="https://github.com/smitht06/red-chattersyn/security/advisories/new">private report</a>.</p>
 </main>
 
 <footer>

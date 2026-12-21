@@ -289,7 +289,9 @@ class EventSubClient:
             healthy = False
             self._unused_close = False
             try:
-                ws = await connect(self._ws_url, ping_interval=None)  # Twitch allows pongs only
+                # Twitch allows pongs only; close_timeout=0: stopping a socket Twitch
+                # no longer answers drops it at once (AVF-98).
+                ws = await connect(self._ws_url, ping_interval=None, close_timeout=0)
                 healthy = await self._serve(ws)
             except asyncio.CancelledError:
                 raise
@@ -366,9 +368,11 @@ class EventSubClient:
 
     async def _move(self, url: str, old) -> None:
         """Twitch's server move: connect to `url`, keep reading `old` until the new
-        socket's welcome, then close `old`; subscriptions carry over."""
+        socket's welcome, then close `old`; subscriptions carry over. A move that
+        fails closes both sockets (no leak; the retry path starts afresh)."""
+        ws = None
         try:
-            ws = await connect(url, ping_interval=None)
+            ws = await connect(url, ping_interval=None, close_timeout=0)
             async with asyncio.timeout(self._keepalive + KEEPALIVE_MARGIN):
                 while True:
                     frame = json.loads(await ws.recv())
@@ -380,11 +384,16 @@ class EventSubClient:
             await old.close()
         except asyncio.CancelledError:
             raise
-        except Exception:  # Twitch closes the old socket itself; the retry path runs
+        except Exception:
             log.info("EventSub server move failed", exc_info=True)
+            for sock in (ws, old):
+                if sock is not None:
+                    with contextlib.suppress(Exception):
+                        await sock.close()
 
     def _reset_session(self) -> None:
         self._session_id = None
+        self._sync_attempt = 0  # a new session's retries start at 5 s again (AVF-99)
         self._session_ok = False
         self._subs.clear()
         for task in (self._sync_task, self._retry_task):

@@ -260,3 +260,29 @@ def test_build_script_app_store(build_script, monkeypatch):
     assert cmd[cmd.index("--workpath") + 1] == "build/appstore"
     assert signs == [(build_script.ROOT / "dist" / "appstore" / "ChatterSyn.app", "-", ENTITLEMENTS)]
     assert not any("altool" in part for cmd, _ in runs for part in cmd)
+
+
+# -- the built-in YouTube key (app-store-view-only-and-fixes 7.1) ------------------------
+
+
+def test_hook_only_for_app_store(tmp_path):
+    """Review Focus 1: no other build gets a key hook; an empty key writes none."""
+    assert appstore_bundle.youtube_key_hook(tmp_path, "AIzaKEY", app_store=False) is None
+    assert appstore_bundle.youtube_key_hook(tmp_path, "", app_store=True) is None
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_hook_sets_key(tmp_path, monkeypatch):
+    monkeypatch.setattr(edition, "APP_STORE_YOUTUBE_KEY", "")
+    hook = appstore_bundle.youtube_key_hook(tmp_path, "AIza'KEY\"x", app_store=True)
+    assert hook == tmp_path / "rthook_appstore_youtube_key.py"
+    runpy.run_path(str(hook))
+    assert edition.APP_STORE_YOUTUBE_KEY == "AIza'KEY\"x"
+
+
+def test_spec_adds_the_key_hook_only_in_the_app_store_branch():
+    text = (appstore_bundle.ROOT / "chattersyn.spec").read_text(encoding="utf-8")
+    assert "youtube_key_hook(" in text
+    assert "CHATTERSYN_APPSTORE_YOUTUBE_KEY" in text
+    branch = text.split("if APP_STORE:\n    runtime_hooks.append", 1)[1].split("\n\n", 1)[0]
+    assert "youtube_key_hook(" in branch

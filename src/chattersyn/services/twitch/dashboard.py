@@ -5,13 +5,14 @@ from __future__ import annotations
 
 from bisect import insort
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import Enum
 
 from chattersyn.models.message import Message, Platform
+from chattersyn.services.chat_safety import actor_id
+from chattersyn.services.feed_text import feed_text as youtube_feed_text
 from chattersyn.services.twitch import auth
-from chattersyn.services.youtube.dashboard import feed_text as youtube_feed_text
 
 FEED_CAP = 200
 SEEN_CAP = 1000  # YouTube message ids remembered per source, for dedup
@@ -80,6 +81,19 @@ class ActivityFeed:
         # Ascending (stable: equal times keep arrival order), then newest first.
         return sorted(combined, key=_order)[::-1]
 
+    def forget(self, platform: Platform, user_id: str) -> int:
+        """Drop every entry by `user_id` on `platform` (an ignored person). Returns
+        how many went."""
+        if not user_id:
+            return 0
+        dropped = 0
+        for ch in self._channels.values():
+            kept = [e for e in ch.entries
+                    if not (e.platform is platform and e.user_id == user_id)]
+            dropped += len(ch.entries) - len(kept)
+            ch.entries = kept
+        return dropped
+
     def add(self, msg: Message, key: str | None = None) -> FeedEntry | None:
         """Record `msg` if it is a feed event. A YouTube message needs `key`
         (its channel's source) and is recorded once per message id."""
@@ -89,6 +103,7 @@ class ActivityFeed:
         ch = self._channels.get(key) or _Channel()
         entry = self._entry(msg, ch)
         if entry is not None:
+            entry = replace(entry, user_id=actor_id(msg))  # who did it, for an ignore
             self._insert(self._channels.setdefault(key, ch), entry)
         return entry
 

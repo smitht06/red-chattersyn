@@ -133,19 +133,32 @@ uv run ruff check src/ tests/ && uv run pytest -q
 Releasing: [docs/releasing.md](docs/releasing.md).
 
 <!-- release-notes:start -->
-## Latest release: v0.10.18 (2026-12-20)
+## Latest release: v0.10.19 (2026-12-21)
 
 ### New
-- **Signed Mac app**: the Mac download is now a DMG, signed by the developer and notarized by Apple, so macOS opens ChatterSyn without a security warning. Open the DMG and drag chattersyn to Applications. Homebrew installs the same signed app.
-- **YouTube sign-in in the App Store version**: the Mac App Store version, still in TestFlight testing, now connects YouTube with ChatterSyn's built-in Google sign-in, like the other versions.
+- **Ignore people:** a user's card (click their name) now has Ignore and Unignore. An ignored person's messages and events disappear from ChatterSyn. On Twitch, ChatterSyn also blocks them on your account, and people you block on twitch.tv are ignored here too. Older sign-ins get a one-time "Grant permission" link for this.
+- **Hidden words:** add words or phrases under Settings → Safety. Messages containing one of them as a whole word don't show. Your own messages always show, and chat logs still keep everything.
+- **Report from the user card:** Report… opens Twitch's or YouTube's own report page for that person.
+- **Stop Using Own Client:** Settings → Accounts can now forget your own Google client and its sign-in on this computer. ChatterSyn's own sign-in is used again.
+- **App Store version (TestFlight):** reads public YouTube chats without signing in. Sending and moderating on YouTube need your own Google client. It asks you to agree to the chat terms on first launch.
 
 ### Improved
-- **No Keychain prompt after updates**: the Mac app now keeps access to your saved sign-ins when it updates, so updates no longer ask for your Keychain password. The update from v0.10.17 may still ask once.
-- **Shared YouTube quota explained**: everyone who uses ChatterSyn's built-in Google sign-in shares one daily YouTube quota. When it runs out, YouTube tabs now say so, with the time it comes back and a link to Settings → Accounts. There, your own YouTube API key (for public chats) or your own Google client (for everything) avoids the limit.
-- **Own Google client ends the wait**: if the shared quota is used up and you sign in with your own Google client, YouTube comes back at once instead of waiting until the quota resets.
+- **Contact details:** Settings → About and the website now give a support email next to GitHub Issues.
+- **Clearer client file errors:** picking a file that isn't a Google client_secrets.json now says so.
+- **Own messages in chat logs:** messages you send are now written to the chat log too.
 
 ### Fixed
-- **Twitch chat on Mac**: in the Homebrew and DMG versions, Twitch chat couldn't connect on most Macs, and channel activity such as follows and redemptions didn't arrive, because the app couldn't verify Twitch's security certificate. The app now brings its own list of trusted certificates.
+- **Signed out after quitting:** quitting while ChatterSyn was renewing your Twitch sign-in could sign you out at the next start.
+- **Late update notice:** the daily new-version check could be skipped for a day after the Mac slept.
+- **Dashboard YouTube section:**
+  - Unsaved title or category edits were lost when the panel was hidden or the sign-in dropped.
+  - A new broadcast showed the previous one's category.
+  - Likes and viewer counts were late.
+- **Pins:**
+  - The pin icon on your own new message appeared only after moving the mouse.
+  - A closed tab's pin countdown kept running.
+  - /unpin wrongly said "no pinned message" when Twitch couldn't be reached.
+- **"(N times)" stacking:** follow and redemption rows broke the "(N times)" count on repeated timeouts, and rows you'd switched off still triggered highlights.
 
 Older releases and downloads: [GitHub Releases](https://github.com/smitht06/red-chattersyn/releases).
 <!-- release-notes:end -->

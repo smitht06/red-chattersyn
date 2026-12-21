@@ -42,3 +42,24 @@ def test_texts():
     assert plain.extra == {"watch_key": "k1"}
     assert plain.plain == "YouTube quota used up · resumes at 09:05"
     assert plain.runs == [TextRun("YouTube quota used up · resumes at 09:05")]
+
+
+APP_STORE_ROW_TEXT = (
+    "The App Store version's daily YouTube quota, shared by everyone who uses it, is "
+    "used up until 09:05. Your own YouTube API key avoids it: ")
+
+
+def test_app_store_pool_row_text_AVF_59():
+    """AVF-59: the App Store pool's row, word for word, with its Settings link."""
+    from chattersyn.ui.quota_texts import app_store_row
+
+    row = quota_row("lc1", "09:05", shared_limit=True, watch_key="k1", app_store=True)
+    assert row.plain == APP_STORE_ROW_TEXT + "Settings → Accounts"
+    assert row.runs == [
+        TextRun(APP_STORE_ROW_TEXT),
+        TextRun("Settings → Accounts", link="chattersyn:settings-accounts"),
+    ]
+    assert row.extra == {"watch_key": "k1"}
+    import datetime as dt
+    local = dt.datetime(2026, 11, 10, 9, 5).astimezone()
+    assert app_store_row(local) == APP_STORE_ROW_TEXT + "Settings → Accounts"

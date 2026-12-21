@@ -11,8 +11,8 @@ Work through the four parts in order. Part 1 happens once at Apple. Part 2 conne
 GitHub and gets the first TestFlight build. Part 3 prepares App Review. Part 4 covers
 the first approval and the yearly upkeep.
 
-Never commit a certificate, a password, the API key, the review account or the review
-YouTube key. They belong in GitHub secrets or App Store Connect.
+Never commit a certificate, a password, the API key, the review account or the App
+Store build's YouTube key. They belong in GitHub secrets or App Store Connect.
 
 ## At Apple
 
@@ -141,7 +141,29 @@ Clear the clipboard afterwards with `pbcopy < /dev/null`. Until all eight secret
 exist, the `app-store` job still builds and tests the app on every tag. It uploads
 nothing and leaves the notice **App Store skipped: Missing Apple secrets: …**.
 
-### 9. Enter the listing
+### 9. Create the App Store build's YouTube key
+
+The App Store version reads public YouTube chats with a built-in API key, without
+signing in. Give that key its own Google Cloud project: no other build uses it, so its
+daily quota belongs to App Store users alone, and you can ask Google for more for it
+(step 19).
+1. In the [Google Cloud console](https://console.cloud.google.com/projectcreate),
+   create the project `ChatterSyn App Store`.
+2. Open **APIs & Services → Library**, find **YouTube Data API v3**, and click
+   **Enable**.
+3. Open **APIs & Services → Credentials** and choose **Create credentials → API key**.
+4. Edit the key. Under **API restrictions**, choose **Restrict key**, select only
+   **YouTube Data API v3**, and click **Save**.
+5. Copy the key and add it to the repository's
+   [Actions secrets](https://github.com/smitht06/red-chattersyn/settings/secrets/actions)
+   as `APPSTORE_YOUTUBE_API_KEY`, then clear the clipboard with `pbcopy < /dev/null`.
+
+The key goes only into that secret: it never goes into the repository, an issue or a
+chat. CI builds it into the App Store version alone. Without the secret, a tag's
+`app-store` job stops before uploading and its notice names `APPSTORE_YOUTUBE_API_KEY`;
+other runs still build and test the app.
+
+### 10. Enter the listing
 
 The listing push, `scripts/appstore_listing.py`, enters the listing from
 `packaging/appstore/` in App Store Connect for you. It takes the same API key options as
@@ -157,7 +179,7 @@ the setup checker (step 7).
    ```
 
    It asks for the App Review values without showing what you type. Leave them all
-   empty for now: they come in step 15.
+   empty for now: they come in step 14.
 2. Run it again with `--apply` added. It writes the name, subtitle, description,
    keywords, URLs, copyright, categories, content rights, age rating and screenshots,
    then lists what it changed.
@@ -167,7 +189,7 @@ the setup checker (step 7).
 The listing push writes only while the version is being prepared or was rejected, and
 it never submits anything. Run it again whenever the kit changes.
 
-### 10. Set up internal TestFlight testing
+### 11. Set up internal TestFlight testing
 
 1. In App Store Connect → **ChatterSyn** → **TestFlight**, click **+** next to
    **Internal Testing**. Create the group `Internal` and turn on **Enable automatic
@@ -184,96 +206,66 @@ every release.
 
 ## App Review
 
-### 11. Create a Twitch account for App Review
+### 12. Create a Twitch account for App Review
 
 App Review signs in with its own account, not yours. At
 [twitch.tv/signup](https://www.twitch.tv/signup), create an account such as
 `chattersyn_review` and verify its email. Its user name and password go only in App
-Review Information (step 15).
+Review Information (step 14).
 
-### 12. Create a Google account for App Review
+App Review needs nothing for YouTube: the App Store version reads public YouTube chats
+with its built-in key (step 9), without signing in.
 
-App Review also signs in to YouTube with its own account, so it can follow a live chat
-and send a message there:
-1. At [accounts.google.com/signup](https://accounts.google.com/signup), create a Google
-   account for App Review. Don't turn on 2-Step Verification for it: App Review can't
-   receive its codes.
-2. Sign in to [youtube.com](https://www.youtube.com) with it and create its YouTube
-   channel (your picture → **Create a channel**). Without a channel, YouTube doesn't
-   let the account send chat messages.
-
-Its email address and password go only in App Review Information, through the listing
-push (step 15).
-
-### 13. Create a YouTube API key for App Review
-
-The key is App Review's fallback: with it, App Review can still read public YouTube
-chats when Google asks the demo account for a verification code, or when ChatterSyn's
-shared YouTube quota is used up. Give the key its own Google Cloud project, so its
-quota is separate from ChatterSyn's and you can delete it later:
-1. In the [Google Cloud console](https://console.cloud.google.com/projectcreate),
-   create the project `ChatterSyn App Review`.
-2. Open **APIs & Services → Library**, find **YouTube Data API v3**, and click
-   **Enable**.
-3. Open **APIs & Services → Credentials** and choose **Create credentials → API key**.
-4. Edit the key. Under **API restrictions**, choose **Restrict key**, select only
-   **YouTube Data API v3**, and click **Save**.
-
-### 14. Make the screen recording
+### 13. Make the screen recording
 
 The review notes link to a short screen recording of the TestFlight build. Record it
 with ⌘⇧5. Show:
-- connecting the review Twitch account in Settings → Accounts;
-- reading and sending Twitch chat;
-- signing in to YouTube with the Google review account (File → Connect YouTube
-  Account…), opening a live YouTube chat and sending a message there;
-- adding the YouTube API key and opening a live YouTube chat;
-- turning on the OBS browser source.
+- the terms agreement at the first start;
+- the Twitch sign-in with the review Twitch account in Settings → Accounts;
+- a message sent to Twitch;
+- a public YouTube chat read without signing in (File → New YouTube Tab, the URL of a
+  live stream);
+- the user card's **Ignore** and **Report**.
 
 Upload the recording somewhere a link can open it without signing in, such as an
 unlisted YouTube video, and copy the link.
 
-### 15. Fill in App Review Information
+### 14. Fill in App Review Information
 
-Once steps 11 to 14 are done, run the listing push from step 9
+Once steps 12 and 13 are done, run the listing push from step 10
 (`scripts/appstore_listing.py`) again with `--apply`, and answer its App Review
 questions. Nothing you type is shown, saved or printed:
-- the Twitch account's user name and password, which also turns on **Sign-in
-  required**;
+- the Twitch review account's user name and password, which also turns on **Sign-in
+  required**. The password is sent exactly as you type it;
 - your contact details: first name, last name, phone and email;
-- the Google review account's email and password, the YouTube API key and the
-  recording's link. The push writes the notes from `packaging/appstore/review-notes.md`
-  into **Notes**, with each of them where the notes say, and only when all four are
-  given. The file in the repository doesn't change.
+- the recording's link. The push writes the notes from
+  `packaging/appstore/review-notes.md` into **Notes**, with the link where the notes
+  say, and only when the link is given. The file in the repository doesn't change.
 
 An empty answer keeps what App Store Connect already has, so later runs can leave them
-all empty, with one exception: after `packaging/appstore/review-notes.md` changes,
-answer the Google review account's email and password, the YouTube API key and the
-recording's link again, or the push can't write the new notes (it says the review notes
-differ). You can check the result in App Store Connect → **ChatterSyn** → the version
-being prepared → **App Review Information**.
+all empty, with one exception: after `packaging/appstore/review-notes.md` changes, give
+the recording's link again, or the push can't write the new notes (it says the review
+notes differ). You can check the result in App Store Connect → **ChatterSyn** → the
+version being prepared → **App Review Information**.
 
-The accounts, their passwords and the key go only in App Review Information. Never put
+The account, its password and the link go only in App Review Information. Never put
 them in the repository, an issue or a chat.
 
-### 16. Submit for Review, only after chat-safety and Google's verification
+### 15. Submit for Review, only after a stable release with chat safety
 
-Don't press **Submit for Review** the first time until all of these are true:
-- the **chat-safety** change has been released. It adds reporting and blocking in
-  chat, which App Review asks of apps that show what other people write (guideline
-  1.2);
-- Google has verified the app ([docs/google-verification.md](google-verification.md));
-- the sign-in relay's rate-limit rule is applied
-  ([docs/relay-rate-limit.md](relay-rate-limit.md));
-- the build of the version being prepared comes from a stable release with the
-  built-in Google sign-in.
+Don't press **Submit for Review** the first time until the build of the version being
+prepared comes from a stable release that has:
+- the chat-safety features: the terms agreement, **Ignore** and blocking, **Report**
+  and the support contact, which App Review asks of apps that show what other people
+  write (guideline 1.2);
+- the built-in key (step 9), so App Review can read YouTube chats without signing in.
 
 Until then, use TestFlight. CI prepares each stable version up to this button. You
 press it yourself.
 
 ## After approval, and upkeep
 
-### 17. Add the App Store to the README and the site
+### 16. Add the App Store to the README and the site
 
 After the first version is approved and released, replace the **macOS** part of the
 README's Install section with the first block below, and the macOS lines of the site's
@@ -315,14 +307,13 @@ brew install --cask chattersyn</pre>
 <p>To switch to the Mac App Store, remove chattersyn.app first: run <code>brew uninstall --cask chattersyn</code> if you installed it with Homebrew, or move chattersyn.app to the Trash if you installed it from the DMG. Then install ChatterSyn from the Mac App Store and sign in again in the App Store version. It keeps its own settings and sign-ins.</p>
 ```
 
-### 18. Keep the review key and the Google review account
+### 17. Keep the Twitch review account
 
-App Review uses the Google review account, the review YouTube key and its Google Cloud
-project (`ChatterSyn App Review`) for every update, so keep them all. If you change the
-account's password or replace the key, answer all four notes answers again in the
-listing push (step 15).
+App Review signs in with the Twitch review account for every update, so keep it and
+its password. If you change the password, answer it again in the listing push
+(step 14).
 
-### 19. Renew the certificates and the profile
+### 18. Renew the certificates and the profile
 
 Both certificates and the profile last about a year. The checker's `expires:` lines
 show the dates. An expired file only stops CI from uploading new builds; the app stays
@@ -338,6 +329,17 @@ on the App Store. About a month before the first date:
 
 The API key doesn't expire. Replace `APPSTORE_API_KEY_P8` and `APPSTORE_API_KEY_ID`
 only after revoking the key.
+
+### 19. Ask Google for more YouTube quota
+
+Every App Store user reads YouTube with the built-in key, so they share the daily quota
+of the App Store build's Google Cloud project (`ChatterSyn App Store`, step 9): 10,000
+units a day. When App Store users run out of it, the app says so and waits until the
+quota comes back. Ask Google for more for that project, the way
+[docs/youtube-quota-extension.md](youtube-quota-extension.md) describes it for the main
+project: send the YouTube API quota extension form for the `ChatterSyn App Store`
+project, with the App Store version's own numbers. The key and the secret stay as they
+are.
 
 ### Export compliance
 

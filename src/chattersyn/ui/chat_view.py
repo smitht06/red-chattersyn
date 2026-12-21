@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import QByteArray, QEvent, QObject, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QByteArray, QEvent, QObject, QPoint, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QIcon, QKeySequence, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
@@ -37,6 +37,7 @@ from .message_model import MessageModel
 # cursor, but only while the mouse is in use: the pause ends this long after
 # the last mouse movement (a mouse left resting on the chat used to freeze it).
 HOVER_PAUSE_MS = 1500
+PIN_RECHECK_MS = 150  # own row waiting for its id under a resting mouse
 # Scrolled up and then left alone (no mouse movement, clicks, wheel, scrollbar
 # or keys in the chat) this long -> jump back to the newest messages.
 IDLE_RESUME_MS = 15_000
@@ -82,6 +83,13 @@ class ChatView(QListView):
         self._hover_timer.setSingleShot(True)
         self._hover_timer.setInterval(HOVER_PAUSE_MS)
         self._hover_timer.timeout.connect(self._end_hover_pause)
+        # While the mouse rests on an own row still waiting for its real id,
+        # re-check it so the pin icon appears as soon as the id arrives (the
+        # id is set in place, with no model signal).
+        self._hover_pos: QPoint | None = None
+        self._pin_recheck = QTimer(self)
+        self._pin_recheck.setInterval(PIN_RECHECK_MS)
+        self._pin_recheck.timeout.connect(self._recheck_pin_button)
         self._idle_timer = QTimer(self)
         self._idle_timer.setSingleShot(True)
         self._idle_timer.setInterval(IDLE_RESUME_MS)
@@ -267,6 +275,12 @@ class ChatView(QListView):
         # Re-checked on every move: an own row gets its real id in place.
         msg = self._model.message_at(index.row()) if index.isValid() else None
         mode = self._pin_mode_of(msg)
+        waiting = (mode is None and msg is not None and not msg.is_system
+                   and (not msg.id or msg.id.startswith("optimistic-")))
+        if waiting and self._hover_pos is not None:
+            self._pin_recheck.start()
+        else:
+            self._pin_recheck.stop()
         if mode is None:
             self._hide_pin_button()
             return
@@ -279,6 +293,12 @@ class ChatView(QListView):
                              rect.top() + max(0, (min(rect.height(), 28) - size.height()) // 2))
         self.pin_button.show()
         self.pin_button.raise_()
+
+    def _recheck_pin_button(self) -> None:
+        if self._hover_pos is None:
+            self._pin_recheck.stop()
+            return
+        self._update_pin_button(self.indexAt(self._hover_pos))
 
     def _hide_pin_button(self) -> None:
         self.pin_button.hide()
@@ -308,6 +328,8 @@ class ChatView(QListView):
             if event.type() == QEvent.Type.Enter:
                 self._start_hover_pause()
             elif event.type() == QEvent.Type.Leave:
+                self._hover_pos = None
+                self._pin_recheck.stop()
                 self._hide_pin_button()
                 self._hover_item = None
                 QToolTip.hideText()
@@ -322,6 +344,7 @@ class ChatView(QListView):
 
     def _on_mouse_move(self, event) -> None:
         pos = event.position().toPoint()
+        self._hover_pos = pos
         index = self.indexAt(pos)
         self._update_pin_button(index)
         hit = None

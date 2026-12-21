@@ -111,6 +111,12 @@ excludes = [
 runtime_hooks = [str(ROOT / "packaging" / "rthook_tls.py")]
 if APP_STORE:
     runtime_hooks.append(str(appstore_bundle.RUNTIME_HOOK))
+    # The built-in YouTube key, from CI's APPSTORE_YOUTUBE_API_KEY secret only; the
+    # hook is written into the work folder (never the repo). No key: no hook.
+    key_hook = appstore_bundle.youtube_key_hook(
+        Path(workpath), os.environ.get("CHATTERSYN_APPSTORE_YOUTUBE_KEY", ""), app_store=True)
+    if key_hook is not None:
+        runtime_hooks.append(str(key_hook))
 
 a = Analysis(
     [str(ROOT / "packaging" / "launcher.py")],

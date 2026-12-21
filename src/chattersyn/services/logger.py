@@ -16,6 +16,7 @@ import contextlib
 import datetime as dt
 import logging
 import re
+import threading
 from pathlib import Path
 from typing import TextIO
 
@@ -112,6 +113,9 @@ class ChatLogger:
         self._conn = None
         self._files: dict[Path, TextIO] = {}
         self._today = lambda: dt.datetime.now().strftime("%Y-%m-%d")
+        # Writing and closing take this lock: the quit watchdog flushes from its own
+        # thread while the writer task may still be running (flush_now).
+        self._lock = threading.Lock()
 
     @property
     def logs_root(self) -> Path:
@@ -135,9 +139,30 @@ class ChatLogger:
                 self._queue.put_nowait(None)
             await self._writer_task
             self._writer_task = None
-        self._close_files()
+        with self._lock:
+            self._close_files()
+
+    def flush_now(self) -> None:
+        """Write every queued line and close the files, at once and from any thread:
+        the quit watchdog calls it just before ending the process, while the event
+        loop may be stuck (AVF-91). Each queued line is taken once, so nothing is
+        written twice, and a second call finds nothing left to do."""
+        with self._lock:
+            while True:
+                try:
+                    msg = self._queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+                if msg is not None:
+                    self._write(msg)
+            self._close_files()
 
     # -- ingress ---------------------------------------------------------------------
+
+    def log_row(self, msg: Message) -> None:
+        """Log a row that never passed bridge.message (e.g. a quota row the window adds
+        to a tab), with the same file rules and the logging.enabled switch."""
+        self._on_message(msg)
 
     def _on_message(self, msg: Message) -> None:
         if not bool(self._settings.get("logging.enabled", True)):
@@ -154,15 +179,21 @@ class ChatLogger:
             try:
                 msg = await asyncio.wait_for(self._queue.get(), timeout=_FLUSH_INTERVAL)
             except TimeoutError:
-                self._flush()
+                with self._lock:
+                    self._flush()
                 continue
             if msg is None:
                 break
-            line = self._format_line(msg)
-            try:
-                self._file_for(log_channel_key(msg)).write(line + "\n")
-            except OSError as exc:
-                log.warning("chat log write failed: %s", exc)
+            with self._lock:
+                self._write(msg)
+
+    def _write(self, msg: Message) -> None:
+        """One line into its channel's file. The caller holds self._lock."""
+        line = self._format_line(msg)
+        try:
+            self._file_for(log_channel_key(msg)).write(line + "\n")
+        except OSError as exc:
+            log.warning("chat log write failed: %s", exc)
 
     def _file_for(self, key: str) -> TextIO:
         """Open handle for key+today, reusing it across messages."""

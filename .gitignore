@@ -20,3 +20,6 @@ packaging/icon.iconset/
 
 # App Store Connect API keys: never committed (scripts/release.sh stages with git add -A)
 *.p8
+# Signing certificates and provisioning profiles: never committed either
+*.p12
+*.provisionprofile

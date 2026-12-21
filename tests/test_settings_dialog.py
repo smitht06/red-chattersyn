@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QDialog, QLabel, QLineEdit, QPushButton, QTableWid
 from chattersyn import version
 from chattersyn.config import links
 from chattersyn.config.settings import Settings
+from chattersyn.models.message import Platform
 from chattersyn.ui.settings_dialog import (
     HOTKEY_DEFAULTS,
     SettingsDialog,
@@ -32,16 +33,18 @@ def _dialog(settings, tmp_path):
 
 def test_dialog_builds_all_pages(qapp, tmp_path):
     dialog = _dialog(Settings({}), tmp_path)
-    assert dialog._nav.count() == 10
-    assert dialog._stack.count() == 10
+    assert dialog._nav.count() == 11
+    assert dialog._stack.count() == 11
     assert dialog._nav.item(0).text() == "General"
     assert dialog._nav.item(3).text() == "Emotes"
-    assert dialog._nav.item(8).text() == "Browser Sources"
-    assert dialog._nav.item(9).text() == "About"
+    assert dialog._nav.item(5).text() == "Moderation"
+    assert dialog._nav.item(6).text() == "Safety"  # chat safety, after Moderation
+    assert dialog._nav.item(9).text() == "Browser Sources"
+    assert dialog._nav.item(10).text() == "About"
 
 
 def test_about_page_shows_the_running_version_and_required_links(qapp, tmp_path):
-    page = _dialog(Settings({}), tmp_path)._stack.widget(9)
+    page = _dialog(Settings({}), tmp_path)._stack.widget(10)
     text = " ".join(label.text() for label in page.findChildren(QLabel))
     assert f"ChatterSyn {version()}" in text  # was a stale hard-coded 0.1.0
     for url in (links.PRIVACY_POLICY, links.TERMS, links.YOUTUBE_TERMS,
@@ -54,7 +57,7 @@ KOFI_LINK = '<a href="https://ko-fi.com/redcyberdragon">Support ChatterSyn on Ko
 
 
 def _about_html(dialog):
-    page = dialog._stack.widget(9)
+    page = dialog._stack.widget(10)
     return " ".join(label.text() for label in page.findChildren(QLabel))
 
 
@@ -539,7 +542,7 @@ def test_colour_buttons_show_the_colour(qapp, tmp_path):
 def test_hint_mentions_starting_chattersyn_first(qapp, tmp_path):
     """Final review #4: OBS doesn't retry a page that failed to load."""
     dialog = _dialog(Settings({}), tmp_path)
-    page = dialog._stack.widget(8)
+    page = dialog._stack.widget(9)
     text = " ".join(label.text() for label in page.findChildren(QLabel))
     assert "Refresh" in text
 
@@ -613,3 +616,105 @@ def test_saved_binding_kept_after_rename(qapp, tmp_path):
     rows = {table.item(r, 0).text(): table.item(r, 1).text() for r in range(table.rowCount())}
     assert rows["Dashboard"] == "Ctrl+Shift+D"
     assert "Twitch Dashboard" not in rows
+
+
+# -- Safety (chat-safety) -------------------------------------------------------------
+
+
+def _safety_dialog(tmp_path, settings=None):
+    from chattersyn.services.chat_safety import ChatSafety
+    settings = settings or Settings({})
+    return SettingsDialog(settings, tmp_path, chat_safety=ChatSafety(settings)), settings
+
+
+def test_safety_lists_people_AVF_5(qapp, tmp_path):
+    """AVF-5: Settings → Safety lists every ignored person with their platform."""
+    from chattersyn.services.chat_safety import ChatSafety, IgnoredPerson
+    settings = Settings({})
+    safety = ChatSafety(settings)
+    safety.ignore(IgnoredPerson(Platform.TWITCH, "123", "bob"))
+    safety.ignore(IgnoredPerson(Platform.YOUTUBE, "UCspam", "Spam Bot"))
+    dialog, _ = _safety_dialog(tmp_path, settings)
+    rows = [dialog._ignored_list.item(i).text() for i in range(dialog._ignored_list.count())]
+    assert rows == ["bob · Twitch", "Spam Bot · YouTube"]
+
+
+def test_removed_people_come_back_from_the_dialog(qapp, tmp_path):
+    from chattersyn.services.chat_safety import ChatSafety, IgnoredPerson
+    settings = Settings({})
+    ChatSafety(settings).ignore(IgnoredPerson(Platform.TWITCH, "123", "bob"))
+    dialog, _ = _safety_dialog(tmp_path, settings)
+    dialog._ignored_list.setCurrentRow(0)
+    dialog._remove_ignored_button.click()
+    assert dialog._ignored_list.count() == 0
+    assert dialog.removed_people() == [IgnoredPerson(Platform.TWITCH, "123", "bob")]
+
+
+def test_hidden_words_empty_at_first_AVF_17(qapp, tmp_path):
+    """AVF-17: "Hidden words" is empty the first time."""
+    dialog, _ = _safety_dialog(tmp_path)
+    assert dialog._hidden_list.count() == 0
+    assert dialog.hidden_words() == []
+
+
+def test_hidden_words_add_and_remove(qapp, tmp_path):
+    dialog, _ = _safety_dialog(tmp_path)
+    for word in ("darn", "  heck ", "", "darn"):
+        dialog._hidden_entry.setText(word)
+        dialog._add_hidden_button.click()
+    assert dialog.hidden_words() == ["darn", "heck"]  # trimmed, no blanks or doubles
+    dialog._hidden_list.setCurrentRow(0)
+    dialog._remove_hidden_button.click()
+    assert dialog.hidden_words() == ["heck"]
+
+
+def test_about_shows_contact_AVF_25(qapp, tmp_path):
+    """AVF-25 (every build): Settings → About shows "Contact:" with the support email
+    as an email link and a GitHub Issues link."""
+    assert links.SUPPORT_EMAIL == "support@redcyberdragon.net"
+    assert links.ISSUES == "https://github.com/smitht06/red-chattersyn/issues"
+    html = _about_html(_dialog(Settings({}), tmp_path))
+    assert ('Contact: <a href="mailto:support@redcyberdragon.net">support@redcyberdragon.net'
+            '</a> · <a href="https://github.com/smitht06/red-chattersyn/issues">GitHub '
+            'Issues</a>') in html
+
+
+def test_about_shows_contact_in_app_store_build(qapp, tmp_path, app_store):
+    assert "mailto:support@redcyberdragon.net" in _about_html(_dialog(Settings({}), tmp_path))
+
+
+
+def _stop_button(dialog):
+    from PySide6.QtWidgets import QPushButton
+
+    found = [b for b in dialog.findChildren(QPushButton) if b.text() == "Stop Using Own Client"]
+    return found[0] if found else None
+
+
+def test_no_stop_button_without_client_AVF_69(qapp, tmp_path):
+    """AVF-69: no own Google client saved → no "Stop Using Own Client"."""
+    from chattersyn.ui.settings_dialog import SettingsDialog
+
+    dialog = SettingsDialog(Settings({}), tmp_path, has_own_client=False,
+                            stop_using_own_client=lambda: None)
+    button = _stop_button(dialog)
+    assert button is None or button.isHidden()
+    dialog.deleteLater()
+
+
+def test_stop_button_next_to_own_client_AVF_67(qapp, tmp_path):
+    """AVF-67: with an own client saved the button shows; pressing it stops using the
+    client, hides the button and shows YouTube as "Not connected"."""
+    from chattersyn.ui.settings_dialog import SettingsDialog
+
+    stopped = []
+    dialog = SettingsDialog(Settings({}), tmp_path, youtube_status="Connected",
+                            has_own_client=True,
+                            stop_using_own_client=lambda: stopped.append(True))
+    button = _stop_button(dialog)
+    assert button is not None and not button.isHidden()
+    button.click()
+    assert stopped == [True]
+    assert button.isHidden()
+    assert dialog._youtube_status_label.text() == "Not connected"
+    dialog.deleteLater()

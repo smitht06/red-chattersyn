@@ -26,6 +26,7 @@ _warned_no_tz = False
 class Pool(enum.Enum):
     SHARED = "shared"
     KEY = "key"
+    APP_STORE = "app_store"  # the App Store build's built-in key (its own project)
 
 
 def _utc_now() -> dt.datetime:

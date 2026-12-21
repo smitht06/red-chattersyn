@@ -1,8 +1,11 @@
 """Quitting through File → Quit, ⌘Q / Ctrl+Q or the Dock (app-lifecycle): MAS-74."""
 
 import asyncio
+import datetime as dt
 import gc
+import json
 import sys
+import threading
 import types
 
 import pytest
@@ -12,7 +15,12 @@ from PySide6.QtWidgets import QDialog, QMessageBox
 
 from chattersyn import app as chattersyn_app
 from chattersyn.config.settings import Settings
-from chattersyn.services.twitch.auth import TwitchAuthError
+from chattersyn.core.bus import bridge
+from chattersyn.models.message import Author, Message, Platform
+from chattersyn.services.logger import ChatLogger
+from chattersyn.services.twitch import auth as twitch_auth
+from chattersyn.services.twitch.auth import TwitchAuth, TwitchAuthError
+from chattersyn.services.twitch.service import TwitchService
 from chattersyn.services.youtube.auth import YouTubeAuthError
 from chattersyn.ui.main_window import MainWindow
 
@@ -139,11 +147,13 @@ async def test_error_box_opens_over_an_open_modal_dialog(win):
     dialog = QDialog(win)
     dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
     dialog.show()
+    win._settings_dialog = dialog  # what _open_settings records while Settings is open
     try:
         win._warn("YouTube", "Could not start Google sign-in:\nflow already in progress")
         assert [box.text() for box in dialog.findChildren(QMessageBox) if box.isVisible()] == [
             "Could not start Google sign-in:\nflow already in progress"]
     finally:
+        win._settings_dialog = None
         dialog.close()
 
 
@@ -208,38 +218,177 @@ def test_error_after_the_event_loop_keeps_the_crash_box_waiting(monkeypatch, tmp
     assert blocking == [CRASH_TEXT]
 
 
-async def test_stuck_shutdown_ends_the_process(monkeypatch):
-    """MAS-74: a shutdown that is still running at the quit deadline (a task that
-    never wakes again) ends the process, so quitting always finishes instead of
-    leaving a ChatterSyn with no windows that only Force Quit can end."""
-    exits = []
+def _patch_exit(monkeypatch) -> tuple[list, threading.Event]:
+    """os._exit and logging.shutdown recorded instead of run; the event is set once
+    the process would have ended."""
+    calls: list = []
+    exited = threading.Event()
+
+    def fake_exit(code):
+        calls.append(code)
+        exited.set()
+
+    monkeypatch.setattr(chattersyn_app.logging, "shutdown", lambda: calls.append("log"))
+    monkeypatch.setattr(chattersyn_app.os, "_exit", fake_exit)
+    return calls, exited
+
+
+async def test_watchdog_writes_logs_then_ends_the_process(monkeypatch):
+    """MAS-74: at the quit deadline the watchdog writes the chat logs' tail, then the
+    diagnostics log, then ends the process at once with status 0 (the user asked to
+    quit). On its own thread: it fires even while the event loop is stuck."""
+    calls, exited = _patch_exit(monkeypatch)
+    watchdog = chattersyn_app._QuitWatchdog(0.05, lambda: calls.append("chat"))
+    watchdog.start()
+    assert await asyncio.to_thread(exited.wait, 5)
+    assert calls == ["chat", "log", 0]
+
+
+async def test_finished_quit_leaves_a_watchdog_to_cancel(win, monkeypatch):
+    """MAS-74: a shutdown that finishes in time returns its watchdog still armed (the
+    executor join after the loop is still to come); cancelling it means no exit."""
+    calls, exited = _patch_exit(monkeypatch)
     monkeypatch.setattr(chattersyn_app, "QUIT_DEADLINE_S", 0.05)
-    monkeypatch.setattr(chattersyn_app, "_exit_now", lambda: exits.append(True))
+    watchdog = await chattersyn_app._quit(win)
+    watchdog.cancel()
+    assert not await asyncio.to_thread(exited.wait, 0.3)
+    assert calls == []
+
+
+async def test_hung_step_exits_with_log_tail_AVF_91(win, monkeypatch, tmp_path):
+    """AVF-91: one shutdown step never finishes after the user quits. ChatterSyn exits
+    at the deadline (15 s; 0.5 s here), and the chat log has the last message received
+    before quitting: it was still in the logger's buffer when the process ended."""
+    calls, exited = _patch_exit(monkeypatch)
+    monkeypatch.setattr(chattersyn_app, "QUIT_DEADLINE_S", 0.5)
+    logger = ChatLogger(Settings({"logging": {"path": str(tmp_path)}}))
+    logger._today = lambda: "2026-12-21"
+    logger.start()
     never = asyncio.Event()
-    shutdown = asyncio.ensure_future(chattersyn_app._shutdown_with_deadline(never.wait()))
-    await asyncio.sleep(0.3)
+
+    async def hung_stop():
+        await never.wait()
+
+    win._logger = logger
+    win._twitch = types.SimpleNamespace(stop=hung_stop)
+    bridge.message.emit(Message(id="m9", platform=Platform.TWITCH, channel_id="chan",
+                                ts=dt.datetime(2026, 12, 21, 9, 5, 7),
+                                author=Author(name="bob"), plain="last words"))
+    quitting = asyncio.ensure_future(chattersyn_app._quit(win))
     try:
-        assert exits == [True]
+        assert await asyncio.to_thread(exited.wait, 5)
+        assert calls == ["log", 0]
+        log_file = tmp_path / "twitch-chan" / "2026-12-21.log"
+        assert "bob: last words" in log_file.read_text(encoding="utf-8")
     finally:
-        shutdown.cancel()
-        await asyncio.gather(shutdown, return_exceptions=True)
+        quitting.cancel()
+        await asyncio.gather(quitting, return_exceptions=True)
+        win._twitch = win._logger = None
+        if logger._writer_task is not None:
+            logger._writer_task.cancel()
+        logger._close_files()
 
 
-async def test_finished_shutdown_disarms_the_deadline(monkeypatch):
-    """MAS-74: a shutdown that finishes in time never triggers the forced exit."""
-    exits = []
-    monkeypatch.setattr(chattersyn_app, "QUIT_DEADLINE_S", 0.05)
-    monkeypatch.setattr(chattersyn_app, "_exit_now", lambda: exits.append(True))
-    await chattersyn_app._shutdown_with_deadline(asyncio.sleep(0))
-    await asyncio.sleep(0.2)
-    assert exits == []
+async def test_failing_step_runs_the_rest_AVF_92(win, monkeypatch):
+    """AVF-92: one shutdown step fails with an error. The other steps still run, no
+    error dialog shows, and the shutdown finishes."""
+    ran = []
+
+    async def youtube_stop():
+        raise RuntimeError("YouTube stop failed")
+
+    async def twitch_stop():
+        ran.append("twitch")
+
+    class _Logger:
+        async def stop(self):
+            ran.append("logger")
+
+    crash = []
+    monkeypatch.setattr(sys, "excepthook", lambda *exc: crash.append(exc))
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: crash.append(args))
+    win._youtube = types.SimpleNamespace(stop=youtube_stop)
+    win._twitch = types.SimpleNamespace(stop=twitch_stop)
+    win._logger = _Logger()
+    try:
+        await chattersyn_app._shut_down(win)
+        assert ran == ["twitch", "logger"]
+        assert crash == []
+        assert _open_boxes(win) == []
+    finally:
+        win._youtube = win._twitch = win._logger = None
 
 
-def test_forced_exit_flushes_the_log_first(monkeypatch):
-    """MAS-74: the forced exit writes the diagnostics log out, then ends the
-    process at once with status 0 (the user asked to quit)."""
-    calls = []
-    monkeypatch.setattr(chattersyn_app.logging, "shutdown", lambda: calls.append("flush"))
-    monkeypatch.setattr(chattersyn_app.os, "_exit", lambda code: calls.append(code))
-    chattersyn_app._exit_now()
-    assert calls == ["flush", 0]
+class _SlowTwitch:
+    """Twitch's sign-in server on 127.0.0.1: /validate refuses the saved token, and
+    /token answers a renewal `delay` seconds after the request. A real socket, so the
+    renewal meets httpx's own behaviour when its client closes mid-request."""
+
+    def __init__(self, delay: float):
+        self.delay = delay
+        self.renewal_asked = asyncio.Event()
+        self._server: asyncio.Server | None = None
+
+    async def start(self) -> str:
+        self._server = await asyncio.start_server(self._handle, "127.0.0.1", 0)
+        return f"http://127.0.0.1:{self._server.sockets[0].getsockname()[1]}"
+
+    async def stop(self) -> None:
+        self._server.close()
+
+    async def _handle(self, reader, writer):
+        head = (await reader.readuntil(b"\r\n\r\n")).decode()
+        if " /validate" in head.split("\r\n", 1)[0]:
+            status, body = "401 Unauthorized", {"status": 401, "message": "invalid"}
+        else:
+            self.renewal_asked.set()
+            await asyncio.sleep(self.delay)
+            status, body = "200 OK", {"access_token": "acc-2", "refresh_token": "ref-2",
+                                      "expires_in": 14000, "scope": ["chat:read"]}
+        data = json.dumps(body).encode()
+        try:
+            writer.write(f"HTTP/1.1 {status}\r\nContent-Type: application/json\r\n"
+                         f"Content-Length: {len(data)}\r\nConnection: close\r\n\r\n"
+                         .encode() + data)
+            await writer.drain()
+        except ConnectionError:
+            pass  # the client went away
+        writer.close()
+
+
+class _Store(dict):
+    def get(self, key):  # noqa: D102 - the SecretsStore surface TwitchAuth uses
+        return dict.get(self, key)
+
+    def set(self, key, value):
+        self[key] = value
+
+    def delete(self, key):
+        self.pop(key, None)
+
+
+async def test_quit_during_twitch_renewal_saves_it_AVF_90(win, monkeypatch):
+    """AVF-90: the user quits while a Twitch sign-in renewal waits for Twitch's
+    answer, which comes 2 seconds later. Twitch accepts each renewal only once, so
+    the new sign-in is saved before ChatterSyn exits and the next start is still
+    signed in. Quitting stopped the Twitch service, whose client closed under the
+    waiting request: the answer was lost and the spent sign-in stayed saved."""
+    server = _SlowTwitch(delay=2.0)
+    base = await server.start()
+    monkeypatch.setattr(twitch_auth, "VALIDATE_URL", f"{base}/validate")
+    monkeypatch.setattr(twitch_auth, "TOKEN_URL", f"{base}/token")
+    store = _Store({twitch_auth.TOKEN_KEY: json.dumps({
+        "access_token": "acc-1", "refresh_token": "ref-1", "user_id": "1",
+        "login": "me", "scopes": ["chat:read"], "expires_at": 0.0})})
+    service = TwitchService(Settings({}), store)
+    win._twitch = service
+    try:
+        check = asyncio.ensure_future(service.auth.ensure_valid())  # finds it expired
+        await asyncio.wait_for(server.renewal_asked.wait(), 5)
+        await chattersyn_app._shut_down(win)
+        saved = TwitchAuth("cid", store).load_tokens()  # what the next start finds
+        assert (saved.access_token, saved.refresh_token) == ("acc-2", "ref-2")
+        assert check.done()  # quitting stopped the check that started the renewal
+    finally:
+        win._twitch = None
+        await server.stop()

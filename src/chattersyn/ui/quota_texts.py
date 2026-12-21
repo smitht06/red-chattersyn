@@ -7,6 +7,8 @@ shares. `when` is the resume time as local "HH:MM".
 
 from __future__ import annotations
 
+import datetime as dt
+
 from ..models.message import Message, Platform, TextRun
 
 # The shared-limit row's link: opens Settings on its Accounts page.
@@ -28,10 +30,27 @@ def block_reason(when: str, *, shared: bool) -> str:
     return f"{_used_up(shared)} — resumes at {when}"
 
 
-def quota_row(channel: str, when: str, *, shared_limit: bool, watch_key: str) -> Message:
-    """A tab's chat row for a run-out: the shared-limit row with its Settings link
-    (shared_limit), else the plain status text."""
+def _app_store_text(when: str) -> str:
+    return ("The App Store version's daily YouTube quota, shared by everyone who uses "
+            f"it, is used up until {when}. Your own YouTube API key avoids it: ")
+
+
+def app_store_row(resume_at: dt.datetime) -> str:
+    """The App Store pool's row text, with the resume time as local "HH:MM"."""
+    return _app_store_text(resume_at.astimezone().strftime("%H:%M")) + _SETTINGS_ACCOUNTS
+
+
+def quota_row(channel: str, when: str, *, shared_limit: bool, watch_key: str,
+              app_store: bool = False) -> Message:
+    """A tab's chat row for a run-out: the App Store pool's row (app_store) or the
+    shared-limit row, each with its Settings link, else the plain status text."""
     extra = {"watch_key": watch_key}
+    if app_store:
+        text = _app_store_text(when)
+        msg = Message.system(Platform.YOUTUBE, channel, text + _SETTINGS_ACCOUNTS,
+                             extra=extra)
+        msg.runs = [TextRun(text), TextRun(_SETTINGS_ACCOUNTS, link=SETTINGS_ACCOUNTS_LINK)]
+        return msg
     if not shared_limit:
         return Message.system(Platform.YOUTUBE, channel, status_text(when, shared=False),
                               extra=extra)

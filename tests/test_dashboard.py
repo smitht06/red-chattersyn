@@ -285,7 +285,8 @@ def test_follow_entry():
     """TES-20."""
     feed = ActivityFeed()
     entry = feed.add(_es("channel.follow"))
-    assert entry == FeedEntry(TS, "alice", "Alice", "followed")
+    # chat-safety AVF-117: the follower's id too, so an ignore can remove the entry
+    assert entry == FeedEntry(TS, "alice", "Alice", "followed", user_id="1234")
     assert feed.entries("forsen") == [entry]
 
 
@@ -449,3 +450,17 @@ def test_seen_ids_bounded():
 
 def test_youtube_message_without_key_is_ignored():
     assert ActivityFeed().add(_yt("m1", "2026-12-04T20:00:05Z")) is None
+
+
+def test_twitch_feed_entries_carry_the_actor_id():
+    """chat-safety AVF-117: Twitch feed entries carry who did it, so an ignore can
+    remove them; ActivityFeed.forget drops them."""
+    feed = ActivityFeed()
+    sub = feed.add(_map(_un("sub", "msg-param-sub-plan=1000;")))
+    assert sub.user_id == "9"
+    gift = feed.add(_map(_gift()))
+    assert gift.user_id == "9"  # the gifter (USERNOTICE user-id), not the recipient
+    assert feed.forget(Platform.TWITCH, "9") == 2
+    assert feed.entries("forsen") == []
+    assert feed.forget(Platform.TWITCH, "9") == 0
+

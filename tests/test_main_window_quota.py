@@ -3,6 +3,7 @@
 import datetime as dt
 import os
 import time
+import types
 
 import pytest
 from PySide6.QtCore import QSettings
@@ -12,8 +13,9 @@ from chattersyn.config.settings import Settings
 from chattersyn.models.message import TextRun
 from chattersyn.services.youtube.quota import Pool
 from chattersyn.services.youtube.service import QuotaPoolState, WatchState, YoutubeState
+from chattersyn.ui.bridge_router import format_resume as _format_resume
 from chattersyn.ui.chat_view import ChatView
-from chattersyn.ui.main_window import MainWindow, _format_resume
+from chattersyn.ui.main_window import MainWindow
 from chattersyn.ui.quota_texts import SETTINGS_ACCOUNTS_LINK, quota_row
 from chattersyn.ui.settings_dialog import SettingsDialog
 
@@ -356,3 +358,72 @@ def test_gsi12_shared_limit_link_is_drawn(qapp):
     assert anchors == [("Settings → Accounts", SETTINGS_ACCOUNTS_LINK)]
     assert doc.toPlainText() == msg.plain
     view.deleteLater()
+
+
+APP_STORE_ROW = (
+    "The App Store version's daily YouTube quota, shared by everyone who uses it, is "
+    f"used up until {RESUME_LOCAL}. Your own YouTube API key avoids it: Settings → Accounts")
+
+
+@in_berlin
+async def test_app_store_pool_row_AVF_59(win, monkeypatch):
+    """AVF-59: the App Store pool runs out while two tabs read public chats: both say
+    "Shared YouTube quota used up · resumes at HH:MM" and get the row once each, with a
+    working "Settings → Accounts" link; sends are not blocked by it."""
+    one, two = _yt_tab(win, "one"), _yt_tab(win, "two")
+    win._on_bridge_event(QuotaPoolState(Pool.APP_STORE, RESUME))
+    for tab in (one, two, one, two):
+        win._on_youtube_state(_wait(tab, Pool.APP_STORE, shared_limit=False))
+    for tab in (one, two):
+        assert tab.header._status_label.text() == \
+            f"Shared YouTube quota used up · resumes at {RESUME_LOCAL}"
+        assert _quota_rows(tab) == [(APP_STORE_ROW, [SETTINGS_LINK])]
+    shown = []
+
+    def fake_exec(dialog):
+        shown.append(dialog._nav.item(dialog._stack.currentIndex()).text())
+        return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(SettingsDialog, "exec", fake_exec)
+    win._on_internal_link(one, SETTINGS_ACCOUNTS_LINK)
+    assert shown == ["Accounts"]
+
+
+async def test_builtin_key_rejected_tab_text_AVF_61(win):
+    """AVF-61: a tab paused by a rejected built-in key says so."""
+    from chattersyn.services.youtube.service import BUILTIN_KEY_PAUSED
+
+    tab = _yt_tab(win)
+    win._on_youtube_state(YoutubeState(
+        watch_key=tab.tab_key, state=WatchState.AUTH_REQUIRED, detail=BUILTIN_KEY_PAUSED))
+    assert tab.header._status_label.text() == \
+        "YouTube reading paused · add your own API key in Settings → Accounts"
+
+
+@in_berlin
+async def test_quota_row_logged_AVF_64(win):
+    """AVF-64: the shared-limit row in a tab while chat logging is on lands in that
+    channel's chat log (its rows never pass the message bridge)."""
+    logged = []
+    win._logger = types.SimpleNamespace(log_row=logged.append)
+    tab = _yt_tab(win)
+    tab.youtube_video_id = "vid1"
+    win._on_bridge_event(QuotaPoolState(Pool.SHARED, RESUME, shared_limit=True))
+    win._on_youtube_state(_wait(tab, Pool.SHARED, shared_limit=True))
+    assert [m.plain for m in logged] == [SHARED_ROW]
+    assert logged[0].extra.get("video_id") == "vid1"
+
+
+@in_berlin
+async def test_tooltip_after_signing_in_again_AVF_63(win):
+    """AVF-63: the shared pool ran out under the built-in client; the user disconnects
+    and signs in again with it: the send toggle's tooltip is the wait's, not "signed
+    out"."""
+    tab = _yt_tab(win)
+    win._on_bridge_event(QuotaPoolState(Pool.SHARED, RESUME, shared_limit=True))
+    win._on_auth_state("youtube", False, "signed out")
+    assert tab.header._youtube_chip.toolTip() == "signed out"
+    win._on_auth_state("youtube", True, "connected")
+    assert tab.header._youtube_chip.toolTip() == \
+        f"Shared YouTube quota used up — resumes at {RESUME_LOCAL}"
+    assert not tab.header._youtube_chip.isEnabled()

@@ -153,3 +153,16 @@ def test_default_mode_is_local(tab):
     _add(tab, _msg())
     _hover(tab)
     assert tab.view.pin_button.toolTip() == "Pin for me only (viewers don't see it)"
+
+
+def test_own_message_pin_icon_at_once_AVF_102(tab):
+    """AVF-102: with the mouse resting on an own row, the pin icon appears when
+    its real id arrives, without another mouse move."""
+    from PySide6.QtTest import QTest
+    tab.view.set_chat_pin_mode(lambda msg: "real")
+    msg = _add(tab, _msg(msg_id="optimistic-xyz"))
+    _hover(tab)
+    assert not tab.view.pin_button.isVisible()
+    msg.id = "real-2"
+    QTest.qWait(400)
+    assert tab.view.pin_button.isVisible()

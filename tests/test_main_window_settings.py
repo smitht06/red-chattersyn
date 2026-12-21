@@ -6,14 +6,14 @@ import json
 import types
 
 import pytest
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QCoreApplication, QEvent, QSettings, Qt
 from PySide6.QtGui import QAction, QDesktopServices
-from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox, QWidget
+from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox, QWidget
 
 from chattersyn.config.settings import Settings
 from chattersyn.core.bus import bridge
 from chattersyn.services.twitch.service import REJECTED_MESSAGE
-from chattersyn.ui import main_window
+from chattersyn.ui import account_controller, main_window
 from chattersyn.ui.main_window import MainWindow
 from chattersyn.ui.settings_dialog import SettingsDialog
 
@@ -160,6 +160,15 @@ class _FakeSettingsDialog:
     def exec(self):
         return QDialog.DialogCode.Accepted
 
+    def deleteLater(self):  # noqa: N802 - Qt's name
+        pass
+
+    def removed_people(self):
+        return []
+
+    def hidden_words(self):
+        return []
+
 
 async def test_open_settings_builds_dialog_and_applies(win, monkeypatch):
     applied = []
@@ -251,12 +260,14 @@ async def test_connect_youtube_without_any_client_asks_for_client_secrets(win, m
 # -- App Store build: the built-in Google sign-in ------------------------------------------
 
 
-async def test_app_store_every_entry_point_signs_in(win, monkeypatch, tmp_path, app_store):
-    """GSI-1: in the App Store build, with no own Google client saved, File → "Connect
-    YouTube Account…", the Dashboard's Connect YouTube and Settings → Accounts →
-    YouTube "Connect Account…" each start Google sign-in with the built-in client, and
-    no message box opens."""
+async def test_app_store_every_entry_point_opens_the_box_AVF_29(win, monkeypatch, tmp_path,
+                                                               app_store):
+    """AVF-29 (was GSI-1, removed): in the App Store build, with no own Google client
+    saved, File → "Connect YouTube Account…", the Dashboard's Connect YouTube and
+    Settings → Accounts → YouTube "Connect Account…" each open the App Store YouTube
+    box, and no sign-in starts."""
     from chattersyn.services.youtube.auth import YouTubeAuth
+    from chattersyn.ui import app_store_youtube_box
     from chattersyn.ui import dashboard_controller as dc
 
     calls: list = []
@@ -267,7 +278,8 @@ async def test_app_store_every_entry_point_signs_in(win, monkeypatch, tmp_path, 
         calls.append(("sign in", path))
 
     monkeypatch.setattr(win, "_run_youtube_auth", fake_run)
-    monkeypatch.setattr(QMessageBox, "exec", lambda box: boxes.append(box.text()) or 0)
+    monkeypatch.setattr(app_store_youtube_box, "open_box",
+                        lambda parent, use_own: boxes.append(parent))
     action = next(a for a in win.findChildren(QAction) if a.text() == "Connect YouTube Account…")
     action.trigger()
     dc._state(win)  # wires the Dashboard's signals
@@ -276,8 +288,8 @@ async def test_app_store_every_entry_point_signs_in(win, monkeypatch, tmp_path, 
     try:
         dialog._on_connect_youtube()  # Settings → Accounts → YouTube "Connect Account…"
         await asyncio.sleep(0)
-        assert calls == [("sign in", None)] * 3
-        assert boxes == []
+        assert calls == []
+        assert len(boxes) == 3
     finally:
         dialog.deleteLater()
         win._youtube = None
@@ -316,7 +328,7 @@ async def test_app_store_reads_picked_client_file_through_qt(win, monkeypatch, t
     def sandboxed_open(file, *args, **kwargs):
         raise PermissionError(1, "Operation not permitted", str(file))
 
-    monkeypatch.setattr(main_window, "open", sandboxed_open, raising=False)
+    monkeypatch.setattr(account_controller, "open", sandboxed_open, raising=False)
     loaded, opened = [], []
 
     class _Auth:
@@ -405,6 +417,16 @@ async def test_open_settings_shows_youtube_connected_after_sign_in(win, monkeypa
     assert rows == ["Not connected", "Connected"]
 
 
+async def test_settings_opened_five_times_leaves_none_AVF_89(win, monkeypatch):
+    """AVF-89: opening and closing Settings five times leaves no closed Settings
+    window in memory (each one belonged to the main window until it quit)."""
+    monkeypatch.setattr(SettingsDialog, "exec", lambda dialog: QDialog.DialogCode.Rejected)
+    for _ in range(5):
+        win._open_settings()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert win.findChildren(SettingsDialog) == []
+
+
 async def test_open_settings_shows_twitch_sign_in_problem(win, monkeypatch):
     """MAS-12 (live check 6.1): the Twitch row of an open Settings follows sign-in
     results the same way, here a refused sign-in."""
@@ -461,3 +483,163 @@ async def test_version_in_the_title_bar_not_the_status_bar(win):
     assert win.windowTitle() == f"ChatterSyn {version()}"
     labels = [w.text() for w in win.statusBar().findChildren(QLabel)]
     assert f"v{version()}" not in labels
+
+
+# -- warnings ------------------------------------------------------------------------
+
+
+def _shown_boxes(text: str) -> list[QMessageBox]:
+    return [w for w in QApplication.topLevelWidgets()
+            if isinstance(w, QMessageBox) and w.isVisible() and w.text() == text]
+
+
+async def test_warning_survives_file_picker_AVF_88(win):
+    """AVF-88: a sign-in error box that opens while a file picker is open stays on
+    screen after the picker closes. The picker was the box's owner, and Qt's file
+    pickers are deleted when they close, taking the box with them."""
+    picker = QFileDialog(win)
+    picker.setOption(QFileDialog.Option.DontUseNativeDialog)
+    picker.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)  # like the static pickers
+    picker.open()
+    win._warn("YouTube", "AVF-88 sign-in error")
+    picker.close()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    boxes = _shown_boxes("AVF-88 sign-in error")
+    try:
+        assert len(boxes) == 1
+    finally:
+        for box in boxes:
+            box.close()
+
+
+# -- stop using an own Google client; a bad client file (AVF-67, 68, 70) --------------
+
+OWN = {"installed": {"client_id": "own.apps.googleusercontent.com",
+                     "client_secret": "test-secret",
+                     "token_uri": "https://oauth2.googleapis.com/token",
+                     "redirect_uris": ["http://localhost"]}}
+
+
+def _own_grant():
+    return json.dumps({"token": "acc", "refresh_token": "ref",
+                       "token_uri": "https://oauth2.googleapis.com/token",
+                       "client_id": OWN["installed"]["client_id"], "client_secret": "s",
+                       "expiry": "2099-01-01T00:00:00Z"})
+
+
+async def test_stop_using_own_client_AVF_67(win, monkeypatch):
+    """AVF-67: Stop Using Own Client deletes the client and its sign-in, sends nothing
+    to Google, YouTube reads "Not connected", and Connect YouTube then starts the
+    built-in sign-in."""
+    from chattersyn.services.youtube.auth import CLIENT_SECRETS_KEY, TOKEN_KEY, YouTubeAuth
+
+    revoked, calls = [], []
+
+    async def fake_revoke(self, token):
+        revoked.append(token)
+        return True
+
+    monkeypatch.setattr(YouTubeAuth, "revoke", fake_revoke)
+    secrets = _FakeSecrets()
+    secrets.set(CLIENT_SECRETS_KEY, json.dumps(OWN))
+    secrets.set(TOKEN_KEY, _own_grant())
+    win._youtube = types.SimpleNamespace(
+        auth=YouTubeAuth(None, secrets),
+        tokens=types.SimpleNamespace(token="acc", client_id=OWN["installed"]["client_id"]))
+
+    async def fake_run(path):
+        calls.append(("sign in", path))
+
+    monkeypatch.setattr(win, "_run_youtube_auth", fake_run)
+    try:
+        win._stop_using_own_client()
+        await asyncio.sleep(0)
+        assert secrets.get(CLIENT_SECRETS_KEY) is None
+        assert secrets.get(TOKEN_KEY) is None
+        assert win._youtube.tokens is None
+        assert revoked == []
+        assert win._youtube_account_status() == "Not connected"
+        assert win._connect_youtube() is True
+        await asyncio.sleep(0)
+        assert calls == [("sign in", None)]
+    finally:
+        win._youtube = None
+
+
+async def test_stop_own_client_keeps_builtin_sign_in(win, bridge_slot):
+    """Final review I2: signed in with the built-in client, an own client saved but its
+    sign-in never finished: Stop Using Own Client keeps the built-in sign-in in use and
+    says nothing about signing out."""
+    from chattersyn.services.youtube.auth import CLIENT_SECRETS_KEY, TOKEN_KEY, YouTubeAuth
+
+    builtin_grant = json.dumps({"token": "acc", "refresh_token": "r",
+                                "token_uri": "https://oauth2.googleapis.com/token",
+                                "client_id": "builtin.apps.googleusercontent.com",
+                                "client_secret": "s", "expiry": "2099-01-01T00:00:00Z"})
+    secrets = _FakeSecrets()
+    secrets.set(CLIENT_SECRETS_KEY, json.dumps(OWN))
+    secrets.set(TOKEN_KEY, builtin_grant)
+    tokens = types.SimpleNamespace(token="acc", client_id="builtin.apps.googleusercontent.com")
+    win._youtube = types.SimpleNamespace(auth=YouTubeAuth(None, secrets), tokens=tokens)
+    states = []
+    bridge_slot(bridge.auth_state, lambda platform, ok, detail: states.append(detail))
+    try:
+        win._stop_using_own_client()
+        assert secrets.get(CLIENT_SECRETS_KEY) is None
+        assert secrets.get(TOKEN_KEY) == builtin_grant
+        assert win._youtube.tokens is tokens
+        assert "signed out" not in states
+    finally:
+        win._youtube = None
+
+
+async def test_stop_in_app_store_reads_with_key_AVF_68(win, monkeypatch, app_store):
+    """AVF-68: in the App Store build, stopping the own client reads public YouTube
+    with the built-in key again."""
+    from chattersyn import edition
+    from chattersyn.services.youtube.auth import CLIENT_SECRETS_KEY, TOKEN_KEY
+    from chattersyn.services.youtube.quota import Pool
+    from chattersyn.services.youtube.service import YouTubeService
+
+    monkeypatch.setattr(edition, "APP_STORE_YOUTUBE_KEY", "BUILTIN")
+    secrets = _FakeSecrets()
+    secrets.set(CLIENT_SECRETS_KEY, json.dumps(OWN))
+    secrets.set(TOKEN_KEY, _own_grant())
+    svc = YouTubeService(Settings({}), secrets)
+    svc.tokens = types.SimpleNamespace(token="acc", client_id=OWN["installed"]["client_id"])
+    win._youtube = svc
+    try:
+        assert svc.public_pool() is Pool.SHARED
+        win._stop_using_own_client()
+        assert svc.tokens is None
+        assert svc.can_read() and svc.public_pool() is Pool.APP_STORE
+        assert await svc.api.read_pool() is Pool.APP_STORE
+    finally:
+        win._youtube = None
+        await svc.stop()
+
+
+async def test_bad_client_file_box_AVF_70(win, monkeypatch, tmp_path):
+    """AVF-70: a picked JSON file that isn't a client_secrets.json: a box says so, and
+    the saved client is unchanged; no sign-in starts."""
+    from chattersyn.services.youtube.auth import CLIENT_SECRETS_KEY, YouTubeAuth
+
+    secrets = _FakeSecrets()
+    secrets.set(CLIENT_SECRETS_KEY, json.dumps(OWN))
+    win._youtube = types.SimpleNamespace(auth=YouTubeAuth(None, secrets), tokens=None)
+    picked = tmp_path / "other.json"
+    picked.write_text(json.dumps({"type": "service_account"}), encoding="utf-8")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName",
+                        lambda *a, **k: (str(picked), "JSON files (*.json)"))
+    warned, opened = [], []
+    monkeypatch.setattr(win, "_warn", lambda title, text: warned.append(text))
+    monkeypatch.setattr(main_window.QDesktopServices, "openUrl", lambda url: opened.append(url))
+    try:
+        win._use_own_youtube_client()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert warned == ["This file isn't a Google client_secrets.json file."]
+        assert json.loads(secrets.get(CLIENT_SECRETS_KEY)) == OWN
+        assert opened == []
+    finally:
+        win._youtube = None

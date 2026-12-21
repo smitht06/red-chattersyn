@@ -257,6 +257,10 @@ class PinBanner(QFrame):
     def timer_active(self) -> bool:
         return self._timer.isActive()
 
+    def stop(self) -> None:
+        """Stop the countdown (the tab is closing)."""
+        self._timer.stop()
+
     def set_twitch_pin(self, pin: ChatPin | None, chat_msg: Message | None) -> None:
         """The channel's Twitch pin; `chat_msg` is the same message when it is in
         the tab's chat (its colour and emotes are used)."""

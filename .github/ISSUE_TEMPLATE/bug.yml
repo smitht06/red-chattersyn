@@ -30,6 +30,7 @@ body:
         - Flatpak
         - Windows zip
         - macOS DMG
+        - Mac App Store
         - From source
     validations:
       required: true

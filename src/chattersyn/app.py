@@ -10,7 +10,8 @@ import os
 import platform
 import shutil
 import sys
-from collections.abc import Awaitable
+import threading
+from collections.abc import Callable
 from pathlib import Path
 
 import qasync
@@ -27,7 +28,7 @@ from .core.disk_cache import DiskCache
 from .core.errors import ErrorReporter
 from .core.image_cache import image_cache
 from .core.single_instance import SingleInstance, raise_window
-from .ui import theme
+from .ui import terms_window, theme
 from .ui.main_window import MainWindow
 
 log = logging.getLogger("chattersyn")
@@ -125,23 +126,48 @@ def _prune_disk_cache(disk: DiskCache) -> None:
         logging.getLogger(__name__).debug("image disk cache prune failed: %s", exc)
 
 
-def _exit_now() -> None:
-    """The quit deadline passed with the shutdown still running: write the
-    diagnostics log out and end the process at once (MAS-74)."""
-    log.warning("Shutdown still running after %g s; exiting now", QUIT_DEADLINE_S)
-    logging.shutdown()
-    os._exit(0)
+class _QuitWatchdog:
+    """The quit deadline, on a thread of its own. Quitting ends the process at most
+    `deadline_s` after it began, so it always finishes instead of leaving a ChatterSyn
+    with no windows that only Force Quit can end (MAS-74): even while the event loop is
+    stuck, and while asyncio.run joins executor threads after the loop has stopped,
+    when a loop timer can't fire. Firing writes out what is still waiting
+    (`before_exit`: the chat logs' tail, AVF-91), then the diagnostics log, then ends
+    the process with status 0 (the user asked to quit)."""
+
+    def __init__(self, deadline_s: float, before_exit: Callable[[], None]) -> None:
+        self._deadline_s = deadline_s
+        self._before_exit = before_exit
+        self._timer = threading.Timer(deadline_s, self._fire)
+        self._timer.daemon = True  # never what keeps the process alive
+
+    def start(self) -> None:
+        self._timer.start()
+
+    def cancel(self) -> None:
+        self._timer.cancel()
+
+    def _fire(self) -> None:
+        log.warning("Shutdown still running after %g s; exiting now", self._deadline_s)
+        try:
+            self._before_exit()
+        except Exception:
+            log.exception("Writing the chat logs at the quit deadline failed")
+        logging.shutdown()
+        os._exit(0)
 
 
-async def _shutdown_with_deadline(shutdown: Awaitable[None]) -> None:
-    """Await the shutdown. One still running after QUIT_DEADLINE_S (a task that never
-    wakes again) ends the process, so quitting always finishes instead of leaving a
-    ChatterSyn with no windows that only Force Quit can end (MAS-74)."""
-    deadline = asyncio.get_running_loop().call_later(QUIT_DEADLINE_S, _exit_now)
+async def _quit(window: MainWindow) -> _QuitWatchdog:
+    """Shut down with the quit deadline running. Returns the watchdog still armed:
+    asyncio.run still joins the executor after this, and run() cancels it then."""
+    watchdog = _QuitWatchdog(QUIT_DEADLINE_S, window.flush_logs_now)
+    watchdog.start()
     try:
-        await shutdown
-    finally:
-        deadline.cancel()
+        await _shut_down(window)
+    except BaseException:
+        watchdog.cancel()  # an error: the crash handling takes over
+        raise
+    return watchdog
 
 
 async def _shut_down(window: MainWindow) -> None:
@@ -158,7 +184,7 @@ async def _shut_down(window: MainWindow) -> None:
 
 async def _main(app: QApplication, settings: Settings, demo: bool,
                 guard: SingleInstance | None = None,
-                reporter: ErrorReporter | None = None) -> None:
+                reporter: ErrorReporter | None = None) -> _QuitWatchdog | None:
     loop = asyncio.get_running_loop()
     loop.set_exception_handler(_loop_exception_handler)
     image_cache.setParent(app)  # keep it owned by the application
@@ -167,6 +193,20 @@ async def _main(app: QApplication, settings: Settings, demo: bool,
     image_cache.disk = DiskCache(cache_dir() / "images")
     loop.run_in_executor(None, _prune_disk_cache, image_cache.disk)
 
+    # The default quitOnLastWindowClosed stops the Qt event loop the moment
+    # the last window closes, before the async shutdown below can run — qasync's
+    # run_until_complete then aborts with "Event loop stopped before Future
+    # completed". Take over quitting instead (also while the terms window, the only
+    # window then, closes): wait on lastWindowClosed (which fires WITHOUT stopping
+    # the loop), stop the services while it still runs, then return — the future's
+    # completion callback stops the loop for real.
+    app.setQuitOnLastWindowClosed(False)
+
+    # The App Store build asks for the terms first (App Review 1.2); Quit ends here.
+    if terms_window.needs_agreement(settings) and not await terms_window.ask(settings):
+        log.info("terms not agreed: quitting without the main window")
+        return None
+
     window = MainWindow(settings, demo=demo)
     window.show()
     if guard is not None:  # a second launch brings this window forward
@@ -174,17 +214,10 @@ async def _main(app: QApplication, settings: Settings, demo: bool,
     if reporter is not None:  # errors after the first: a status-bar note
         reporter.status_callback = lambda text: window.statusBar().showMessage(text)
 
-    # The default quitOnLastWindowClosed stops the Qt event loop the moment
-    # the last window closes, before the async shutdown below can run — qasync's
-    # run_until_complete then aborts with "Event loop stopped before Future
-    # completed". Take over quitting instead: wait on lastWindowClosed (which
-    # fires WITHOUT stopping the loop), stop the services while it still runs,
-    # then return — the future's completion callback stops the loop for real.
-    app.setQuitOnLastWindowClosed(False)
     quit_event = asyncio.Event()
     app.lastWindowClosed.connect(quit_event.set)
     await quit_event.wait()
-    await _shutdown_with_deadline(_shut_down(window))
+    return await _quit(window)
 
 
 def run(argv: list[str] | None = None) -> int:
@@ -222,9 +255,13 @@ def run(argv: list[str] | None = None) -> int:
     theme.apply(app, settings.get("theme", "dark"), settings.get("ui_scale", 1.0))
     reporter = _install_excepthook()
 
+    watchdog: _QuitWatchdog | None = None
     try:
-        asyncio.run(_main(app, settings, demo=args.demo, guard=guard, reporter=reporter),
-                    loop_factory=qasync.QEventLoop)
+        watchdog = asyncio.run(
+            _main(app, settings, demo=args.demo, guard=guard, reporter=reporter),
+            loop_factory=qasync.QEventLoop)
     finally:
+        if watchdog is not None:
+            watchdog.cancel()  # asyncio.run has joined the executor: the quit is done
         guard.release()
     return 0

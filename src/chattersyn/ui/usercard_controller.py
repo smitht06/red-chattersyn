@@ -48,6 +48,7 @@ async def enrich_twitch_usercard(win, popup: UsercardPopup, target: UsercardTarg
         popup.set_details(created_at=user.get("created_at", ""),
                           avatar_url=user.get("profile_image_url") or None)
         user_id = user.get("id") or user_id
+        popup.set_user_id(user_id)  # a card opened from an @mention can now Ignore
     if not user_id or win._usercard_popup is not popup:
         return
     await asyncio.gather(

@@ -157,6 +157,12 @@ class HighlightController(QObject):
         self._window = None
         self._ping = None
         self._last_sound = 0.0
+        self._skip: Callable[[Message], bool] | None = None
+
+    def set_skip(self, predicate: Callable[[Message], bool]) -> None:
+        """Messages `predicate` names get no highlight, mention or sound (chat safety:
+        hidden messages)."""
+        self._skip = predicate
 
     def set_identity_provider(self, provider: Callable[[], Author | None]) -> None:
         """Identity for mention detection (TwitchService.self_author)."""
@@ -184,6 +190,8 @@ class HighlightController(QObject):
     # -- ingress --------------------------------------------------------------------
 
     def _on_message(self, msg: Message) -> None:
+        if self._skip is not None and self._skip(msg):
+            return
         login, name = "", ""
         if self._identity is not None:
             author = self._identity()

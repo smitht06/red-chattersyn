@@ -986,9 +986,10 @@ async def test_refresh_unreachable_retries_at_next_refusal(relogin_env):
     assert auth == []
     # the still-running client reconnects, is refused again, and the refresh retries
     await _until(lambda: server.welcomed("acc-2") and server.connections)
+    # the server marks the welcome as sent before the client has read it
+    await _until(lambda: not service.unreachable)
     assert refresh.call_count == 2
     assert service.tokens.access_token == "acc-2"
-    assert not service.unreachable
 
 
 async def test_later_expiry_refreshes_again(relogin_env):

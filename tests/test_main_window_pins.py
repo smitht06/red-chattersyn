@@ -345,3 +345,49 @@ async def test_unpin_command_without_the_permission(win):
     assert ("ChatterSyn needs more Twitch permission for /unpin. Grant permission"
             in _notes(tab))
     assert win.fake_helix.calls == []
+
+
+# -- app-store-view-only-and-fixes 6.3 ---------------------------------------------------
+
+
+async def test_closed_tab_countdown_stops_AVF_103(win):
+    """AVF-103: closing a tab whose banner counts down a Twitch pin stops it."""
+    import datetime as dt
+    tab = _tab(win, "chan")
+    ends = (dt.datetime.now(dt.UTC) + dt.timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    win.fake_helix.current = _entry(ends_at=ends)
+    await pin_controller.check_all(win)
+    assert tab.pin_banner.timer_active()
+    win._twitch.part = lambda channel: None
+    win._close_tab(win._notebook.indexOf(tab))
+    assert not tab.pin_banner.timer_active()
+
+
+async def test_unpin_failed_lookup_AVF_104(win):
+    """AVF-104: /unpin when #chan can't be looked up says it couldn't unpin."""
+    tab = _tab(win, "chan")
+
+    async def no_user(login):
+        return None
+    win.fake_helix.user_by_login = no_user
+    await _run(win, tab, "/unpin")
+    notes = _notes(tab)
+    assert any(n.startswith("Couldn't unpin the message:") for n in notes)
+    assert "There's no pinned message." not in notes
+
+
+async def test_pin_click_stopped_at_quit(win):
+    """PRF-42: a pin click still waiting for Twitch is cancelled at quit."""
+    from chattersyn.core import tasks
+    tab = _tab(win, "chan")
+    started = asyncio.Event()
+
+    async def slow_pin(*args):
+        started.set()
+        await asyncio.sleep(3600)
+    win.fake_helix.pin_chat_message = slow_pin
+    tab.pin_requested.emit(_msg(), None)
+    await asyncio.wait_for(started.wait(), 1)
+    await tasks.cancel_all()
+    assert not any(not t.done() for t in asyncio.all_tasks()
+                   if "slow_pin" in repr(t.get_coro()) or "pin(" in repr(t.get_coro()))

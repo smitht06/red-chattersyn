@@ -4,7 +4,7 @@ This folder holds the App Store build's files and the listing for App Store Conn
 The listing push, `scripts/appstore_listing.py`, enters the listing, the screenshots and
 App Review Information for you. App Privacy, the price, availability and trader status
 are set by hand. [docs/app-store-setup.md](../../docs/app-store-setup.md) says when:
-step 9 for the listing, step 15 for App Review Information.
+step 10 for the listing, step 14 for App Review Information.
 
 | File | What it is |
 |---|---|
@@ -33,10 +33,9 @@ It lists every field that differs from this folder, with its current and its new
 value, and writes nothing. Run it again with `--apply` to write them.
 
 It asks for the App Review values without showing them: the Twitch review account, the
-contact details, the Google review account's email and password, the YouTube API key
-and the recording's link. An empty answer keeps App Store Connect's value. After
-`review-notes.md` changes, answer the Google review account's email and password, the
-YouTube API key and the recording's link again, or the push can't write the new notes. It writes only English (U.S.), and only while the version is
+contact details and the recording's link. An empty answer keeps App Store Connect's
+value. After `review-notes.md` changes, give the recording's link again, or the push
+can't write the new notes. It writes only English (U.S.), and only while the version is
 being prepared or was rejected. It never touches What's New (CI writes that), App
 Privacy, the price, availability or trader status.
 
@@ -100,7 +99,7 @@ key in `[age_rating]`:
 | `support_url` | Support URL |
 | `marketing_url` | Marketing URL |
 | `copyright` | Copyright |
-| `review-notes.md` | App Review Information → Notes. The listing push puts the recording's link, the Google review account's email and password, and the YouTube API key in place of `<screen recording link>`, `<Google account email>`, `<Google account password>` and `<YouTube API key>`, in App Store Connect only, never in this file (step 15 of the setup checklist) |
+| `review-notes.md` | App Review Information → Notes. The listing push puts the recording's link in place of `<screen recording link>`, in App Store Connect only, never in this file (step 14 of the setup checklist) |
 
 CI fills in What's New and attaches the build (see `scripts/appstore_ci.py`).
 

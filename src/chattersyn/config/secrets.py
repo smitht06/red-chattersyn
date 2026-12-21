@@ -89,8 +89,8 @@ class SecretsStore:
         path = self._fallback_path()
         if self._keyring is None or not path.exists():
             return False
-        entries = self._file_read()
-        if not entries and path.stat().st_size > 0:
+        entries = self._file_read_checked()
+        if entries is None:
             log.warning("keeping %s: it could not be read", path)
             return False
         try:
@@ -119,14 +119,22 @@ class SecretsStore:
         return self._fallback
 
     def _file_read(self) -> dict[str, str]:
+        return self._file_read_checked() or {}
+
+    def _file_read_checked(self) -> dict[str, str] | None:
+        """The file's entries ({} when missing or an empty object); None when it
+        can't be read or isn't a JSON object, so callers never delete it."""
         path = self._fallback_path()
         if not path.exists():
             return {}
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
+            text = path.read_text(encoding="utf-8")
+            if not text.strip():
+                return {}  # a zero-byte file holds nothing
+            data = json.loads(text)
         except (json.JSONDecodeError, OSError):
-            return {}
+            return None
+        return data if isinstance(data, dict) else None
 
     def _file_write(self, data: dict[str, str]) -> None:
         path = self._fallback_path()

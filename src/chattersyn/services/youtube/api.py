@@ -94,12 +94,16 @@ class YouTubeApi:
         quota: QuotaTracker | None = None,
         *,
         get_key: Callable[[], str | None] | None = None,
+        get_builtin_key: Callable[[], str | None] | None = None,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         self._get_token = get_token
         self._get_key = get_key
+        self._get_builtin_key = get_builtin_key
         self.quota = quota or QuotaTracker()
         self.key_problem = ""  # reason the API key was rejected; "" when fine
+        # Reason Google rejected the App Store build's built-in key; "" when fine.
+        self.builtin_key_problem = ""
         self._owned = client is None
         self._client = client or httpx.AsyncClient(base_url=BASE_URL, timeout=TIMEOUT)
 
@@ -114,12 +118,22 @@ class YouTubeApi:
         """True when an API key is set and has not been rejected."""
         return self._usable_key() is not None
 
+    def has_usable_builtin_key(self) -> bool:
+        """True when the App Store build's built-in key is set and not rejected."""
+        return self.usable_builtin_key() is not None
+
     # -- plumbing ----------------------------------------------------------------
 
     def _usable_key(self) -> str | None:
         if self.key_problem or self._get_key is None:
             return None
         return self._get_key() or None
+
+    def usable_builtin_key(self) -> str | None:
+        """The built-in key while it is set and not rejected, else None."""
+        if self.builtin_key_problem or self._get_builtin_key is None:
+            return None
+        return self._get_builtin_key() or None
 
     async def read_pool(self, *, signin: bool = False) -> Pool | None:
         """The pool a public read would be charged to right now, or None when
@@ -128,6 +142,8 @@ class YouTubeApi:
             return Pool.KEY
         if await self._get_token() is not None:
             return Pool.SHARED
+        if not signin and self.usable_builtin_key():
+            return Pool.APP_STORE
         return None
 
     async def _auth(
@@ -135,8 +151,10 @@ class YouTubeApi:
     ) -> tuple[dict[str, str], dict[str, str], Pool]:
         """(headers, query params, pool). Public reads use the user's API key
         when it works (its own quota pool); everything else - and a rejected
-        key - uses the OAuth Bearer (the shared pool). Live chat endpoints
-        reject API keys server-side, so they never take the public path."""
+        key - uses the OAuth Bearer (the shared pool). Without either, the App
+        Store build's built-in key pays for public reads (the App Store pool).
+        Live chat endpoints reject API keys server-side, so they never take the
+        public path."""
         if public and not signin:
             key = self._usable_key()
             if key:
@@ -144,6 +162,10 @@ class YouTubeApi:
         token = await self._get_token()
         if token is not None:
             return {"Authorization": f"Bearer {token}"}, {}, Pool.SHARED
+        if public and not signin:
+            builtin = self.usable_builtin_key()
+            if builtin:
+                return {}, {"key": builtin}, Pool.APP_STORE
         if public and self.key_problem:
             raise YoutubeApiError(401, "unauthenticated", "API key not working")
         raise YoutubeApiError(401, "unauthenticated", "no YouTube token or API key available")
@@ -182,6 +204,9 @@ class YouTubeApi:
                 return self._parse(response, path, pool)
             if pool is Pool.KEY and self.key_problem:
                 raise YoutubeApiError(401, "unauthenticated", "API key not working") from None
+            if pool is Pool.APP_STORE and self.builtin_key_problem:
+                raise YoutubeApiError(
+                    401, "unauthenticated", "built-in API key not working") from None
             raise
 
     async def _get(
@@ -223,6 +248,8 @@ class YouTubeApi:
             self.quota.mark_exhausted(pool)
         elif pool is Pool.KEY and reasons & KEY_INVALID_REASONS:
             self.key_problem = sorted(reasons & KEY_INVALID_REASONS)[0]
+        elif pool is Pool.APP_STORE and reasons & KEY_INVALID_REASONS:
+            self.builtin_key_problem = sorted(reasons & KEY_INVALID_REASONS)[0]
         log.debug("YouTube API %s -> %s %s", path, response.status_code, reason)
         raise exc
 
@@ -250,7 +277,8 @@ class YouTubeApi:
             return []
         return (await self._get(
             "/videos",
-            {"part": "liveStreamingDetails,snippet", "id": ",".join(ids)},
+            # statistics (likes) rides on the same 1-unit read (AVF-81).
+            {"part": "liveStreamingDetails,snippet,statistics", "id": ",".join(ids)},
             QUOTA["meta"], public=True,
         )).get("items", [])
 

@@ -185,6 +185,7 @@ def test_usernotice_subgift_highlights_recipient():
     assert msg.author.name == "Recipient"
     assert msg.author.login == "recipient"
     assert msg.extra["sender"] == "Gifter"
+    assert msg.extra["actor_id"] == "8"  # chat-safety: the gifter, not the recipient
 
 
 def test_usernotice_announcement():
@@ -214,6 +215,7 @@ def test_usernotice_raid_is_system_row():
     assert msg.author is None
     assert msg.extra["viewers"] == "152"
     assert msg.plain == "152 raiders from RaidLeader have joined!"
+    assert msg.extra["actor_id"] == "10"  # chat-safety: an ignored raider's row hides
 
 
 # -- NOTICE / moderation --------------------------------------------------------------

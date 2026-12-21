@@ -243,3 +243,28 @@ def test_tests_never_touch_the_real_keychain():
     import keyring
 
     assert type(keyring.get_keyring()).__name__ == "_MemoryKeyring"
+
+
+def test_empty_secrets_file_deleted_AVF_107(tmp_path):
+    """AVF-107: a secrets.json holding {} is deleted once the keyring works."""
+    path = tmp_path / "secrets.json"
+    path.write_text("{}")
+    store = _store(tmp_path, _MemoryKeyring(), [])
+    assert store.migrate_file_to_keyring()
+    assert not path.exists()
+
+
+def test_zero_byte_secrets_file_still_deleted(tmp_path):
+    path = tmp_path / "secrets.json"
+    path.write_text("")
+    store = _store(tmp_path, _MemoryKeyring(), [])
+    assert store.migrate_file_to_keyring()
+    assert not path.exists()
+
+
+def test_unreadable_secrets_file_kept(tmp_path):
+    path = tmp_path / "secrets.json"
+    path.write_text("{not json")
+    store = _store(tmp_path, _MemoryKeyring(), [])
+    assert not store.migrate_file_to_keyring()
+    assert path.exists()

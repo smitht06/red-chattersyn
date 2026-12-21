@@ -44,6 +44,7 @@ from ..config.paths import diagnostics_dir, notices_path
 from ..config.settings import Settings
 from ..core.image_cache import image_cache
 from ..models.message import Author, Message, Platform
+from ..services.chat_safety import ChatSafety, IgnoredPerson
 from ..services.commands import UserCommand, load_user_commands, save_user_commands
 from ..services.emotes.youtube_emoji import DEFAULT_EMOJI, emoji_map
 from ..services.highlights import HighlightMatcher
@@ -217,6 +218,11 @@ class _TextPairEditor(QDialog):
         return self._name.text().strip(), self._value.text().strip()
 
 
+def _person_row(person: IgnoredPerson) -> str:
+    platform = "YouTube" if person.platform is Platform.YOUTUBE else "Twitch"
+    return f"{person.name or person.user_id} · {platform}"
+
+
 class SettingsDialog(QDialog):
     """Left-nav settings dialog. Instantiate fresh per open (snapshot edits)."""
 
@@ -235,7 +241,10 @@ class SettingsDialog(QDialog):
         connect_youtube: Callable[[], bool] | None = None,
         disconnect_youtube: Callable[[], None] | None = None,
         use_own_youtube_client: Callable[[], None] | None = None,
+        has_own_client: bool = False,
+        stop_using_own_client: Callable[[], None] | None = None,
         browser_source_status: str = "Off.",
+        chat_safety: ChatSafety | None = None,
         parent=None,
     ):
         super().__init__(parent)
@@ -248,11 +257,18 @@ class SettingsDialog(QDialog):
         self._connect_youtube = connect_youtube
         self._disconnect_youtube = disconnect_youtube
         self._use_own_youtube_client = use_own_youtube_client
+        self._has_own_client = has_own_client
+        self._stop_using_own_client = stop_using_own_client
         # The YouTube API key lives in the keyring (SecretsStore), not
         # settings.json — MainWindow hands it in and receives it back.
         # Twitch needs no credentials: sign-in is the PKCE browser flow with
         # ChatterSyn's registered client ID.
         self._on_youtube_api_key = on_youtube_api_key
+        # Chat safety (Safety page): edits apply on OK, through MainWindow, so a
+        # removal does what the card's Unignore does (it also unblocks on Twitch).
+        self._people: list[IgnoredPerson] = chat_safety.people() if chat_safety else []
+        self._removed_people: list[IgnoredPerson] = []
+        self._hidden: list[str] = chat_safety.hidden_words() if chat_safety else []
         # In-memory edit snapshots (written on accept). User commands live in
         # commands.json (Chatterino format), everything else in settings.
         self._commands: list[UserCommand] = load_user_commands(config_dir)
@@ -285,6 +301,7 @@ class SettingsDialog(QDialog):
         self._add_page("Emotes", self._build_emotes())
         self._add_page("Highlights", self._build_highlights())
         self._add_page("Moderation", self._build_moderation())
+        self._add_page("Safety", self._build_safety())
         self._add_page("Notifications", self._build_notifications())
         self._add_page("Hotkeys", self._build_hotkeys())
         self._add_page("Browser Sources", self._build_browser_sources(browser_source_status))
@@ -466,6 +483,12 @@ class SettingsDialog(QDialog):
         own_client.clicked.connect(self._on_use_own_youtube_client)
         own_row = QHBoxLayout()
         own_row.addWidget(own_client)
+        self._stop_own_client = QPushButton("Stop Using Own Client", page)
+        self._stop_own_client.setToolTip(
+            "Forget your own Google client and its sign-in on this computer")
+        self._stop_own_client.clicked.connect(self._on_stop_using_own_client)
+        self._stop_own_client.setHidden(not self._has_own_client)
+        own_row.addWidget(self._stop_own_client)
         own_row.addStretch(1)
         advanced.addRow("", own_row)
         layout.addLayout(advanced)
@@ -718,6 +741,80 @@ class SettingsDialog(QDialog):
         layout.addWidget(hint)
         self._reload_moderation_table()
         return page
+
+    def _build_safety(self) -> QWidget:
+        page = QWidget(self)
+        layout = QVBoxLayout(page)
+        people_label = QLabel("Ignored people", page)
+        people_label.setStyleSheet("font-weight: bold;")
+        layout.addWidget(people_label)
+        self._ignored_list = QListWidget(page)
+        for person in self._people:
+            self._ignored_list.addItem(_person_row(person))
+        layout.addWidget(self._ignored_list)
+        people_buttons = QHBoxLayout()
+        self._remove_ignored_button = QPushButton("Remove", page)
+        self._remove_ignored_button.clicked.connect(self._remove_ignored)
+        people_buttons.addWidget(self._remove_ignored_button)
+        people_buttons.addStretch(1)
+        layout.addLayout(people_buttons)
+        people_hint = QLabel(
+            "Their messages and events don't show in ChatterSyn. Ignore and Unignore "
+            "are on a user's card (click their name).", page)
+        people_hint.setWordWrap(True)
+        layout.addWidget(people_hint)
+
+        words_label = QLabel("Hidden words", page)
+        words_label.setStyleSheet("font-weight: bold;")
+        layout.addWidget(words_label)
+        self._hidden_list = QListWidget(page)
+        self._hidden_list.addItems(self._hidden)
+        layout.addWidget(self._hidden_list)
+        words_row = QHBoxLayout()
+        self._hidden_entry = QLineEdit(page)
+        self._hidden_entry.setPlaceholderText("A word or phrase")
+        self._hidden_entry.returnPressed.connect(self._add_hidden_word)
+        self._add_hidden_button = QPushButton("Add", page)
+        self._add_hidden_button.clicked.connect(self._add_hidden_word)
+        self._remove_hidden_button = QPushButton("Remove", page)
+        self._remove_hidden_button.clicked.connect(self._remove_hidden_word)
+        words_row.addWidget(self._hidden_entry, 1)
+        words_row.addWidget(self._add_hidden_button)
+        words_row.addWidget(self._remove_hidden_button)
+        layout.addLayout(words_row)
+        words_hint = QLabel(
+            "Messages with one of these as a whole word, in any case, don't show. "
+            "Your own messages always show; chat logs still keep everything.", page)
+        words_hint.setWordWrap(True)
+        layout.addWidget(words_hint)
+        return page
+
+    def _remove_ignored(self) -> None:
+        row = self._ignored_list.currentRow()
+        if 0 <= row < len(self._people):
+            self._removed_people.append(self._people.pop(row))
+            self._ignored_list.takeItem(row)
+
+    def _add_hidden_word(self) -> None:
+        word = self._hidden_entry.text().strip()
+        self._hidden_entry.clear()
+        if word and word.lower() not in (w.lower() for w in self._hidden):
+            self._hidden.append(word)
+            self._hidden_list.addItem(word)
+
+    def _remove_hidden_word(self) -> None:
+        row = self._hidden_list.currentRow()
+        if 0 <= row < len(self._hidden):
+            del self._hidden[row]
+            self._hidden_list.takeItem(row)
+
+    def removed_people(self) -> list[IgnoredPerson]:
+        """People removed from "Ignored people" (MainWindow unignores them on OK)."""
+        return list(self._removed_people)
+
+    def hidden_words(self) -> list[str]:
+        """The "Hidden words" list as edited (MainWindow saves it on OK)."""
+        return list(self._hidden)
 
     def _reload_moderation_table(self) -> None:
         table = self._moderation_table
@@ -1016,7 +1113,9 @@ class SettingsDialog(QDialog):
             f'<a href="{links.GOOGLE_PRIVACY}">Google Privacy Policy</a><br>'
             "Revoke ChatterSyn's access at any time: "
             f'<a href="{links.GOOGLE_CONNECTIONS}">Google account</a> · '
-            f'<a href="{links.TWITCH_CONNECTIONS}">Twitch connections</a>', page)
+            f'<a href="{links.TWITCH_CONNECTIONS}">Twitch connections</a><br>'
+            f'Contact: <a href="mailto:{links.SUPPORT_EMAIL}">{links.SUPPORT_EMAIL}</a> · '
+            f'<a href="{links.ISSUES}">GitHub Issues</a>', page)
         about_links.setOpenExternalLinks(True)
         about_links.setWordWrap(True)
         layout.addWidget(about_links)
@@ -1071,6 +1170,12 @@ class SettingsDialog(QDialog):
     def _on_use_own_youtube_client(self) -> None:
         if self._use_own_youtube_client is not None:
             self._use_own_youtube_client()
+
+    def _on_stop_using_own_client(self) -> None:
+        if self._stop_using_own_client is not None:
+            self._stop_using_own_client()
+        self._stop_own_client.hide()
+        self.set_youtube_status("Not connected")
 
     def _on_disconnect_youtube(self) -> None:
         if self._disconnect_youtube is not None:

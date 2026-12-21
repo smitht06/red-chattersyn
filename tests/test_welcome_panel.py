@@ -1,6 +1,5 @@
 """First launch (first-run capability): PRF-18..22."""
 
-import asyncio
 
 import pytest
 from PySide6.QtCore import QSettings
@@ -105,38 +104,6 @@ async def test_panel_buttons(fresh, monkeypatch):
     buttons["Connect YouTube"].click()
     buttons["Open a channel…"].click()
     assert calls == ["twitch", "youtube", "channel"]
-
-
-async def test_app_store_welcome_connect_youtube_signs_in(fresh, monkeypatch, app_store):
-    """MAS-65: no own Google client saved → Google sign-in starts with the built-in
-    client (its page opens in the browser), and no message box."""
-    import types
-
-    from PySide6.QtWidgets import QMessageBox
-
-    from chattersyn.services.youtube.auth import YouTubeAuth
-
-    class _NoSecrets:
-        def get(self, key):
-            return None
-
-    calls, boxes = [], []
-    fresh._youtube = types.SimpleNamespace(auth=YouTubeAuth(None, _NoSecrets()))
-    monkeypatch.setattr(QMessageBox, "exec", lambda box: boxes.append(box.text()) or 0)
-    monkeypatch.setattr(fresh, "_use_own_youtube_client", lambda: calls.append("file dialog"))
-
-    async def fake_run(path):
-        calls.append(("sign in", path))
-
-    monkeypatch.setattr(fresh, "_run_youtube_auth", fake_run)
-    try:
-        buttons = {b.text(): b for b in fresh._tabs[0].welcome.findChildren(QPushButton)}
-        buttons["Connect YouTube"].click()
-        await asyncio.sleep(0)
-        assert calls == [("sign in", None)]
-        assert boxes == []
-    finally:
-        fresh._youtube = None
 
 
 async def test_hint_shows_without_prefix(fresh):

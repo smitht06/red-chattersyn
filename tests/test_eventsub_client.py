@@ -333,10 +333,10 @@ async def test_unused_session_keeps_the_refusal_and_backs_off(server, make):
         await server.close_all(4003, "connection unused")
     # Connection and subscription retries share the sleep, so their delays
     # interleave; the bug was the connection delay falling back to 5 s after
-    # every unused session.
+    # every unused session. Each new session's subscription retry starts at 5 s
+    # (AVF-99), so only the longer waits are the connection's: they double.
     await until(lambda: 20 in sleep.delays)
-    after_ten = sleep.delays[sleep.delays.index(10):]
-    assert 5 not in after_ten
+    assert [d for d in sleep.delays if d != 5][:2] == [10, 20]
     assert all(f == Failure(frozenset({"follow"}), REFUSED) for f in _statuses(h, "bob"))
 
 
@@ -455,3 +455,98 @@ async def test_client_sends_no_pings(server, make, monkeypatch):
     await until(lambda: len(seen) == 2)
     assert all(kw.get("ping_interval", "default") is None for kw in seen)
     assert h.status == []
+
+
+# -- moved and silent sockets; retries per session (AVF-97..99) ------------------------
+
+import base64  # noqa: E402
+import hashlib  # noqa: E402
+import time  # noqa: E402
+
+
+async def test_server_move_closes_old_socket_AVF_97(server, make, monkeypatch):
+    """AVF-97: after a server move's welcome one connection stays open; a move whose
+    welcome never comes closes the new socket and the old one (a fresh start follows)
+    instead of leaving the new one open."""
+    h = make(wanted={OWN: frozenset({"follow"})}, sleep=FastSleep())
+    await server.wait_connections(1)
+    await server.welcome("s1")
+    await until(lambda: len(h.helix.creates()) == 1)
+    await server.reconnect(server.url + "?moved=1", index=0)
+    await server.wait_connections(2)
+    await server.welcome("s2", index=1)
+    await until(lambda: len(server.connections) == 1)
+    await asyncio.sleep(0.1)
+    assert len(server.connections) == 1
+
+    monkeypatch.setattr(eventsub, "KEEPALIVE_MARGIN", 0.2)
+    await server.welcome("s2", keepalive=1)  # a short keepalive for the failing move
+    await server.reconnect(server.url + "?moved=2")
+    await server.wait_connections(2)
+    moved = server.connections[-1]
+    await until(lambda: moved not in server.connections, timeout=5)  # no welcome: closed
+
+
+async def _silent_server():
+    """A WebSocket server that completes the handshake and then never answers
+    anything, not even a close frame (a connection Twitch no longer answers)."""
+    held = []
+
+    async def handle(reader, writer):
+        held.append(writer)
+        request = b""
+        while b"\r\n\r\n" not in request:
+            request += await reader.read(1024)
+        key = next(line.split(b":", 1)[1].strip() for line in request.split(b"\r\n")
+                   if line.lower().startswith(b"sec-websocket-key"))
+        accept = base64.b64encode(hashlib.sha1(
+            key + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest())
+        writer.write(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+                     b"Connection: Upgrade\r\nSec-WebSocket-Accept: " + accept + b"\r\n\r\n")
+        await writer.drain()
+        await asyncio.Event().wait()  # silent forever
+
+    srv = await asyncio.start_server(handle, "127.0.0.1", 0)
+    port = srv.sockets[0].getsockname()[1]
+    return srv, f"ws://127.0.0.1:{port}/ws", held
+
+
+async def test_stop_silent_socket_at_once_AVF_98(server):
+    """AVF-98: stopping a connection that doesn't answer drops it at once, not after
+    websockets' 10-s close wait."""
+    srv, url, held = await _silent_server()
+    client = EventSubClient(lambda: FakeHelix(), OWN_ID, lambda m: None, lambda c, f: None,
+                            ws_url=url, user_login=OWN)
+    client.set_wanted({OWN: frozenset({"follow"})})
+    client.start()
+    try:
+        await until(lambda: held)
+        await asyncio.sleep(0.1)
+        started = time.monotonic()
+        await client.stop()
+        assert time.monotonic() - started < 1.0
+    finally:
+        for writer in held:
+            writer.close()
+        srv.close()
+
+
+async def test_new_session_retries_after_5s_AVF_99(server, make):
+    """AVF-99: a session's refusals backed off to long waits; the next session's first
+    refusal is tried again after 5 s, not after the old session's long wait."""
+    helix = FakeHelix(refuse={FOLLOW: ("refused", 403)})
+    sleep = FastSleep()
+    h = make(helix, wanted={OWN: frozenset({"follow"})}, sleep=sleep)
+    await server.wait_connections(1)
+    await server.welcome("s1")
+    await until(lambda: len(sleep.delays) >= 4)
+    assert sleep.delays[:4] == [5, 10, 20, 40]
+    await server.close_all()
+    await server.wait_connections(1)
+    seen = len(sleep.delays)
+    await server.welcome("s2")
+    await until(lambda: any(c[4] == "s2" for c in helix.creates()))
+    await until(lambda: len(sleep.delays) > seen)
+    session_delays = sleep.delays[seen:]
+    assert session_delays[0] == 5
+    assert h.client._sync_attempt <= 1

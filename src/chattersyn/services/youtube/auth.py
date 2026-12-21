@@ -31,6 +31,7 @@ from google.oauth2.credentials import Credentials
 
 from ...config.settings import Settings
 from ...core.bus import bridge
+from ...edition import is_app_store
 
 log = logging.getLogger(__name__)
 
@@ -54,8 +55,10 @@ REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 
 
 def builtin_client_config() -> dict | None:
-    """The built-in client in client_secrets.json shape, or None if unset."""
-    if not BUILTIN_CLIENT_ID:
+    """The built-in client in client_secrets.json shape, or None if unset. None in
+    the App Store build: it signs in only with an own client until Google verifies
+    ChatterSyn's sign-in (it reads public YouTube with its built-in key)."""
+    if not BUILTIN_CLIENT_ID or is_app_store():
         return None
     return {"installed": {
         "client_id": BUILTIN_CLIENT_ID,
@@ -76,6 +79,11 @@ OK_PAGE = (
     "padding:40px;text-align:center'><h2>ChatterSyn is connected to YouTube</h2>"
     "<p>You can close this tab and return to the app.</p></body></html>"
 )
+
+
+# A picked file that isn't a usable client_secrets.json (shown as-is in a box).
+NOT_A_CLIENT_FILE = "This file isn't a Google client_secrets.json file."
+NO_CLIENT_ID = "This client_secrets.json file has no client ID or client secret."
 
 
 class YouTubeAuthError(Exception):
@@ -107,13 +115,19 @@ class YouTubeAuth:
         builtin = builtin_client_config()
         return builtin is not None and self._load_client_secrets() and self._client_secrets == builtin
 
+    def has_own_client(self) -> bool:
+        """True when the user's own Google client (client_secrets.json) is saved."""
+        return self._load_client_secrets() and not self.uses_builtin_client()
+
     def set_client_secrets(self, client_secrets: dict) -> None:
         """Persist a client_secrets.json dict (from the GCloud console download)."""
-        if "installed" not in client_secrets and "web" not in client_secrets:
-            raise YouTubeAuthError("not a client_secrets.json file")
-        installed = client_secrets.get("installed") or client_secrets.get("web")
+        installed = None
+        if isinstance(client_secrets, dict):
+            installed = client_secrets.get("installed") or client_secrets.get("web")
+        if not isinstance(installed, dict):
+            raise YouTubeAuthError(NOT_A_CLIENT_FILE)
         if not installed.get("client_id") or not installed.get("client_secret"):
-            raise YouTubeAuthError("client_secrets.json lacks client_id/client_secret")
+            raise YouTubeAuthError(NO_CLIENT_ID)
         self._secrets.set(CLIENT_SECRETS_KEY, json.dumps(client_secrets))
         self._client_secrets = client_secrets
         self._flow = None  # rebuild with new config
@@ -179,6 +193,46 @@ class YouTubeAuth:
     def clear_token(self) -> None:
         self._creds = None
         self._secrets.delete(TOKEN_KEY)
+
+    def clear_client_secrets(self) -> bool:
+        """Stop using the own client: delete it and the sign-in made with it, on this
+        computer only (nothing goes to Google). The built-in client, if this build has
+        one, is used from now on. True when the stored sign-in was the own client's
+        and went with it; a built-in sign-in stays."""
+        own = self._own_client_secrets() or {}
+        own_id = (own.get("installed") or own.get("web") or {}).get("client_id")
+        blob = self._secrets.get(TOKEN_KEY)
+        dropped = False
+        if blob and own_id:
+            try:
+                grant_client = json.loads(blob).get("client_id")
+            except (json.JSONDecodeError, AttributeError):
+                grant_client = None
+            if grant_client == own_id:
+                self.clear_token()
+                dropped = True
+        self._secrets.delete(CLIENT_SECRETS_KEY)
+        self._client_secrets = None
+        self._flow = None
+        log.info("YouTube own client removed")
+        return dropped
+
+    def forget_builtin_grant(self) -> bool:
+        """Delete a stored grant of the built-in client on this computer, without
+        asking Google to revoke it (the App Store build at start). True when one was
+        deleted; an own client's grant, or none, stays as it is."""
+        blob = self._secrets.get(TOKEN_KEY)
+        if not blob:
+            return False
+        try:
+            client_id = json.loads(blob).get("client_id")
+        except (json.JSONDecodeError, AttributeError):
+            return False
+        if not is_builtin_client_id(client_id):
+            return False
+        self.clear_token()
+        log.info("YouTube: forgot the built-in client's sign-in (App Store build)")
+        return True
 
     def revocable_token(self) -> str | None:
         """The stored grant's refresh token (else its access token), for revoke."""

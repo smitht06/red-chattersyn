@@ -195,8 +195,9 @@ async def test_sign_in_requests_mod_command_scopes():
     finally:
         await auth.close()
     params = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
-    assert params["scope"][0].split() == [
-        "chat:read", "chat:edit", "moderator:manage:banned_users", "moderator:read:followers",
+    assert params["scope"][0].split() == [  # AVF-65: block permissions in the Chat level
+        "chat:read", "chat:edit", "user:read:blocked_users", "user:manage:blocked_users",
+        "moderator:manage:banned_users", "moderator:read:followers",
         "moderator:manage:warnings", "moderator:manage:announcements",
         "moderator:manage:chat_settings", "moderator:manage:shoutouts",
         "moderator:manage:shield_mode", "moderator:manage:chat_messages",
@@ -909,10 +910,11 @@ def test_my_channel_level_has_redemption_and_hype_train_scopes():
 
 
 def test_earlier_my_channel_login_grant_asks_for_new_level():
-    """TES-35 / TES-24: an earlier 15-permission login's grant asks for all 17."""
+    """TES-35 / TES-24: an earlier 15-permission login's grant asks for the whole level
+    (19 with AVF-65's block permissions)."""
     wanted = twitch_auth.grant_scopes(twitch_auth.REDEMPTIONS_SCOPE, _EARLIER_MY_CHANNEL)
     assert wanted == twitch_auth.LEVELS["channel"]
-    assert len(wanted) == 17
+    assert len(wanted) == 19
 
 
 def test_earlier_my_channel_login_keeps_every_control():

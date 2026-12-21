@@ -116,16 +116,29 @@ def test_no_kofi_for_customers():
 
 
 def test_youtube_caveat():
-    """MAS-55: the description says YouTube features share one daily limit that an own
-    API key or Google Cloud project avoids; nothing says the sign-in is missing."""
+    """MAS-55: YouTube chats are read without signing in, within a shared daily limit an
+    own API key avoids; sending, moderating and editing need an own Google Cloud client."""
     description = re.sub(r"\s+", " ", _listing()["description"])
     assert (
-        "YouTube features share one daily limit across everyone who uses ChatterSyn's "
-        "built-in Google sign-in. If you reach it, or use YouTube all day, add your own "
-        "YouTube Data API key or your own Google Cloud project in Settings → Accounts."
+        "YouTube chats are read without signing in, within a daily limit shared by everyone "
+        "who uses ChatterSyn from the App Store; your own YouTube Data API key avoids it. "
+        "Sending messages, moderating and editing your stream on YouTube need your own Google "
+        "Cloud client (Settings → Accounts)."
     ) in description
-    for stale in ("coming in an update", "isn't in the App Store version", "later version"):
+    for stale in ("coming in an update", "isn't in the App Store version", "later version",
+                  "built-in Google sign-in"):
         assert stale not in description, stale
+
+
+def test_youtube_lines_need_own_client_AVF_51():
+    """AVF-51: every line about sending to both chats, moderating or editing the stream,
+    or joining the user's own YouTube chat says YouTube needs the own Google Cloud client."""
+    lines = [line for line in _listing()["description"].splitlines() if line.strip()]
+    claims = ("sends to both", "send to both", "edited in place", "ban, timeout", "YouTube live chat as soon")
+    found = [line for line in lines if any(claim in line for claim in claims)]
+    assert len(found) == 5, found
+    for line in found:
+        assert "your own Google Cloud client" in line, line
 
 
 def test_keywords_name_no_company():
@@ -145,42 +158,46 @@ def test_american_spelling():
 def test_review_notes_explain():
     """MAS-57."""
     notes = re.sub(r"\s+", " ", NOTES.read_text(encoding="utf-8"))
-    for phrase in ("without signing in", "App Review Information", "Google demo account",
-                   "localhost", "3.1.1(a)"):
+    for phrase in ("without signing in", "App Review Information", "No account is needed",
+                   "Hidden words", "read-write", "localhost", "3.1.1(a)"):
         assert phrase in notes, phrase
+    assert "redirect back to the app (Twitch or an own Google client)" in notes
+    for stale in ("Google demo account", "Data API key on the last line"):
+        assert stale not in notes, stale
 
 
-def test_review_notes_youtube_section():
-    """GSI-8: the YouTube part gives the sign-in with the Google demo account and the
-    step to send, names the key as the fallback, and says no later version."""
+def test_review_notes_youtube_AVF_52():
+    """AVF-52 / GSI-8: a 24/7 live stream to open, no account or key, no later version."""
     notes = re.sub(r"\s+", " ", NOTES.read_text(encoding="utf-8"))
     section = re.sub(r"\s+", " ", """YOUTUBE
-    The Google demo account's email and password are on the last lines of these notes.
-    1. Choose File > Connect YouTube Account… and sign in with the Google demo account
-    in the browser window that opens.
-    2. Choose File > New YouTube Tab and enter the URL of any live YouTube stream.
-    3. Type a message in the box at the bottom of the tab and press Return.
-    If Google asks the demo account for a verification code, or ChatterSyn says the
-    shared YouTube quota is used up, read public chats with the YouTube Data API key on
-    the last line of these notes instead: open Settings > Accounts, paste it into "Data
-    API key" under "YouTube: advanced", click OK, and do step 2.""")
+    No account is needed: ChatterSyn reads public YouTube chats with its own API key.
+    1. Choose File > New YouTube Tab and enter @LofiGirl (Lofi Girl's channel, live
+    around the clock).
+    2. The stream's live chat appears in the tab within a few seconds.
+    Sending, moderating and editing a stream on YouTube need the user's own Google Cloud
+    client (Settings > Accounts > Use Own Google Client…), which review doesn't need.""")
     assert section in notes
     assert "later version" not in notes
-    assert "redirect back to the app (Twitch or Google)" in notes
-    assert ("It shows the Twitch sign-in, a message sent to Twitch, the YouTube sign-in "
-            "and a YouTube chat read with the API key.") in notes
+
+
+def test_review_notes_chat_safety_AVF_53():
+    notes = re.sub(r"\s+", " ", NOTES.read_text(encoding="utf-8"))
+    for phrase in ("agreement", "first launch", "Ignore", "blocks", "Report", "user card",
+                   "Hidden words", "Settings > Safety", "Settings > About", "AutoMod"):
+        assert phrase in notes, phrase
+    assert ("It shows the terms agreement, the Twitch sign-in, a message sent to Twitch, a "
+            "public YouTube chat read without signing in, and the user card's Ignore and "
+            "Report.") in notes
 
 
 def test_review_notes_hold_no_credentials():
-    """MAS-58: places for the recording's link, the Google account's email and password
-    and the key, each alone on its line with the key last, and no credentials."""
+    """MAS-58: one place, for the recording's link, alone on its line; no place for a
+    Google account or a key, and no credentials."""
     notes = NOTES.read_text(encoding="utf-8")
     lines = [line.strip() for line in notes.splitlines() if line.strip()]
-    for placeholder in ("<screen recording link>", "<Google account email>",
-                        "<Google account password>", "<YouTube API key>"):
-        assert lines.count(placeholder) == 1, placeholder
-        assert notes.count(placeholder) == 1, placeholder
-    assert lines[-1] == "<YouTube API key>"
+    assert re.findall(r"<[^<>\n]+>", notes) == ["<screen recording link>"]
+    assert lines.count("<screen recording link>") == 1
+    assert "App Review Information" in notes
     assert not re.search(r"AIza[0-9A-Za-z_-]{35}", notes)
     for secret in ("password:", "oauth:", "-----BEGIN"):
         assert secret.lower() not in notes.lower(), secret

@@ -18,7 +18,8 @@ from chattersyn.services.twitch.mod_commands import HelixCommand
 from chattersyn.ui import twitch_permissions
 from chattersyn.ui.main_window import MainWindow
 
-CHAT = ["chat:read", "chat:edit"]
+# AVF-65: the block permissions (chat safety) are in the Chat level, so in every level.
+CHAT = ["chat:read", "chat:edit", "user:read:blocked_users", "user:manage:blocked_users"]
 MODERATE = CHAT + [
     "moderator:manage:banned_users", "moderator:read:followers",
     "moderator:manage:warnings", "moderator:manage:announcements",
@@ -58,7 +59,7 @@ async def _requested_scopes(scopes):
 
 
 def test_levels_are_cumulative_in_order():
-    """PRF-3 / TES-33: the full level asks for all 17 permissions, in order."""
+    """PRF-3 / TES-33 / AVF-65: the full level asks for all 19 permissions, in order."""
     assert auth.LEVELS["chat"] == CHAT
     assert auth.LEVELS["moderate"] == MODERATE
     assert auth.LEVELS["channel"] == CHANNEL
@@ -66,8 +67,9 @@ def test_levels_are_cumulative_in_order():
 
 
 async def test_chat_level_requests_only_chat():
-    """PRF-2."""
-    assert await _requested_scopes(auth.LEVELS["chat"]) == ["chat:read", "chat:edit"]
+    """PRF-2: chat:read, chat:edit and the two block permissions, nothing else."""
+    assert await _requested_scopes(auth.LEVELS["chat"]) == [
+        "chat:read", "chat:edit", "user:read:blocked_users", "user:manage:blocked_users"]
 
 
 async def test_full_level_requests_every_command_permission():
@@ -78,7 +80,7 @@ async def test_full_level_requests_every_command_permission():
                   auth.MODERATORS_SCOPE, auth.VIPS_SCOPE, auth.RAIDS_SCOPE,
                   auth.COMMERCIAL_SCOPE, auth.BROADCAST_SCOPE):
         assert scope in requested
-    assert len(requested) == 17  # TES-33: + redemptions and hype train
+    assert len(requested) == 19  # TES-33: + redemptions and hype train; AVF-65: + blocks
 
 
 async def test_moderate_level_requests_follow_permission():
@@ -88,6 +90,31 @@ async def test_moderate_level_requests_follow_permission():
                   "moderator:manage:banned_users"):
         assert scope in requested
     assert "channel:manage:raids" not in requested
+
+
+def test_chat_level_has_block_scopes_AVF_65(qapp):
+    """AVF-65: the Chat level holds chat:read, chat:edit and both block permissions,
+    and the chooser's Chat line says so."""
+    assert auth.LEVELS["chat"] == [
+        "chat:read", "chat:edit", auth.BLOCKS_READ_SCOPE, auth.BLOCKS_MANAGE_SCOPE]
+    assert auth.BLOCKS_READ_SCOPE == "user:read:blocked_users"
+    assert auth.BLOCKS_MANAGE_SCOPE == "user:manage:blocked_users"
+    for level in ("moderate", "channel"):
+        assert {auth.BLOCKS_READ_SCOPE, auth.BLOCKS_MANAGE_SCOPE} <= set(auth.LEVELS[level])
+    dialog = twitch_permissions.PermissionChooser()
+    lines = [label.text() for label in dialog.findChildren(QLabel)]
+    assert "Read and send chat messages, and block people." in lines
+    dialog.deleteLater()
+
+
+def test_level_for_block_scope_is_chat():
+    """A missing block permission is granted at the Chat level (the lowest that has
+    it), keeping what the login already has."""
+    assert auth.level_for_scope(auth.BLOCKS_MANAGE_SCOPE) == "chat"
+    assert auth.level_for_scope(auth.BLOCKS_READ_SCOPE) == "chat"
+    assert auth.grant_scopes(auth.BLOCKS_MANAGE_SCOPE, ["chat:read", "chat:edit"]) == CHAT
+    assert auth.grant_scopes(auth.BLOCKS_MANAGE_SCOPE, MODERATE[:2] + MODERATE[4:]) == [
+        *CHAT, *MODERATE[4:]]
 
 
 def test_level_for_scope_and_grant_scopes():
@@ -112,7 +139,7 @@ def test_chooser_texts_and_default(qapp):
     assert [r.isChecked() for r in radios] == [False, True, False]
     assert dialog.selected_level() == "moderate"
     lines = [label.text() for label in dialog.findChildren(QLabel)]
-    assert "Read and send chat messages." in lines
+    assert "Read and send chat messages, and block people." in lines  # AVF-65
     assert ("Also moderate where you're a moderator: bans, timeouts, deleting and "
             "pinning messages, announcements, chat modes, warnings, shoutouts, shield "
             "mode and follow dates.") in lines
@@ -171,7 +198,7 @@ class _FakeSignIn:
 
 def _no_browser(monkeypatch):
     opened = []
-    monkeypatch.setattr("chattersyn.ui.main_window.QDesktopServices",
+    monkeypatch.setattr("chattersyn.ui.account_controller.QDesktopServices",
                         types.SimpleNamespace(openUrl=opened.append))
     return opened
 
@@ -362,10 +389,10 @@ async def test_grant_asks_for_channel_level(win, monkeypatch):
     assert twitch.requested == [auth.LEVELS["channel"]]
 
 
-async def test_declined_grant_keeps_the_login(win, monkeypatch):
+async def test_declined_grant_keeps_the_login(win, monkeypatch, bridge_slot):
     """PRF-8 / Review Focus 1: no read-only fallback, no reconnect."""
     states = []
-    bridge.auth_state.connect(lambda platform, ok, detail: states.append((platform, ok)))
+    bridge_slot(bridge.auth_state, lambda platform, ok, detail: states.append((platform, ok)))
     twitch = _GrantTwitch(auth.LEVELS["chat"], approve=False)
     await _click_grant(win, monkeypatch, twitch, "slow", auth.CHAT_SETTINGS_SCOPE)
     assert ("twitch", False) not in states

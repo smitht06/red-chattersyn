@@ -57,7 +57,7 @@ def test_steps_at_apple_in_order():
 
 def test_github_to_testflight():
     """MAS-36."""
-    check, secrets, listing, testflight = _steps(_part("From GitHub to TestFlight"))
+    check, secrets, _key, listing, testflight = _steps(_part("From GitHub to TestFlight"))
     assert "scripts/appstore_check.py" in check
     for option in CHECKER_OPTIONS:
         assert option in check, option
@@ -70,7 +70,7 @@ def test_github_to_testflight():
 def test_listing_step_gives_the_push():
     """ALP-19: the listing step gives the listing push's command, the preview before
     --apply, and the parts set by hand; the kit's README gives the command too."""
-    listing = _flat(_steps(_part("From GitHub to TestFlight"))[2])
+    listing = _flat(_steps(_part("From GitHub to TestFlight"))[3])
     assert "scripts/appstore_listing.py" in listing
     for option in ("--api-key-p8", "--key-id", "--issuer-id"):
         assert option in listing, option
@@ -82,33 +82,63 @@ def test_listing_step_gives_the_push():
 
 
 def test_app_review_steps():
-    """MAS-37, GSI-5, GSI-33, GSI-6: the Twitch account, the Google account, the key as
-    the fallback, the recording with the YouTube sign-in, every answer of the listing
-    push, and a first submission that waits for Google."""
-    twitch, google, key, recording, information, submit = _steps(_part("App Review"))
+    """MAS-37 / GSI-33: the Twitch account, the recording, every answer of the listing push, and a
+    first submission that waits for a stable release with chat safety."""
+    twitch, recording, information, submit = _steps(_part("App Review"))
     assert "Twitch account" in twitch.splitlines()[0]
-    assert "Google account" in google.splitlines()[0]
-    google = _flat(google)
-    assert "YouTube channel" in google and "send a message" in google
-    key = _flat(key)
-    assert "own Google Cloud project" in key and "Restrict key" in key and "YouTube Data API" in key
-    assert "fallback" in key
-    assert "no built-in YouTube sign-in" not in key and "App Store version has no" not in key
     assert "screen recording" in recording.splitlines()[0]
-    assert "YouTube sign-in" in _flat(recording) or "Connect YouTube Account" in _flat(recording)
+    flat_recording = _flat(recording)
+    for shown in ("terms agreement", "Twitch sign-in", "message sent to Twitch",
+                  "without signing in", "Ignore", "Report"):
+        assert shown in flat_recording, shown
     assert "App Review Information" in information.splitlines()[0]
     information = _flat(information)
     assert "go only in App Review Information" in information
     assert "appstore_listing.py" in information  # D7: the listing push enters them
-    for answer in ("user name and password", "first name, last name, phone and email",
-                   "Google review account's email and password", "YouTube API key",
-                   "recording's link"):
+    for answer in ("the Twitch review account's user name and password",
+                   "first name, last name, phone and email", "recording's link"):
         assert answer in information, answer
-    assert "Submit for Review" in submit.splitlines()[0] and "chat-safety" in submit
-    submit = _flat(submit)
-    for condition in ("docs/google-verification.md", "docs/relay-rate-limit.md",
-                      "stable release with the built-in Google sign-in"):
-        assert condition in submit, condition
+    assert "recording's link again" in information  # GSI-33: after review-notes.md changes
+    assert "Submit for Review" in submit.splitlines()[0]
+    assert "chat-safety features" in _flat(submit)
+
+
+def test_builtin_key_step_AVF_46():
+    """AVF-46: the step after the Apple secrets makes the App Store build's key."""
+    _check, secrets, key, *_ = _steps(_part("From GitHub to TestFlight"))
+    assert "APPSTORE_YOUTUBE_API_KEY" not in secrets
+    title, flat = key.splitlines()[0], _flat(key)
+    assert "YouTube key" in title
+    for phrase in ("Google Cloud project", "YouTube Data API v3", "Restrict key",
+                   "APPSTORE_YOUTUBE_API_KEY", "no other build", "never goes into the repository",
+                   "https://console.cloud.google.com/"):
+        assert phrase in flat, phrase
+
+
+def test_no_google_account_for_review_AVF_47():
+    """AVF-47 / GSI-5: no Google account and no review key; App Review uses the built-in key."""
+    part = _flat(_part("App Review"))
+    for stale in ("Google account", "Google review account", "YouTube API key for App Review",
+                  "review key", "accounts.google.com"):
+        assert stale not in part, stale
+    assert "built-in key" in part
+
+
+def test_first_submission_no_google_wait_AVF_48():
+    """AVF-48 / GSI-6: the first submission waits for chat safety, not for Google."""
+    submit = _flat(_steps(_part("App Review"))[-1])
+    assert "stable release" in submit and "chat-safety features" in submit
+    assert "built-in key" in submit
+    for stale in ("google-verification", "Google has verified", "relay", "rate-limit"):
+        assert stale not in submit, stale
+
+
+def test_more_quota_step_AVF_49():
+    part = _part("After approval")
+    [step] = [step for step in _steps(part) if "quota" in step.splitlines()[0].lower()]
+    flat = _flat(step)
+    assert "docs/youtube-quota-extension.md" in flat or "youtube-quota-extension.md" in flat
+    assert "App Store build's" in flat and "Google Cloud project" in flat
 
 
 def test_api_key_stays_out_of_the_repository():
@@ -121,30 +151,29 @@ def test_api_key_stays_out_of_the_repository():
 
 
 def test_review_notes_values_stay_out_of_the_kit():
-    """Step 14: the key and the link go into App Store Connect's notes; the repository's
+    """Step 14: the link goes into App Store Connect's notes; the repository's
     review-notes.md doesn't change."""
-    information = _flat(_steps(_part("App Review"))[4])
+    information = _flat(_steps(_part("App Review"))[2])
     assert "which go into `packaging/appstore/review-notes.md`" not in information
     assert "The file in the repository doesn't change." in information
 
 
 def test_changed_review_notes_need_the_answers_again():
-    """GSI-33, step 15 and the kit's README: after review-notes.md changes, a run needs
-    all four notes answers again to write the new notes."""
-    information = _flat(_steps(_part("App Review"))[4])
-    assert ("after `packaging/appstore/review-notes.md` changes, answer the Google review account's "
-            "email and password, the YouTube API key and the recording's link again") in information
+    """Step 14 and the kit's README: after review-notes.md changes, a run needs the
+    recording's link again to write the new notes."""
+    information = _flat(_steps(_part("App Review"))[2])
+    assert ("after `packaging/appstore/review-notes.md` changes, give the recording's link "
+            "again") in information
     readme = _flat((ROOT / "packaging" / "appstore" / "README.md").read_text(encoding="utf-8"))
-    assert ("After `review-notes.md` changes, answer the Google review account's email and password, "
-            "the YouTube API key and the recording's link again") in readme
+    assert "After `review-notes.md` changes, give the recording's link again" in readme
 
 
 def test_after_approval_and_upkeep():
     """MAS-38, MAS-39."""
     part = _part("After approval")
     assert "```" in part  # the README and site text, ready to paste
-    keep = next(step for step in _steps(part) if step.splitlines()[0].startswith("18."))
-    assert "Keep the review key and the Google review account" in keep.splitlines()[0]
+    keep = next(step for step in _steps(part) if step.splitlines()[0].startswith("17."))
+    assert "Keep the Twitch review account" in keep.splitlines()[0]
     assert "every update" in _flat(keep)
     assert "until the built-in YouTube sign-in ships" not in _flat(part)
     renewal = next(step for step in _steps(part) if "renew" in step.splitlines()[0].lower())

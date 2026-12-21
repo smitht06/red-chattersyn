@@ -180,8 +180,12 @@ class YouTubeSection(FoldSection):
         self._refresh()
 
     def set_categories(self, items: list[tuple[str, str]] | None) -> None:
-        """(id, name) pairs YouTube lets videos use; None = not read yet."""
-        self._categories = list(items) if items is not None else None
+        """(id, name) pairs YouTube lets videos use; None = not read yet. The same
+        list again changes nothing: an open list stays open (AVF-82)."""
+        new = list(items) if items is not None else None
+        if new == self._categories:
+            return
+        self._categories = new
         chosen = self.category_combo.currentData() if "category" in self._edited else None
         self.category_combo.clear()
         for category_id, name in self._categories or []:

@@ -45,6 +45,7 @@ import grpc
 from ...config.settings import Settings
 from ...core.bus import bridge
 from ...core.tasks import spawn
+from ...edition import app_store_youtube_key, is_app_store
 from ...models.message import Author, Message, Platform
 from .api import QUOTA, QuotaTracker, YouTubeApi, YoutubeApiError
 from .auth import YouTubeAuth, is_builtin_client_id
@@ -67,6 +68,10 @@ log = logging.getLogger(__name__)
 
 # The YouTube status with neither a Google account nor an API key (first-run spec).
 NO_ACCOUNT_HINT = "Connect your Google account to see YouTube chat here."
+# The App Store build's built-in key was rejected: the tab text and the Settings note.
+BUILTIN_KEY_PAUSED = "YouTube reading paused · add your own API key in Settings → Accounts"
+BUILTIN_KEY_NOTE = ("ChatterSyn's YouTube key isn't working — add your own API key to "
+                    "read YouTube chats")
 
 BACKOFF_BASE = 1.0
 BACKOFF_CAP = 30.0
@@ -191,6 +196,7 @@ class _Watch:
     deep: bool = True  # next resolve scans the channel's uploads in full
     last_state: ResolveState | None = None  # of the last successful resolve
     check_now: bool = False  # came on screen with a stale last check
+    credentials_wait: bool = False  # paused for credentials: a new key or sign-in ends it
     next_check: dt.datetime | None = None  # the due time being waited for
     wake: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
 
@@ -228,7 +234,8 @@ class YouTubeService:
         self._shared_run_out_client: str | None = None
         self._closed = False
         self.api = YouTubeApi(self.auth.access_token, self.quota,
-                              get_key=lambda: self._api_key or None)
+                              get_key=lambda: self._api_key or None,
+                              get_builtin_key=lambda: app_store_youtube_key() or None)
         self.resolver = LiveChatResolver(self.api)
         self.names = YouTubeNames(self.api)
         self.sender = YoutubeSender(
@@ -248,6 +255,9 @@ class YouTubeService:
         # Keep self.tokens in sync with the auth layer: a cleared/expired
         # grant (auth_state) must not leave stale Credentials behind.
         self._auth_connection = bridge.auth_state.connect(self._on_auth_state)
+        if is_app_store():
+            # Its sign-in is own-client only for now: a built-in one is forgotten.
+            self.auth.forget_builtin_grant()
         if self.auth.configured():
             self.tokens = await self.auth.ensure_valid()
             if self.tokens is not None:
@@ -257,7 +267,8 @@ class YouTubeService:
                 # MainWindow can run its owner check deterministically instead
                 # of racing the first LIVE event.
                 await self.load_identity()
-        if self.tokens is None and not self._api_key:
+        # The App Store build reads public YouTube with its built-in key: no hint.
+        if self.tokens is None and not self._api_key and not is_app_store():
             bridge.auth_state.emit("youtube", False, NO_ACCOUNT_HINT)
 
     def _on_auth_state(self, platform: str, ok: bool, detail: str) -> None:
@@ -394,8 +405,13 @@ class YouTubeService:
 
     def public_pool(self) -> Pool:
         """The pool a public read is charged to: the user's key pool when the
-        key works, else the shared pool."""
-        return Pool.KEY if self.api.has_usable_key() else Pool.SHARED
+        key works, else the shared pool (or, in the App Store build without a
+        sign-in, the App Store pool of its built-in key)."""
+        if self.api.has_usable_key():
+            return Pool.KEY
+        if not self.tokens and self.api.has_usable_builtin_key():
+            return Pool.APP_STORE
+        return Pool.SHARED
 
     def pool_resume_at(self, pool: Pool) -> dt.datetime | None:
         """When a used-up `pool` is usable again; None while it is usable."""
@@ -418,9 +434,11 @@ class YouTubeService:
             return None
 
     def sign_in_completed(self) -> None:
-        """A Google sign-in completed. A shared-pool run-out under another Google
-        client belongs to that client's project: its wait ends at once, and the
-        shared pool's estimate starts again from 0."""
+        """A Google sign-in completed. Reads paused by a rejected built-in key or
+        waiting for the App Store pool go on with the sign-in at once. A shared-pool
+        run-out under another Google client belongs to that client's project: its
+        wait ends at once, and the shared pool's estimate starts again from 0."""
+        self._credentials_changed()
         if not self.quota.exhausted(Pool.SHARED):
             return
         client = self._sign_in_client()
@@ -436,8 +454,34 @@ class YouTubeService:
             watch.wake.set()
         bridge.event.emit(QuotaPoolState(Pool.SHARED, None))
 
+    async def _credentials_wait(self, watch: _Watch) -> None:
+        """Wait before retrying without usable credentials; a saved API key or a
+        completed sign-in ends the wait at once (_credentials_changed)."""
+        watch.credentials_wait = True
+        try:
+            await self._wait_seconds(watch, RE_RESOLVE_INTERVAL)
+        finally:
+            watch.credentials_wait = False
+            watch.check_now = False
+
+    def _credentials_changed(self) -> None:
+        """A key was saved or a sign-in completed: watches paused for credentials
+        retry at once, and every other watch re-looks at the pool it waits for."""
+        for watch in self._watches.values():
+            if watch.credentials_wait:
+                watch.check_now = True
+            watch.wake.set()
+
+    def _auth_detail(self, default: str) -> str:
+        """AUTH_REQUIRED's detail: the paused text once a rejected built-in key left
+        nothing to read with, else `default`."""
+        if self.api.builtin_key_problem and not self.can_read():
+            return BUILTIN_KEY_PAUSED
+        return default
+
     def can_read(self) -> bool:
-        return bool(self.api.has_usable_key() or self.tokens)
+        return bool(self.api.has_usable_key() or self.tokens
+                    or self.api.has_usable_builtin_key())
 
     def set_api_key(self, value: str) -> None:
         """Live refresh after Settings accept (the key lives in the keyring).
@@ -445,12 +489,13 @@ class YouTubeService:
         need (e.g. a key added during a sign-in quota wait) goes on at once."""
         self._api_key = value.strip()
         self.api.reset_key_problem()
-        for watch in self._watches.values():
-            watch.wake.set()
+        self._credentials_changed()
 
     def api_key_problem(self) -> str:
         """User-facing note when the API key is rejected, else ''."""
         if not self.api.key_problem:
+            if self.api.builtin_key_problem and not self._api_key and not self.tokens:
+                return BUILTIN_KEY_NOTE
             return ""
         if self.tokens:
             return "API key not working — using your Google sign-in"
@@ -496,9 +541,9 @@ class YouTubeService:
                 # OAuth-only paths (mine=true, REST chat) with no/bad token:
                 # surface a visible state instead of looping "resolving…".
                 log.warning("resolve %s unauthenticated: %s", watch.target, exc)
-                self._emit(watch_key, WatchState.AUTH_REQUIRED,
-                           detail="connect a Google account to watch your stream")
-                await self._wait_seconds(watch, RE_RESOLVE_INTERVAL)
+                self._emit(watch_key, WatchState.AUTH_REQUIRED, detail=self._auth_detail(
+                    "connect a Google account to watch your stream"))
+                await self._credentials_wait(watch)
                 return True
             log.warning("resolve %s failed: %s", watch.target, exc)
             self._emit(watch_key, WatchState.RESOLVING, detail=str(exc))
@@ -512,6 +557,7 @@ class YouTubeService:
         watch.last_state = resolution.state
         self._checked(watch, restart_offline=found_again
                       or resolution.state is ResolveState.LIVE)
+        same_video = resolution.video_id == watch.video_id
         watch.video_id = resolution.video_id
         if resolution.live_chat_id != watch.live_chat_id:
             watch.use_signin = False  # the sign-in fallback was for that chat only
@@ -522,7 +568,9 @@ class YouTubeService:
         watch.viewers = resolution.viewers
         watch.started_at = resolution.started_at
         watch.likes = resolution.likes
-        watch.category_id = resolution.category_id or watch.category_id
+        # A new broadcast (the Stream tab's liveBroadcasts read has no category)
+        # must not inherit the previous one's category (AVF-80).
+        watch.category_id = resolution.category_id or (watch.category_id if same_video else "")
         self._emit_resolution(watch_key, resolution)
 
         if resolution.state is ResolveState.LIVE and not resolution.resolved:
@@ -631,9 +679,9 @@ class YouTubeService:
         use_grpc = True  # gRPC primary; REST after repeated gRPC failures
         while not watch.stopped and not stop_event.is_set():
             if not self.can_read():
-                self._emit(watch_key, WatchState.AUTH_REQUIRED,
-                           detail="connect a Google account or set an API key to read chat")
-                await self._sleep(watch, RE_RESOLVE_INTERVAL)
+                self._emit(watch_key, WatchState.AUTH_REQUIRED, detail=self._auth_detail(
+                    "connect a Google account or set an API key to read chat"))
+                await self._credentials_wait(watch)
                 continue
             self._emit(watch_key, WatchState.LIVE,
                        video_id=watch.video_id, live_chat_id=watch.live_chat_id,
@@ -680,6 +728,11 @@ class YouTubeService:
                 watch.detail = str(exc)
                 return "unavailable"
             except ReadRefused as exc:
+                if pool is Pool.APP_STORE and exc.key_invalid:
+                    # The built-in key itself is bad: no more reads with it until
+                    # a restart; the top of the loop pauses (or uses own credentials).
+                    self.api.builtin_key_problem = exc.reason
+                    continue
                 if pool is not Pool.KEY:
                     # The sign-in itself was refused: retrying the same
                     # request would loop and burn shared quota.
@@ -850,6 +903,10 @@ class YouTubeService:
             return (("authorization", f"Bearer {self.tokens.token}"),), Pool.SHARED
         if self._api_key and self.api.has_usable_key():
             return (("x-goog-api-key", self._api_key),), Pool.KEY
+        if not has_token and not signin:
+            builtin = self.api.usable_builtin_key()
+            if builtin:
+                return (("x-goog-api-key", builtin),), Pool.APP_STORE
         return (), Pool.SHARED
 
     def _on_item(self, watch: _Watch, stop_event: asyncio.Event):

@@ -43,6 +43,10 @@ _DROPPED = (
     re.compile(r"^#+\s*Latest release\b"),
     re.compile(r"^Older releases and downloads\b"),
     re.compile(r"ko-?fi", re.IGNORECASE),  # guideline 3.1.1: no outside payment links
+    # Guideline 2.3.10: no other platforms. Whole words exactly as written, so
+    # "windows" (pop-out chat windows) or "apt-style" stay (AVF-57, AVF-126).
+    re.compile(r"\b(?:Homebrew|Flatpak|APT|DMG|Windows|Linux)\b"),
+    re.compile(r"\w\.deb\b"),
 )
 _HEADING = re.compile(r"^#+\s+")
 _LIST_ITEM = re.compile(r"^(\s*)[-*+]\s+")
@@ -59,17 +63,36 @@ def _plain(line: str) -> str:
     return _BOLD.sub(lambda match: match.group(1) or match.group(2), line)
 
 
+def _without_empty_sections(lines: list[str]) -> list[str]:
+    """Drop a heading whose section, sub-sections included, has no text left (every
+    line was dropped)."""
+    def level(line: str) -> int:
+        return len(line) - len(line.lstrip("#")) if _HEADING.match(line) else 0
+
+    kept: list[str] = []
+    for index, line in enumerate(lines):
+        if mine := level(line):
+            rest = lines[index + 1:]
+            end = next((i for i, other in enumerate(rest) if 0 < level(other) <= mine), len(rest))
+            if not any(other.strip() and not level(other) for other in rest[:end]):
+                continue
+        kept.append(line)
+    return kept
+
+
 def whats_new(readme: str) -> str:
     """The release notes block as App Store plain text: no "Latest release" heading, no
-    "Older releases and downloads" line, no line that mentions Ko-fi; headings as plain
+    "Older releases and downloads" line, no line that mentions Ko-fi or another
+    platform (Homebrew, Flatpak, APT, DMG, Windows, Linux, a .deb file); headings as plain
     lines, list items starting with "• ", no bold, code or link markup (link text kept);
     the leading whole lines that fit in 4,000 characters. ValueError without the block."""
     start = readme.find(START)
     end = readme.find(END, start + len(START)) if start != -1 else -1
     if start == -1 or end == -1:
         raise ValueError("README.md has no release notes block (release-notes markers)")
-    lines = [_plain(line.rstrip()) for line in readme[start + len(START):end].splitlines()
+    lines = [line.rstrip() for line in readme[start + len(START):end].splitlines()
              if not any(pattern.search(line) for pattern in _DROPPED)]
+    lines = [_plain(line) for line in _without_empty_sections(lines)]
     text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
     kept, size = [], -1
     for line in text.split("\n"):
@@ -121,12 +144,31 @@ class Store(Protocol):
     def set_whats_new(self, version_id: str, text: str) -> None: ...
 
 
-def notice(title: str, message: str) -> str:
-    """A GitHub Actions notice line (workflow command), escaped."""
+MESSAGE_LIMIT = 400  # a printed App Store Connect message, cut (an HTML error page is long)
+
+
+def shorten(message: str, limit: int = MESSAGE_LIMIT) -> str:
+    """`message` cut to `limit` characters, marked with "…" when cut. Hide private values
+    before calling it, so no part of one survives the cut."""
+    return message if len(message) <= limit else message[:limit - 1] + "…"
+
+
+def _command(kind: str, title: str, message: str) -> str:
+    """A GitHub Actions workflow command line (notice, error), escaped whole."""
     def data(text: str) -> str:
         return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
     title = data(title).replace(":", "%3A").replace(",", "%2C")
-    return f"::notice title={title}::{data(message)}"
+    return f"::{kind} title={title}::{data(message)}"
+
+
+def notice(title: str, message: str) -> str:
+    """A GitHub Actions notice line (workflow command), escaped."""
+    return _command("notice", title, message)
+
+
+def error(title: str, message: str) -> str:
+    """A GitHub Actions error line, escaped like notice() (AVF-42)."""
+    return _command("error", title, message)
 
 
 def prepare_version(store: Store, *, bundle_id: str, version: str, build_number: str,
@@ -229,8 +271,9 @@ class AppStoreConnect:
                 detail = "; ".join(e.get("detail") or e.get("title") or "" for e in errors)
             except ValueError:
                 detail = ""
+            # Whole: callers hide private values first, then shorten() (AVF-56).
             raise AppStoreConnectError(response.status_code,
-                                       f"{method} {path}: {detail or response.text[:300]}")
+                                       f"{method} {path}: {detail or response.text}")
         return response.json() if response.content else None
 
     def app_id(self, bundle_id: str) -> str | None:
@@ -304,6 +347,22 @@ def _check_secrets() -> int:
     return 0
 
 
+YOUTUBE_KEY_NOTICE = "App Store YouTube key"
+YOUTUBE_KEY_SECRET = "APPSTORE_YOUTUBE_API_KEY"
+
+
+def _check_youtube_key(would_upload: bool) -> int:
+    """AVF-39/40: the App Store build reads YouTube with a key from the
+    APPSTORE_YOUTUBE_API_KEY secret. Missing: a notice names it, and a run that would
+    upload fails (an upload without the key can't read YouTube); never prints the key."""
+    if os.environ.get(YOUTUBE_KEY_SECRET):
+        return 0
+    effect = ("not uploading: the App Store build would have no YouTube key" if would_upload
+              else "this build has no built-in YouTube key")
+    print(notice(YOUTUBE_KEY_NOTICE, f"{YOUTUBE_KEY_SECRET} isn't set: {effect}"))
+    return 1 if would_upload else 0
+
+
 _KEY_VARIABLES = ("APPSTORE_API_KEY_P8", "APPSTORE_API_KEY_ID", "APPSTORE_API_ISSUER_ID")
 
 
@@ -322,8 +381,12 @@ def main(argv: list[str] | None = None) -> int:
     der = commands.add_parser("cert-der", help="write a .p12 certificate alone, DER (password in P12_PASSWORD)")
     der.add_argument("p12", type=Path)
     der.add_argument("out", type=Path)
+    key = commands.add_parser("youtube-key", help="is APPSTORE_YOUTUBE_API_KEY set? (fails a run that would upload)")
+    key.add_argument("--would-upload", choices=("yes", "no"), required=True)
     args = parser.parse_args(argv)
 
+    if args.command == "youtube-key":
+        return _check_youtube_key(args.would_upload == "yes")
     if args.command == "check-secrets":
         return _check_secrets()
     if args.command == "cert-name":
@@ -346,7 +409,7 @@ def main(argv: list[str] | None = None) -> int:
         notices = prepare_version(store, bundle_id=BUNDLE_ID, version=args.version,
                                   build_number=args.build_number, notes=notes)
     except AppStoreConnectError as exc:
-        print(f"::error title={VERSION_NOTICE}::{exc}")
+        print(error(VERSION_NOTICE, shorten(str(exc))))
         return 1
     for title, message in notices:
         print(notice(title, message))

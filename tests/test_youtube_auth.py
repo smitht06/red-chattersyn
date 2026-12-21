@@ -173,58 +173,37 @@ def test_nothing_configured_without_any_client(no_builtin_client):
     assert not auth.uses_builtin_client()
 
 
-def test_app_store_has_the_builtin_client(app_store, builtin_client):
-    """GSI-4: the App Store build has the built-in client, whose tokens come from the
-    sign-in relay."""
-    installed = auth_module.builtin_client_config()["installed"]
-    assert installed["token_uri"] == auth_module.RELAY_TOKEN_URI
-    assert installed["client_secret"] == auth_module.RELAY_CLIENT_SECRET
+def test_app_store_has_no_builtin_client(app_store, builtin_client):
+    """AVF-29/D2, GSI-4 (no longer): the App Store build signs in only with an own client:
+    no built-in client, so Connect YouTube can't reach ChatterSyn's sign-in."""
+    assert auth_module.builtin_client_config() is None
     auth = YouTubeAuth(None, DictStore())
-    assert auth.configured()
-    assert auth.uses_builtin_client()
+    assert not auth.configured()
+    assert not auth.uses_builtin_client()
+    assert not auth.has_own_client()
 
 
-async def test_app_store_builtin_sign_in_uses_the_relay(monkeypatch, app_store, builtin_client):
-    """GSI-4: the App Store build's built-in sign-in, and its renewal later, both go
-    through the sign-in relay. The real OAuth flow runs; only its network calls are
-    faked."""
-    from requests_oauthlib import OAuth2Session
+def _grant(client_id, expiry="2099-01-01T00:00:00Z"):
+    return json.dumps({
+        "token": "acc", "refresh_token": "ref", "token_uri": auth_module.RELAY_TOKEN_URI,
+        "client_id": client_id, "client_secret": auth_module.RELAY_CLIENT_SECRET,
+        "expiry": expiry})
 
-    exchanged = []
 
-    def fetch_token(session, token_url, **kwargs):
-        exchanged.append(token_url)
-        session.token = {"access_token": "acc-1", "refresh_token": "ref-1", "token_type": "Bearer",
-                         "expires_in": 3600, "expires_at": time.time() + 3600}
-        return session.token
-
-    monkeypatch.setattr(OAuth2Session, "fetch_token", fetch_token)
+def test_forget_builtin_grant_deletes_only_the_builtin_one(builtin_client):
+    """AVF-32/33: a stored grant of the built-in client is deleted on this Mac (no
+    request to Google); an own client's grant is kept."""
     store = DictStore()
+    store.data[TOKEN_KEY] = _grant("builtin.apps.googleusercontent.com")
     auth = YouTubeAuth(None, store)
-    url = await auth.begin_flow()
-    state = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)["state"][0]
-    await browser_get(f"http://localhost:{auth._port}/?code=code-123&state={state}")
-    assert await auth.wait_for_code(timeout=2.0)
-    assert exchanged == [auth_module.RELAY_TOKEN_URI]
-    saved = json.loads(store.data[TOKEN_KEY])
-    assert saved["token_uri"] == auth_module.RELAY_TOKEN_URI
-    await auth.close()
-
-    # The grant expires; renewing it goes to the relay too.
-    saved["expiry"] = "2020-01-01T00:00:00Z"
-    store.data[TOKEN_KEY] = json.dumps(saved)
-    renewed = []
-
-    def request(url, method="GET", body=None, headers=None, **kwargs):
-        renewed.append(url)
-        data = json.dumps({"access_token": "acc-2", "expires_in": 3600}).encode()
-        return SimpleNamespace(status=200, headers={}, data=data)
-
-    later = YouTubeAuth(None, store)
-    monkeypatch.setattr(later, "_request", lambda: request)
-    creds = await later.ensure_valid()
-    assert creds is not None and creds.token == "acc-2"
-    assert renewed == [auth_module.RELAY_TOKEN_URI]
+    assert auth.forget_builtin_grant() is True
+    assert TOKEN_KEY not in store.data
+    assert auth.forget_builtin_grant() is False  # nothing left
+    store.data[TOKEN_KEY] = _grant("own.apps.googleusercontent.com")
+    assert auth.forget_builtin_grant() is False
+    assert TOKEN_KEY in store.data
+    store.data[TOKEN_KEY] = "not json"
+    assert auth.forget_builtin_grant() is False
 
 
 async def test_app_store_own_client_skips_the_relay(fake_flow, app_store, builtin_client):
@@ -484,3 +463,62 @@ async def test_clear_token():
     auth = YouTubeAuth(None, store)
     auth.clear_token()
     assert TOKEN_KEY not in store.data
+
+
+def test_clear_client_secrets_drops_client_and_its_grant(builtin_client):
+    """AVF-67: stopping the own client deletes it and the sign-in made with it, here
+    only; the built-in client is used again."""
+    store = DictStore()
+    auth = YouTubeAuth(None, store)
+    auth.set_client_secrets(CLIENT_SECRETS)
+    store.data[TOKEN_KEY] = _grant(CLIENT_SECRETS["installed"]["client_id"])
+    assert auth.has_own_client()
+    assert auth.clear_client_secrets() is True  # the sign-in in use went with it
+    assert auth_module.CLIENT_SECRETS_KEY not in store.data
+    assert TOKEN_KEY not in store.data
+    assert not auth.has_own_client()
+    assert auth.configured() and auth.uses_builtin_client()
+
+
+def test_clear_client_secrets_keeps_another_clients_grant(builtin_client):
+    store = DictStore()
+    auth = YouTubeAuth(None, store)
+    auth.set_client_secrets(CLIENT_SECRETS)
+    store.data[TOKEN_KEY] = _grant("builtin.apps.googleusercontent.com")
+    assert auth.clear_client_secrets() is False
+    assert TOKEN_KEY in store.data
+
+
+@pytest.mark.parametrize("data, text", [
+    ({"foo": 1}, "This file isn't a Google client_secrets.json file."),
+    ([1, 2], "This file isn't a Google client_secrets.json file."),
+    ({"installed": "x"}, "This file isn't a Google client_secrets.json file."),
+    ({"installed": {"client_id": "a"}},
+     "This client_secrets.json file has no client ID or client secret."),
+])
+def test_bad_client_file_messages_AVF_70(data, text):
+    """AVF-70: a picked file that isn't a client_secrets.json says why; nothing saved."""
+    store = DictStore()
+    auth = YouTubeAuth(None, store)
+    with pytest.raises(YouTubeAuthError) as caught:
+        auth.set_client_secrets(data)
+    assert str(caught.value) == text
+    assert auth_module.CLIENT_SECRETS_KEY not in store.data
+
+
+async def test_reloaded_own_client_grant_renews_at_google(monkeypatch):
+    """An own client's stored grant, reloaded after a restart and expired, renews at
+    Google's token endpoint, never the sign-in relay."""
+    store = DictStore({TOKEN_KEY: _token_blob(expiry="2020-01-01T00:00:00Z")})
+    renewed = []
+
+    def request(url, method="GET", body=None, headers=None, **kwargs):
+        renewed.append(url)
+        data = json.dumps({"access_token": "acc-2", "expires_in": 3600}).encode()
+        return SimpleNamespace(status=200, headers={}, data=data)
+
+    auth = YouTubeAuth(None, store)
+    monkeypatch.setattr(auth, "_request", lambda: request)
+    creds = await auth.ensure_valid()
+    assert creds is not None and creds.token == "acc-2"
+    assert renewed == ["https://oauth2.googleapis.com/token"]

@@ -188,8 +188,10 @@ async def unpin_current(win, tab: Tab) -> None:
     helix, tokens = _helix_and_tokens(win)
     try:
         broadcaster = await broadcaster_id(win, channel)
-        entry = (await helix.get_chat_pin(broadcaster, tokens.user_id)
-                 if broadcaster is not None else None)
+        if broadcaster is None:  # couldn't look the channel up: not "no pin"
+            win._twitch_note(tab, failure_row("unpin", None))
+            return
+        entry = await helix.get_chat_pin(broadcaster, tokens.user_id)
     except asyncio.CancelledError:
         raise
     except HelixError as exc:

@@ -41,6 +41,7 @@ from PySide6.QtWidgets import (
 from ..config.settings import Settings
 from ..core.image_cache import image_cache
 from ..models.message import Message, Platform
+from ..services.chat_safety import report_url
 from .message_delegate import MessageDelegate
 from .popup import BasePopup
 from .search_popup import ResultsModel
@@ -140,16 +141,25 @@ def _initial_avatar(name: str, color: str | None, size: int) -> QPixmap:
     return out
 
 
+_REPORT_HINTS = {
+    Platform.TWITCH: "To report them, use the ⋮ menu on their Twitch channel page.",
+    Platform.YOUTUBE: "To report them, open About on their YouTube channel page and use its flag.",
+}
+
+
 class UsercardPopup(BasePopup):
     action_requested = Signal(str)  # moderation command text (placeholders expanded)
+    ignore_toggled = Signal(bool)  # chat safety: True to ignore, False to unignore
 
     def __init__(self, settings: Settings, target: UsercardTarget,
                  recent_entries: list[tuple[object, Message]], *,
                  self_is_mod: bool = False,
                  custom_actions: list[dict] | None = None,
-                 delete_message_id: str = "", parent=None):
+                 delete_message_id: str = "", ignored: bool = False, parent=None):
         super().__init__(parent)
         self.target = target
+        self._ignored = ignored
+        self._ignore_button: QPushButton | None = None
         self._delete_message_id = delete_message_id
         self._avatar_url = ""
         # Fixed width, content height: the card grows as enrichment rows
@@ -229,6 +239,10 @@ class UsercardPopup(BasePopup):
         self._recent.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._recent.setFixedHeight(150)
         layout.addWidget(self._recent)
+
+        # -- chat safety: Ignore and Report (never on your own card) ----------------
+        if not target.is_self:
+            self._build_safety_row(layout)
 
         # -- moderation: buttons, not a menu ---------------------------------------
         # Grouped grids (Ban/Unban, the timeout strip, custom actions) so every
@@ -387,6 +401,50 @@ class UsercardPopup(BasePopup):
 
     def _set_mod_visible(self, visible: bool) -> None:
         self._mod_frame.setVisible(visible)
+
+    def set_ignored(self, ignored: bool) -> None:
+        """The Ignore button reads "Unignore" while the person is ignored."""
+        self._ignored = ignored
+        if self._ignore_button is not None:
+            self._ignore_button.setText("Unignore" if ignored else "Ignore")
+
+    def set_user_id(self, user_id: str) -> None:
+        """The account id arrived (a card opened from an @mention): Ignore can work."""
+        if user_id and not self.target.user_id:
+            self.target.user_id = user_id
+            self._id_value.setText(user_id)
+            if self._ignore_button is not None:
+                self._ignore_button.setEnabled(True)
+                self._ignore_button.setToolTip("")
+
+    def _build_safety_row(self, layout: QVBoxLayout) -> None:
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self._ignore_button = QPushButton(self)
+        self.set_ignored(self._ignored)
+        self._ignore_button.clicked.connect(self._on_ignore_clicked)
+        if not self.target.user_id:  # ignores go by account id
+            self._ignore_button.setEnabled(False)
+            self._ignore_button.setToolTip("Waiting for this account's ID")
+        report = QPushButton("Report…", self)
+        report.setToolTip("Open their channel page, where you can report them")
+        report.clicked.connect(self._open_report_page)
+        row.addWidget(self._ignore_button)
+        row.addWidget(report)
+        row.addStretch(1)
+        layout.addLayout(row)
+        hint = QLabel(_REPORT_HINTS.get(self.target.platform, ""), self)
+        hint.setWordWrap(True)
+        hint.setStyleSheet(_KEY_STYLE)
+        layout.addWidget(hint)
+
+    def _on_ignore_clicked(self) -> None:
+        self.set_ignored(not self._ignored)
+        self.ignore_toggled.emit(self._ignored)
+
+    def _open_report_page(self) -> None:
+        target = self.target
+        QDesktopServices.openUrl(QUrl(report_url(target.platform, target.login, target.user_id)))
 
     def _open_profile(self) -> None:
         if self.target.platform is Platform.YOUTUBE:

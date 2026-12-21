@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Callable
 
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QSortFilterProxyModel, Qt
 
@@ -69,6 +70,29 @@ class MessageModel(QAbstractListModel):
             self._pending.clear()
             self.endInsertRows()
         return n, trim
+
+    def remove_where(self, predicate: Callable[[Message], bool]) -> list[Message]:
+        """Remove every row, shown or still queued, that `predicate` names (an ignored
+        person's rows). Returns the removed messages."""
+        removed = [m for m in self._pending if predicate(m)]
+        if removed:
+            self._pending = [m for m in self._pending if not predicate(m)]
+        row = len(self._messages) - 1
+        while row >= 0:  # from the end, so the rows still to visit keep their numbers
+            if not predicate(self._messages[row]):
+                row -= 1
+                continue
+            last = row
+            while row - 1 >= 0 and predicate(self._messages[row - 1]):
+                row -= 1
+            self.beginRemoveRows(QModelIndex(), row, last)
+            gone = [self._messages[i] for i in range(row, last + 1)]
+            for _ in gone:
+                del self._messages[row]
+            self.endRemoveRows()
+            removed[:0] = gone
+            row -= 1
+        return removed
 
     def clear(self) -> None:
         self._pending.clear()

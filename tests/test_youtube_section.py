@@ -162,3 +162,17 @@ def test_subscribers_and_connect(qtbot):
     assert section.connect_button.text() == "Connect YouTube"
     with qtbot.waitSignal(section.connect_clicked):
         section.connect_button.click()
+
+
+def test_open_category_list_stays_AVF_82(qtbot, monkeypatch):
+    """AVF-82: a stream check with the same categories doesn't rebuild the list, so an
+    open list keeps its entries and highlighted choice."""
+    section = _section(qtbot)
+    section.category_combo.setCurrentIndex(section.category_combo.findData("20"))
+    cleared = []
+    monkeypatch.setattr(section.category_combo, "clear", lambda: cleared.append(True))
+    section.set_categories(list(CATEGORIES))
+    assert cleared == []
+    assert section.category_combo.currentData() == "20"
+    section.set_categories([("20", "Gaming")])  # a changed list is rebuilt
+    assert cleared == [True]
