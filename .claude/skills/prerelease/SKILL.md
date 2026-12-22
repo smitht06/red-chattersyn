@@ -167,6 +167,12 @@ delete it) and that `git status --short` lists it again.
    **app-store job**: for an rc it uploads the build to App Store Connect for
    TestFlight (internal testers get it once Apple has processed it) and never
    prepares an App Store version. Its notices print under its line.
+   Also tell the developer: "If Windows signing is set up, approve the SignPath
+   signing request within 60 minutes" (SignPath emails the request; approve it at
+   app.signpath.io). Until then the Windows build waits, and `release`, `apt-repo`
+   and `homebrew` wait for it. watch prints the Windows build's "Windows signing"
+   notice under its line: signed by SignPath Foundation, or unsigned (SignPath not
+   set up).
 2. **Success:** run `uv run python scripts/release_tools.py verify X.Y.ZrcN`.
    For an rc it checks four things:
    - every release asset: the Windows zip, the .deb, the Linux tarball, the
@@ -192,6 +198,10 @@ delete it) and that `git status --short` lists it again.
    the certificate or an Apple outage is fixed by **Re-run failed jobs**
    (never "Re-run all jobs"), but a fix in the code or the workflow needs
    the next rc.
+   If the Windows build timed out waiting for the SignPath approval (or the
+   request was denied), nothing was published: approve the new request after
+   **Re-run failed jobs** (each re-run submits a fresh signing request); see
+   docs/windows-signing-setup.md.
 
 ## 12. Wrap up
 

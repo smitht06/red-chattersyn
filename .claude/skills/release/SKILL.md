@@ -177,6 +177,12 @@ delete it) and that `git status --short` lists it again.
    developer it's running and that it can take up to ~2 hours. Don't poll
    it yourself: you're notified when it exits. If they ask in the meantime,
    read its output.
+   Also tell the developer: "If Windows signing is set up, approve the SignPath
+   signing request within 60 minutes" (SignPath emails the request; approve it at
+   app.signpath.io). Until then the Windows build waits, and `release`, `apt-repo`
+   and `homebrew` wait for it. watch prints the Windows build's "Windows signing"
+   notice under its line: signed by SignPath Foundation, or unsigned (SignPath not
+   set up).
 2. **Success:** run
    `uv run python scripts/release_tools.py verify X.Y.Z`. It checks every
    release asset: the Windows zip, the .deb, the Linux tarball, the Flatpak
@@ -214,6 +220,10 @@ delete it) and that `git status --short` lists it again.
    (`git tag -f` / `git push -f`) or re-runs CI. A failed app-store job
    makes watch and verify exit 1, but the GitHub release, APT and Homebrew
    don't depend on it: verify still reports them.
+   If the Windows build timed out waiting for the SignPath approval (or the
+   request was denied), nothing was published: approve the new request after
+   **Re-run failed jobs** (each re-run submits a fresh signing request); see
+   docs/windows-signing-setup.md.
 
 ## 12. Wrap up
 

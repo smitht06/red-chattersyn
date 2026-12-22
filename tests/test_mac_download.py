@@ -564,11 +564,17 @@ def _index(name: str) -> int:
         next(i for i, step in enumerate(steps) if step.startswith(name))
 
 
+def _release_upload() -> int:
+    """Index of the upload of the release files (not the Windows leg's unsigned exe)."""
+    return next(i for i, step in enumerate(_steps(_build()))
+                if step.startswith("uses: actions/upload-artifact") and "dist/chattersyn-*" in step)
+
+
 def test_tag_steps_only_on_pushed_tags():
     """DMG-11: Apple steps run only on a pushed v* tag; other runs sign ad hoc and build the DMG."""
     tag_steps = 0
     for step in _steps(_build()):
-        if step.startswith(f"name: {CLEANUP}\n"):
+        if step.startswith(f"name: {CLEANUP}\n") or _step_if(step).startswith("runner.os == 'Windows'"):
             continue
         if TAG_TOOLS.search(step) or "DEVELOPER_ID_" in step or "secrets." in step:
             assert _step_if(step) == f"{MAC} && {TAG}", step
@@ -588,7 +594,7 @@ def test_tag_step_order():
     assert _index("Sign (macOS ad-hoc)") < smoke
     assert _index("Developer ID secrets") < _index("Developer ID keychain") < _index("Sign (Developer ID)") < smoke
     order = [smoke, _index("Notarize the app"), _index("Package (macOS DMG)"), _index("Sign and notarize the DMG"),
-             _index("Gatekeeper check"), _index("Fixed-name copy (macOS)"), _index("uses: actions/upload-artifact"),
+             _index("Gatekeeper check"), _index("Fixed-name copy (macOS)"), _release_upload(),
              _index(CLEANUP)]
     assert order == sorted(order)
     dmg_step = _named("Sign and notarize the DMG")
@@ -597,8 +603,12 @@ def test_tag_step_order():
 
 
 def test_only_these_secrets():
-    """DMG-7: the build job reads the Developer ID certificate, its password and the API key only."""
-    assert set(re.findall(r"secrets\.([A-Z0-9_]+)", _build())) == set(REQUIRED_SECRETS)
+    """DMG-7: the build job reads the Developer ID certificate, its password and the API key,
+    plus the SignPath token in the Windows steps (WSP-8)."""
+    assert set(re.findall(r"secrets\.([A-Z0-9_]+)", _build())) == {*REQUIRED_SECRETS, "SIGNPATH_API_TOKEN"}
+    for step in _steps(_build()):
+        if "secrets.SIGNPATH_API_TOKEN" in step:
+            assert "runner.os == 'Windows'" in _step_if(step)
     assert "check-secrets" in _named("Developer ID secrets")
     for name in REQUIRED_SECRETS:
         assert f"{name}: ${{{{ secrets.{name} }}}}" in _named("Developer ID secrets"), name
@@ -609,13 +619,16 @@ def test_no_macos_zip_and_both_dmgs_uploaded():
     assert "ditto -c -k" not in _build()
     assert f'mac_download.py dmg dist/chattersyn.app "{WORKFLOW_DMG}"' in _named("Package (macOS DMG)")
     assert f'cp "{WORKFLOW_DMG}" dist/ChatterSyn.dmg' in _named("Fixed-name copy (macOS)")
-    [upload] = [step for step in _steps(_build()) if step.startswith("uses: actions/upload-artifact")]
+    [upload] = [step for step in _steps(_build()) if step.startswith("uses: actions/upload-artifact")
+                and "dist/chattersyn-*" in step]
     assert "dist/chattersyn-*" in upload and "dist/ChatterSyn.dmg" in upload
 
 
 def test_macos_tag_timeout():
-    """D15: a tag's macOS leg may take 120 minutes (two notary waits); everything else 45."""
-    assert ("    timeout-minutes: ${{ matrix.artifact == 'macos-arm64' && github.event_name == 'push' "
+    """D15, WSP-9: a tag's macOS leg (two notary waits) and Windows leg (approval wait) may
+    take 120 minutes; everything else 45."""
+    assert ("    timeout-minutes: ${{ (matrix.artifact == 'macos-arm64' || matrix.artifact == 'windows-x86_64') "
+            "&& github.event_name == 'push' "
             "&& startsWith(github.ref, 'refs/tags/v') && 120 || 45 }}\n") in _job_header(_build()) + "\n"
 
 

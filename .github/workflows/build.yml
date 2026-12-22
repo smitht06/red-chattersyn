@@ -81,9 +81,14 @@ jobs:
           - os: windows-latest
             artifact: windows-x86_64
     runs-on: ${{ matrix.os }}
+    # actions: read lets the SignPath action fetch the unsigned exe's artifact.
+    permissions:
+      contents: read
+      actions: read
     # A pushed tag's macOS leg waits for Apple's notary service twice, 30 minutes at most
-    # each (docs/developer-id-setup.md).
-    timeout-minutes: ${{ matrix.artifact == 'macos-arm64' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && 120 || 45 }}
+    # each (docs/developer-id-setup.md); its Windows leg waits up to 60 minutes for the
+    # SignPath approval (docs/windows-signing-setup.md).
+    timeout-minutes: ${{ (matrix.artifact == 'macos-arm64' || matrix.artifact == 'windows-x86_64') && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && 120 || 45 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
@@ -243,6 +248,58 @@ jobs:
       - name: Package (Linux .deb)
         if: runner.os == 'Linux'
         run: uv run python scripts/build_deb.py
+
+      # SignPath Foundation signs chattersyn.exe only, after a hand approval
+      # (docs/windows-signing-setup.md). Until the token and three IDs are set, tags
+      # ship unsigned with a notice.
+      - name: SignPath settings
+        id: signpath
+        if: runner.os == 'Windows' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_SIGNING_POLICY_SLUG: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+        run: uv run python scripts/windows_signing.py check-config
+
+      - name: Hash the unsigned files
+        if: runner.os == 'Windows' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && steps.signpath.outputs.sign == 'true'
+        shell: bash
+        run: uv run python scripts/windows_signing.py hash-tree dist/chattersyn --out "$RUNNER_TEMP/unsigned-files.json"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        id: unsigned-exe
+        if: runner.os == 'Windows' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && steps.signpath.outputs.sign == 'true'
+        with:
+          name: chattersyn-exe-unsigned
+          path: dist/chattersyn/chattersyn.exe
+          if-no-files-found: error
+          # Re-run failed jobs uploads it again.
+          overwrite: true
+
+      - uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        if: runner.os == 'Windows' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && steps.signpath.outputs.sign == 'true'
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.unsigned-exe.outputs.artifact-id }}
+          wait-for-completion: "true"
+          wait-for-completion-timeout-in-seconds: "3600"
+          output-artifact-directory: signed
+
+      - name: Use the signed exe
+        if: runner.os == 'Windows' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && steps.signpath.outputs.sign == 'true'
+        shell: bash
+        run: |
+          test -f signed/chattersyn.exe || { echo "::error title=Windows signing::signed/chattersyn.exe is missing from SignPath's output"; exit 1; }
+          cp signed/chattersyn.exe dist/chattersyn/chattersyn.exe
+          uv run python scripts/windows_signing.py same-tree dist/chattersyn "$RUNNER_TEMP/unsigned-files.json"
+          STATUS=$(pwsh -NoProfile -Command '(Get-AuthenticodeSignature dist/chattersyn/chattersyn.exe).Status')
+          SUBJECT=$(pwsh -NoProfile -Command '(Get-AuthenticodeSignature dist/chattersyn/chattersyn.exe).SignerCertificate.Subject')
+          uv run python scripts/windows_signing.py check-signature --status "$STATUS" --subject "$SUBJECT"
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
@@ -464,7 +521,11 @@ jobs:
           merge-multiple: true
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
-          files: artifacts/*
+          # Only the release files: every artifact is downloaded, and the Windows
+          # leg's unsigned chattersyn.exe must never be published.
+          files: |
+            artifacts/chattersyn-*
+            artifacts/ChatterSyn.dmg
           # Release candidates (vX.Y.ZrcN) are marked pre-release, so the
           # repo's "Latest" stays on the last stable version. APT and
           # Homebrew still publish them (build_deb maps the deb version to

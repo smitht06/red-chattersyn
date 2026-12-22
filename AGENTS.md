@@ -44,4 +44,6 @@ This repository uses grillspec phases (grill → spec → plan → execute); run
 - [convention] src comments: short, present-tense; no scenario IDs or release history in src (tests keep scenario IDs in their names) (readable-codebase)
 - [gotcha] Settings OK rebuilds TwitchService.helix (rebuild_helix) and closes the old one; long-lived code must read win.twitch.helix when needed, never keep it (twitch-eventsub-feed)
 - [gotcha] Under qasync a modal Qt dialog inside a task (exec(), QMessageBox statics, a slot error → sys.excepthook) wedges other tasks; use MainWindow.warn or show() (mac-app-store)
+- [constraint] SignPath Foundation terms: sign only chattersyn.exe (never third-party binaries), every signing is approved by hand, and site/code-signing.html must stay up (windows-signpath-signing)
+- [gotcha] CI test jobs start from a fresh checkout without the build group: tests must not need git-ignored build outputs (packaging/icon.icns/.ico) or Pillow (windows-signpath-signing)
 <!-- grillspec:memory:end -->

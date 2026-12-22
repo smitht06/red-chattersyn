@@ -30,6 +30,17 @@ VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["versi
 BUNDLE_VERSION = re.match(r"\d+(?:\.\d+)*", VERSION).group(0)
 SRC = ROOT / "src"
 
+# chattersyn.exe's version data (product, company, version): Windows shows it in the
+# file's Properties, and SignPath requires it for signing.
+VERSION_FILE = None
+if sys.platform == "win32":
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from windows_signing import version_resource
+
+    VERSION_FILE = ROOT / "build" / "version_info.txt"
+    VERSION_FILE.parent.mkdir(parents=True, exist_ok=True)
+    VERSION_FILE.write_text(version_resource(VERSION), encoding="utf-8")
+
 # Mac App Store build (scripts/build.py --app-store; CI job app-store): the sandboxed
 # ChatterSyn.app with its own name, bundle ID and Info.plist (scripts/appstore_bundle.py),
 # and the runtime hook that turns on the App Store edition. Every other build ignores it.
@@ -135,6 +146,7 @@ exe = EXE(
     name="chattersyn",
     console=False,
     icon=icon,
+    version=VERSION_FILE,
     # Every Mac build is Apple silicon only (README, the cask's depends_on arch: :arm64);
     # Intel Macs get macOS's "not supported on this Mac" message. PyInstaller thins the
     # universal parts (its bootloader, Qt) to arm64. Left unset, it would take the build

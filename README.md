@@ -132,12 +132,14 @@ uv run ruff check src/ tests/ && uv run pytest -q
 
 How the code is organized: [ARCHITECTURE.md](ARCHITECTURE.md).
 Releasing: [docs/releasing.md](docs/releasing.md).
+Windows code signing: [Code signing policy](https://chattersyn.redcyberdragon.net/code-signing).
 
 <!-- release-notes:start -->
-## Latest release: v0.10.22 (2026-12-21)
+## Latest release: v0.10.23 (2026-12-22)
 
-### Fixed
-- **Automated checks**: no changes to the app; this release fixes one of ChatterSyn's own tests, which failed on GitHub after v0.10.21.
+### Improved
+- **Windows file details**: chattersyn.exe's Properties → Details now shows the product name, version and copyright.
+- **Code signing policy**: a new page on the website explains how the Windows download will be signed, once signing is set up.
 
 Older releases and downloads: [GitHub Releases](https://github.com/smitht06/red-chattersyn/releases).
 <!-- release-notes:end -->

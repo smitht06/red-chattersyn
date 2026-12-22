@@ -23,7 +23,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from build_deb import debian_version  # same directory: the .deb's own version mapping
@@ -36,6 +36,7 @@ RUNS = f"{REPO_API}/actions/runs?event=push&per_page=20"
 # The Mac App Store job of build.yml and the notice title of a prepared version
 # (scripts/appstore_ci.py writes it; tests keep the two equal).
 APP_STORE_JOB = "app-store"
+WINDOWS_JOB_PREFIX = "build (windows"  # its notices say whether chattersyn.exe is signed
 VERSION_NOTICE = "App Store version"
 SUBMIT_REMINDER = "Next: press Submit for Review in App Store Connect — https://appstoreconnect.apple.com/apps"
 # Artifact suffixes the release job attaches (chattersyn-<version>-<suffix>).
@@ -149,20 +150,24 @@ def run_outcome(run: dict) -> str:
     return "success" if run.get("conclusion") == "success" else "failure"
 
 
-def job_lines(jobs: list[dict], notices: Sequence[str] = ()) -> list[str]:
-    """One line per job; `notices` (the app-store job's) go under that job's line."""
+def job_lines(jobs: list[dict], notices: Mapping[str, Sequence[str]] | None = None) -> list[str]:
+    """One line per job; each job's `notices` (keyed by job name) go under its line."""
     lines = []
     for job in jobs:
         state = job.get("conclusion") or job.get("status") or "?"
         lines.append(f"  {job.get('name', '?')}: {state}")
-        if job.get("name") == APP_STORE_JOB:
-            lines += [f"    {notice}" for notice in notices]
+        lines += [f"    {notice}" for notice in (notices or {}).get(job.get("name"), ())]
     return lines
 
 
 def app_store_job(jobs: list[dict]) -> dict | None:
     """The app-store job among a run's jobs, or None."""
     return next((job for job in jobs if job.get("name") == APP_STORE_JOB), None)
+
+
+def windows_build_job(jobs: list[dict]) -> dict | None:
+    """The build matrix's Windows leg among a run's jobs, or None."""
+    return next((job for job in jobs if str(job.get("name", "")).startswith(WINDOWS_JOB_PREFIX)), None)
 
 
 def annotations_url(job: dict) -> str:
@@ -191,8 +196,8 @@ def watch(tag: str, *, interval: float = 180, timeout: float = 4 * 3600,
     """Follow a tag's CI run until it ends; 0 success, 1 failure, 3 timeout."""
     deadline = clock() + timeout
     last: list[str] | None = None
-    store_progress: tuple | None = None  # the app-store job when its notices were read
-    notices: list[str] = []
+    progress: dict[str, tuple] = {}  # each noticed job's progress when its notices were read
+    notices: dict[str, list[str]] = {}
     while True:
         try:
             runs = fetch(RUNS)["workflow_runs"]
@@ -201,10 +206,10 @@ def watch(tag: str, *, interval: float = 180, timeout: float = 4 * 3600,
                 lines = [f"{tag}: no CI run yet (waiting for GitHub to start it)"]
             else:
                 jobs = fetch(f"{REPO_API}/actions/runs/{run['id']}/jobs")["jobs"]
-                store = app_store_job(jobs)
-                if store is not None and _job_progress(store) != store_progress:
-                    notices = notice_lines(fetch(annotations_url(store)))
-                    store_progress = _job_progress(store)
+                for job in (app_store_job(jobs), windows_build_job(jobs)):
+                    if job is not None and _job_progress(job) != progress.get(job["name"]):
+                        notices[job["name"]] = notice_lines(fetch(annotations_url(job)))
+                        progress[job["name"]] = _job_progress(job)
                 lines = [f"{tag}: run {run['id']} {run_outcome(run)} — {run.get('html_url', '')}"]
                 lines += job_lines(jobs, notices)
         except (urllib.error.URLError, OSError, KeyError, ValueError) as exc:
@@ -298,15 +303,26 @@ def appstore_report(version: str, *, fetch_json: Callable[[str], object] = get_j
     return info, []
 
 
+def windows_report(version: str, *, fetch_json: Callable[[str], object] = get_json) -> list[str]:
+    """The tag run's Windows build notices (whether chattersyn.exe is signed); information
+    only, so a missing run, job or API answer gives no lines."""
+    try:
+        run = find_tag_run(fetch_json(RUNS)["workflow_runs"], f"v{version}")
+        job = run and windows_build_job(fetch_json(f"{REPO_API}/actions/runs/{run['id']}/jobs")["jobs"])
+        return notice_lines(fetch_json(annotations_url(job))) if job else []
+    except (urllib.error.URLError, OSError, KeyError, TypeError, ValueError):
+        return []
+
+
 def verify_report(version: str, *, fetch_json: Callable[[str], object] = get_json,
                   fetch_text: Callable[[str], str] = get_text, out=print) -> int:
-    """`verify` for the CLI: the App Store job's information, every problem, the
+    """`verify` for the CLI: the Windows signing and App Store information, every problem, the
     verdict, and on a stable tag with a prepared version the Submit reminder last.
     0 when nothing is wrong, else 1."""
     problems = verify(version, fetch_json=fetch_json, fetch_text=fetch_text)
     info, store_problems = appstore_report(version, fetch_json=fetch_json)
     problems += store_problems
-    for line in info:
+    for line in windows_report(version, fetch_json=fetch_json) + info:
         out(line)
     for problem in problems:
         out(f"- {problem}")

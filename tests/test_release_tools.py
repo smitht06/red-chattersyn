@@ -437,3 +437,75 @@ def test_release_skills_name_the_app_store_step():
     for text in (release, prerelease):
         assert "app-store job" in text and "TestFlight" in text
     assert "Submit for Review" in release and "about 80 minutes" in release
+
+
+# -- The Windows build job's signing notice (windows-signing). ---------------------------
+
+WINDOWS = "build (windows-latest, windows-x86_64)"
+WIN_CHECK_RUN = "https://api.github.com/repos/smitht06/red-chattersyn/check-runs/88"
+SIGNED = _notice("Windows signing", "signed by SignPath Foundation")
+
+
+def _windows_job(status="completed", conclusion="success", steps=20):
+    return {"name": WINDOWS, "status": status, "conclusion": conclusion,
+            "check_run_url": WIN_CHECK_RUN, "steps": [{"status": "completed"}] * steps}
+
+
+def _run_with_windows(notes):
+    """fetch for watch/verify: a finished tag run whose jobs are the Windows build and
+    release; the Windows job's annotations are `notes`."""
+    def fetch(url):
+        if url == f"{REPO_API}/releases/tags/v0.10.23":
+            return {"assets": _all_assets("0.10.23"), "prerelease": False}
+        if url.endswith("/annotations"):
+            assert url == f"{WIN_CHECK_RUN}/annotations"
+            return notes
+        if "/jobs" in url:
+            return {"jobs": [_windows_job(), {"name": "release", "status": "completed",
+                                              "conclusion": "success"}]}
+        return {"workflow_runs": [{"id": 530, "head_branch": "v0.10.23", "event": "push",
+                                   "status": "completed", "conclusion": "success"}]}
+    return fetch
+
+
+def test_watch_prints_the_windows_notice_WSP_13():
+    out: list[str] = []
+    assert watch("v0.10.23", fetch=_run_with_windows([SIGNED]), sleep=lambda s: None, out=out.append) == 0
+    lines = out[-1].splitlines()
+    at = lines.index(f"  {WINDOWS}: success")
+    assert lines[at + 1] == "    Windows signing: signed by SignPath Foundation"
+    assert lines[at + 2] == "  release: success"
+
+
+def test_verify_prints_the_windows_notice_WSP_13():
+    out: list[str] = []
+    code = verify_report("0.10.23", fetch_json=_run_with_windows([SIGNED]),
+                         fetch_text=_packages("0.10.23", "0.10.23"), out=out.append)
+    assert code == 0
+    assert "Windows signing: signed by SignPath Foundation" in out
+    assert out.index("Windows signing: signed by SignPath Foundation") < out.index("No App Store job in this run")
+
+
+def test_no_windows_notice_WSP_22():
+    out: list[str] = []
+    assert watch("v0.10.23", fetch=_run_with_windows([]), sleep=lambda s: None, out=out.append) == 0
+    assert out[-1].splitlines()[1:] == [f"  {WINDOWS}: success", "  release: success"]
+    report: list[str] = []
+    verify_report("0.10.23", fetch_json=_run_with_windows([]),
+                  fetch_text=_packages("0.10.23", "0.10.23"), out=report.append)
+    assert not [line for line in report if "Windows signing" in line]
+    assert report == ["No App Store job in this run", "all published"]
+
+
+SKILLS = Path(__file__).resolve().parent.parent / ".claude" / "skills"
+SIGNPATH_REMINDER = "If Windows signing is set up, approve the SignPath signing request within 60 minutes"
+
+
+@pytest.mark.parametrize("skill", ["release", "prerelease"])
+def test_skills_remind_about_signpath_WSP_15(skill):
+    text = (SKILLS / skill / "SKILL.md").read_text(encoding="utf-8")
+    track = text.split("Track CI", 1)[1].split("\n## ", 1)[0]
+    step_one = " ".join(track.split("\n2. ", 1)[0].split())
+    assert "release_tools.py watch" in step_one and SIGNPATH_REMINDER in step_one
+    flat = " ".join(track.split())
+    assert "timed out waiting for the SignPath approval" in flat and "Re-run failed jobs" in flat

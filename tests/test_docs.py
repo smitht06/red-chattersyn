@@ -672,3 +672,81 @@ def test_policy_app_store_youtube_AVF_95():
 def test_bug_form_mac_app_store_AVF_96():
     install = _blocks(_read(".github/ISSUE_TEMPLATE/bug.yml"))["install"]
     assert "- Mac App Store" in install
+
+
+# -- The Code signing policy page, site/code-signing.html (windows-signing). -------------
+
+POLICY = "site/code-signing.html"
+CREDIT = "Free code signing provided by SignPath.io, certificate by SignPath Foundation"
+
+
+def test_policy_page_WSP_17():
+    page = _read(POLICY)
+    assert "<title>Code signing policy · ChatterSyn</title>" in page
+    assert "<h1>Code signing policy</h1>" in page
+    flat = re.sub(r" ([,.:])", r"\1", _flat_page(POLICY))
+    assert CREDIT in flat
+    assert 'href="https://signpath.io"' in page and 'href="https://signpath.org"' in page
+    assert "only chattersyn.exe" in flat and "Windows download" in flat
+    assert "built by GitHub Actions from the public repository" in flat
+
+
+def test_policy_roles_and_privacy_WSP_20():
+    flat = _flat_page(POLICY)
+    for role in ("Authors", "Reviewer", "Approver"):
+        assert role in flat, role
+    assert "AI coding assistant" in flat
+    assert "ChatterSyn sends data only as its privacy policy describes" in flat
+    assert re.search(r'<a href="privacy">[^<]*privacy policy[^<]*</a>', _read(POLICY))
+
+
+def test_footer_link_WSP_18():
+    footer = _read("site/index.html").split("<footer>", 1)[1].split("</footer>", 1)[0]
+    terms = footer.index('<a href="terms">Terms of use</a>')
+    link = footer.index('<a href="code-signing">Code signing policy</a>')
+    contact = footer.index("Contact:")
+    assert terms < link < contact
+
+
+def test_readme_link_WSP_19():
+    assert "[Code signing policy](https://chattersyn.redcyberdragon.net/code-signing)" in _read("README.md")
+
+
+SIGNING_DOC = "docs/windows-signing-setup.md"
+
+
+def test_setup_steps_in_order_WSP_14():
+    doc = _read(SIGNING_DOC)
+    steps = re.findall(r"^### (\d+)\. (.+)$", doc, flags=re.MULTILINE)
+    assert [int(n) for n, _ in steps] == list(range(1, len(steps) + 1))
+    titles = [title.lower() for _, title in steps]
+    wanted = ("multi-factor authentication", "apply to signpath foundation", "signpath project",
+              "secret and the variables", "approve each release", "install notes")
+    at = [next(i for i, title in enumerate(titles) if words in title) for words in wanted]
+    assert at == sorted(at) and len(set(at)) == len(at), titles
+    flat = " ".join(doc.split())
+    assert "chattersyn.exe" in flat and "artifact configuration" in flat
+    for name in ("SIGNPATH_API_TOKEN", "SIGNPATH_ORGANIZATION_ID", "SIGNPATH_PROJECT_SLUG",
+                 "SIGNPATH_SIGNING_POLICY_SLUG"):
+        assert f"`{name}`" in doc, name
+    assert "60 minutes" in flat and "Re-run failed jobs" in flat and "Re-run all jobs" in flat
+    # No value that looks like a token, an id or a key.
+    assert not re.search(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", doc)
+    assert not re.search(r"[A-Za-z0-9+/=_-]{32,}", doc)
+
+
+def test_install_notes_unchanged_WSP_16():
+    readme = " ".join(_read("README.md").split())
+    assert ("run `chattersyn.exe`. On first launch SmartScreen may warn you: More info → Run anyway."
+            in readme)
+    assert ('<p><strong>Windows</strong> and every other download: the <a href="https://github.com/'
+            'smitht06/red-chattersyn/releases/latest">latest release</a> on GitHub.</p>'
+            in _read("site/index.html"))
+
+
+def test_download_page_mentions_signpath():
+    """SignPath Foundation's rule: the download page says the project uses it for code signing."""
+    install = _read("site/index.html").split('<h2 id="install">', 1)[1].split("</div>", 1)[0]
+    flat = re.sub(r" ([,.:])", r"\1", " ".join(re.sub(r"<[^>]+>", " ", install).split()))
+    assert CREDIT in flat
+    assert '<a href="code-signing">Code signing policy</a>' in install
