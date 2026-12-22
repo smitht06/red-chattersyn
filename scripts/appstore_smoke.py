@@ -1,17 +1,8 @@
-"""Smoke test of the App Store build under the App Sandbox (CI job app-store).
+"""Smoke test of the App Store build under the App Sandbox (CI job app-store): runs it with
+--demo and fails if it quits early, writes outside its container, doesn't hand over to a
+first copy, or its browser source doesn't answer. Run it on a Mac with no other build.
 
     uv run python scripts/appstore_smoke.py dist/appstore/ChatterSyn.app
-
-Runs the ad-hoc-signed app with --demo and fails when:
-1. it quits within 12 seconds (MAS-32);
-2. it wrote outside its container, or left no lock or diagnostic log inside it (MAS-7);
-3. a second copy doesn't hand over to the first and exit (MAS-6);
-4. with the OBS browser source turned on, http://localhost:17830/chat doesn't answer:
-   loopback listeners, which sign-in redirects also use, must work in the sandbox
-   (MAS-5, MAS-4).
-
-For a clean machine (CI): on a Mac that has run ChatterSyn outside the App Store build,
-~/Library/Preferences/ChatterSyn already exists and check 2 reports it.
 """
 
 from __future__ import annotations
@@ -112,6 +103,7 @@ def overlay_answers(url: str, timeout: float = 20.0) -> bool:
 
 
 def main(argv: list[str] | None = None, *, seconds: float = 12.0, home: Path | None = None) -> int:
+    """Command-line entry point; returns the exit code."""
     parser = argparse.ArgumentParser(description="Smoke-test the App Store build under the sandbox.")
     parser.add_argument("app", type=Path, help="ChatterSyn.app, signed with its sandbox entitlements")
     args = parser.parse_args(argv)

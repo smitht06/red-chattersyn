@@ -70,8 +70,7 @@ def test_kofi_lines_dropped():
 
 
 def test_long_notes_cut_on_whole_lines():
-    """MAS-30: 5,000 characters of notes keep the leading whole lines that fit in 4,000,
-    newlines counted; a line that ends exactly at 4,000 is kept."""
+    """MAS-30: notes are cut to the whole lines that fit in 4,000 characters, newlines counted."""
     lines = ["a" * 10] + [f"{n:09d}" for n in range(1, 500)]  # 10 + 499 × (1 + 9) = 5,000
     assert len("\n".join(lines)) == 5000
     result = whats_new(_readme("\n".join(lines)))
@@ -541,8 +540,7 @@ def test_cert_name(tmp_path, monkeypatch, capsys):
 
 
 def test_cert_der(tmp_path, monkeypatch):
-    """The keychain step imports the installer certificate on its own: when both
-    certificates share a private key, macOS 15 refuses the installer .p12's copy of it."""
+    """The installer certificate is imported on its own, for certificates sharing a key."""
     p12, cer = tmp_path / "installer.p12", tmp_path / "installer.cer"
     certificate = _p12(p12, "3rd Party Mac Developer Installer: Red (TEAM123456)")
     monkeypatch.setenv("P12_PASSWORD", "pw")

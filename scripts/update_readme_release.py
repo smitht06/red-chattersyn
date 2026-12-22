@@ -1,18 +1,8 @@
 #!/usr/bin/env python3
-"""Put one release's notes in the "Latest release" block at the bottom of
-README.md.
+"""Replace README.md's "Latest release" block (between the release-notes:start and end
+markers, appended if missing) with one release's notes; for the release-notes skill.
 
-Usage::
-
-    update_readme_release.py <version> <date> <notes.md> [README.md]
-
-<version> is the tag (``v0.6.0``), <date> its ISO date (``2026-10-26``) and
-<notes.md> the Markdown body (no heading). The block lives between
-``<!-- release-notes:start -->`` / ``<!-- release-notes:end -->`` markers and
-is REPLACED each time — the README only ever carries the most recent release
-(older ones live on the GitHub Releases page). A README without the markers
-gets the block appended at the end. Written by the release-notes skill
-(.claude/skills/release-notes/SKILL.md).
+Usage: update_readme_release.py <version> <date> <notes.md> [README.md]
 """
 
 from __future__ import annotations
@@ -28,6 +18,7 @@ RELEASES_URL = "https://github.com/smitht06/red-chattersyn/releases"
 
 
 def render_block(version: str, date: str, notes: str) -> str:
+    """The README block for one release's notes."""
     if not re.fullmatch(r"v\d+\.\d+\.\d+", version):
         raise ValueError(f"invalid version tag: {version!r} (expected vX.Y.Z)")
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
@@ -57,6 +48,7 @@ def update(readme: str, block: str) -> str:
 
 
 def main() -> int:
+    """Command-line entry point; returns the exit code."""
     if len(sys.argv) not in (4, 5):
         print(__doc__, file=sys.stderr)
         return 2

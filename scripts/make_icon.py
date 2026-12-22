@@ -1,17 +1,11 @@
-"""Derive the PyInstaller icon inputs from the ChatterSyn logo.
-
-packaging/icon.png (1024x1024, committed) is rendered from the master logo
-packaging/icon.svg by scripts/replace_logo.py (the /replace-logo skill), so
-don't edit it by hand. This writes packaging/icon.icns (macOS .app) and
-packaging/icon.ico (Windows .exe) from it; the Linux build uses the PNG
-directly (chattersyn.spec, build_deb.py). CI and scripts/build.py run it
-before PyInstaller.
-
-Pillow only — no Qt, so it runs in the sandboxed dev shell too.
+"""Derive packaging/icon.icns (macOS) and icon.ico (Windows) from packaging/icon.png,
+which replace_logo.py renders from icon.svg. Pillow only, so it needs no Qt; CI and
+scripts/build.py run it before PyInstaller.
 """
 
 from __future__ import annotations
 
+import argparse
 import sys
 from pathlib import Path
 
@@ -24,6 +18,9 @@ SIZES = [16, 32, 64, 128, 256, 512, 1024]
 
 
 def main() -> int:
+    """Command-line entry point; returns the exit code."""
+    argparse.ArgumentParser(description=__doc__,
+                            formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     with Image.open(MASTER) as opened:
         base = opened.convert("RGBA")
     if base.width != base.height:

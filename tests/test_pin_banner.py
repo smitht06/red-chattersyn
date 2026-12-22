@@ -5,9 +5,8 @@ import datetime as dt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QWidget
 
-from chattersyn.models.emote import Emote
-from chattersyn.models.message import Author, ImageRun, Message, Platform, TextRun
-from chattersyn.services.twitch.pins import ChatPin
+from chattersyn.models import Author, Emote, ImageRun, Message, Platform, TextRun
+from chattersyn.services.twitch.helix import ChatPin
 from chattersyn.ui.pin_banner import PinBanner
 
 T0 = dt.datetime(2026, 11, 25, 12, 0, tzinfo=dt.UTC)
@@ -27,7 +26,7 @@ def _pin(seconds=60, text="hi Kappa", ranges=(("25", 3, 8),), name="Bob"):
                    ends_at=None if seconds is None else T0 + dt.timedelta(seconds=seconds))
 
 
-def _msg(platform=Platform.YOUTUBE, runs=None, color="#ff4500", name="Ann"):
+def _msg_from_runs(platform=Platform.YOUTUBE, runs=None, color="#ff4500", name="Ann"):
     runs = runs if runs is not None else [TextRun("hello there")]
     return Message(id="y1", platform=platform, channel_id="c", ts=T0,
                    author=Author(name=name, login=name.lower(), color=color), runs=runs,
@@ -54,7 +53,7 @@ def test_hidden_without_pins(qapp):
 def test_twitch_row_then_local_row(qapp):
     """PIN-9."""
     banner, _ = _banner(qapp)
-    banner.set_local_pin(_msg())
+    banner.set_local_pin(_msg_from_runs())
     banner.set_twitch_pin(_pin(), None)
     assert [row.kind for row in banner.rows()] == ["twitch", "local"]
     assert not banner.isHidden()
@@ -62,8 +61,8 @@ def test_twitch_row_then_local_row(qapp):
 
 def test_new_local_pin_replaces_the_old(qapp):
     banner, _ = _banner(qapp)
-    banner.set_local_pin(_msg(name="Ann"))
-    banner.set_local_pin(_msg(name="Cid"))
+    banner.set_local_pin(_msg_from_runs(name="Ann"))
+    banner.set_local_pin(_msg_from_runs(name="Cid"))
     assert [row.name_text() for row in banner.rows()] == ["Cid"]
 
 
@@ -74,7 +73,7 @@ def test_local_close_removes_only_that_row(qapp):
     banner.local_closed.connect(lambda: closed.append(True))
     banner.twitch_unpin_requested.connect(unpins.append)
     banner.set_twitch_pin(_pin(), None)
-    banner.set_local_pin(_msg())
+    banner.set_local_pin(_msg_from_runs())
     banner.rows()[1].close_button.click()
     assert [row.kind for row in banner.rows()] == ["twitch"]
     assert closed == [True] and unpins == []
@@ -140,7 +139,7 @@ def test_pin_in_chat_uses_its_colour_and_emotes(qapp):
     """PIN-21: a 7TV emote from the chat row stays an image."""
     banner, _ = _banner(qapp)
     seven = Emote(id="7", name="7tvEmote", provider="7tv", urls={"1x": "https://7tv/1x"})
-    chat = _msg(platform=Platform.TWITCH, name="Bob", color="#00ff7f",
+    chat = _msg_from_runs(platform=Platform.TWITCH, name="Bob", color="#00ff7f",
                 runs=[TextRun("hi "), ImageRun(seven, "7tvEmote")])
     banner.set_twitch_pin(_pin(text="hi 7tvEmote", ranges=()), chat)
     row = banner.rows()[0]
@@ -157,8 +156,7 @@ def test_pin_not_in_chat_uses_twitch_emotes_and_default_colour(qapp):
 
 
 def test_emote_image_arriving_redraws_the_row(qapp, monkeypatch):
-    """Final review I-3: a row built while its emote was loading is rebuilt when
-    the image arrives."""
+    """A row built while its emote loaded is rebuilt when the image arrives."""
     from chattersyn.core.image_cache import image_cache
 
     banner, _ = _banner(qapp)
@@ -174,8 +172,7 @@ def test_emote_image_arriving_redraws_the_row(qapp, monkeypatch):
 
 
 def test_uncoloured_names_are_readable_on_the_dark_banner(qapp):
-    """Final review: the banner is always dark, so a name without a colour uses a
-    light default, not the (possibly dark) theme text colour."""
+    """A name without a colour uses a light default on the dark banner."""
     from PySide6.QtGui import QPalette
 
     banner, _ = _banner(qapp)
@@ -183,6 +180,6 @@ def test_uncoloured_names_are_readable_on_the_dark_banner(qapp):
     palette.setColor(QPalette.ColorRole.Text, QColor("#1e1e1e"))  # the light theme's text
     banner.setPalette(palette)
     banner.set_twitch_pin(_pin(), None)
-    banner.set_local_pin(_msg(color=None))
+    banner.set_local_pin(_msg_from_runs(color=None))
     for row in banner.rows():
         assert row.name_color().lightness() > 150

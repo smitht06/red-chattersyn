@@ -73,8 +73,7 @@ def test_container_needs_the_lock_and_log(tmp_path):
 
 
 def test_second_copy_that_stays_fails(tmp_path):
-    """MAS-6: a second copy must hand over to the first and exit 0; one that stays is
-    killed."""
+    """MAS-6: a second copy must hand over to the first and exit 0; one that stays is killed."""
     pid_file = tmp_path / "pid"
     _, staying = _fake_app(tmp_path / "a", f'echo $$ > "{pid_file}"; exec sleep 30')
     assert second_copy_exits(staying, dict(os.environ), timeout=0.5) is False
@@ -103,16 +102,14 @@ def test_enable_overlay_keeps_other_settings(tmp_path):
 
 
 def test_overlay_launch_has_agreed_to_the_terms(tmp_path):
-    """v0.10.19's CI: the App Store build stops at the terms window until they're agreed
-    to, so the browser-source launch never started the source. The smoke test agrees
-    for it, as a user did at the first launch; the app reads the same key."""
-    from chattersyn.config.settings import Settings
-    from chattersyn.ui import terms_window
+    """The browser-source launch agrees to the terms first, as a user does at the first launch."""
+    from chattersyn.config import Settings
+    from chattersyn.ui import notices
 
     path = tmp_path / "settings.json"
     enable_overlay(path)
     settings = Settings(json.loads(path.read_text()))
-    assert settings.get(terms_window.AGREED_KEY) is True
+    assert settings.get(notices.AGREED_KEY) is True
 
 
 class _Chat(http.server.BaseHTTPRequestHandler):

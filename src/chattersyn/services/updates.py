@@ -1,9 +1,5 @@
-"""Update notice rules (update-notice capability). No Qt; the network call and the
-daily schedule live next to these rules.
-
-Versions are X.Y.Z or X.Y.ZrcN, with an optional leading "v"; a release candidate
-sorts before its final version. A stable build hears only about newer stable
-releases; a release-candidate build also hears about newer candidates.
+"""Update notice rules, no Qt. Versions are [v]X.Y.Z or X.Y.ZrcN (an rc sorts before its
+final); a stable build hears only about newer stable releases, an rc build about rcs too.
 """
 
 from __future__ import annotations

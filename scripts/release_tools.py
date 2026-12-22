@@ -1,31 +1,15 @@
 #!/usr/bin/env python3
-"""Release helpers for the /release and /release-notes skills.
+"""Release helpers for the /release and /release-notes skills. They read only public
+endpoints (no gh, no App Store Connect key); GitHub allows 60 unauthenticated calls an
+hour, so watch polls slowly. Set GITHUB_TOKEN to raise the cap.
 
 Usage::
 
     release_tools.py next-version [patch|minor|major]   # last stable v* tag, bumped
     release_tools.py next-prerelease [patch|minor|major]  # next vX.Y.ZrcN
     release_tools.py set-version X.Y.Z[rcN]             # pyproject [project].version
-    release_tools.py watch vX.Y.Z [--interval S] [--timeout S]
-    release_tools.py verify X.Y.Z
-
-``watch`` follows the GitHub Actions run of a pushed tag (build → release →
-apt-repo + homebrew, and the app-store job) until it finishes. It prints each job
-state change, with the app-store job's notices under its line, and exits 0 on
-success, 1 on failure, 3 on timeout. ``verify`` checks that the version actually
-landed everywhere users get it: the GitHub release assets (the versioned files, the
-macOS DMG among them, and ChatterSyn.dmg, its fixed-name copy) and its pre-release
-flag, the APT index and the Homebrew cask. It also reports the tag run's app-store
-job: its notices (TestFlight upload, App Store version, skips), and a failed job as
-a problem. It exits 0 when everything matches, and on a stable tag whose App Store
-version was prepared it ends with the reminder to press Submit for Review.
-Release candidates (``X.Y.ZrcN``) are published to APT as ``X.Y.Z~rcN`` (see
-build_deb.debian_version).
-
-Everything reads public endpoints, so no ``gh`` CLI and no App Store Connect key is
-needed. Unauthenticated GitHub API calls are capped at 60/hour, so ``watch`` polls
-slowly (default every 180 s, two calls per poll, plus one for the app-store job's
-notices when that job changes). Set GITHUB_TOKEN to raise the cap.
+    release_tools.py watch vX.Y.Z [--interval S] [--timeout S]  # exit 0 ok, 1 failed, 3 timeout
+    release_tools.py verify X.Y.Z  # release assets, APT, Homebrew and the App Store job
 """
 
 from __future__ import annotations
@@ -69,6 +53,7 @@ _PRERELEASE_RE = re.compile(r"v?(\d+\.\d+\.\d+)rc(\d+)")
 
 
 def parse_version(text: str) -> tuple[int, int, int]:
+    """(major, minor, patch) from X.Y.Z or vX.Y.Z."""
     match = _VERSION_RE.fullmatch(text.strip())
     if match is None:
         raise ValueError(f"not a version: {text!r} (expected X.Y.Z or vX.Y.Z)")
@@ -94,6 +79,7 @@ def latest_tag(tags: list[str]) -> str | None:
 
 
 def is_prerelease(version: str) -> bool:
+    """Whether a version is a release candidate (X.Y.ZrcN)."""
     return _PRERELEASE_RE.fullmatch(version.strip()) is not None
 
 
@@ -107,6 +93,7 @@ def next_prerelease(tags: list[str], part: str = "patch") -> str:
 
 
 def git_tags() -> list[str]:
+    """The repository's v* tags."""
     out = subprocess.run(["git", "tag", "--list", "v*"], cwd=ROOT, check=True,
                          capture_output=True, text=True).stdout
     return out.split()
@@ -128,6 +115,7 @@ def set_pyproject_version(pyproject: str, version: str) -> str:
 
 
 def http_get(url: str) -> bytes:
+    """GET a URL, with GITHUB_TOKEN if set."""
     headers = {"User-Agent": "chattersyn-release-tools", "Accept": "application/vnd.github+json"}
     token = os.environ.get("GITHUB_TOKEN")
     if token and url.startswith("https://api.github.com/"):
@@ -137,10 +125,12 @@ def http_get(url: str) -> bytes:
 
 
 def get_json(url: str):
+    """GET a URL as JSON."""
     return json.loads(http_get(url))
 
 
 def get_text(url: str) -> str:
+    """GET a URL as text."""
     return http_get(url).decode()
 
 
@@ -171,6 +161,7 @@ def job_lines(jobs: list[dict], notices: Sequence[str] = ()) -> list[str]:
 
 
 def app_store_job(jobs: list[dict]) -> dict | None:
+    """The app-store job among a run's jobs, or None."""
     return next((job for job in jobs if job.get("name") == APP_STORE_JOB), None)
 
 
@@ -197,6 +188,7 @@ def watch(tag: str, *, interval: float = 180, timeout: float = 4 * 3600,
           sleep: Callable[[float], None] = time.sleep,
           clock: Callable[[], float] = time.monotonic,
           out=print) -> int:
+    """Follow a tag's CI run until it ends; 0 success, 1 failure, 3 timeout."""
     deadline = clock() + timeout
     last: list[str] | None = None
     store_progress: tuple | None = None  # the app-store job when its notices were read
@@ -232,6 +224,7 @@ def watch(tag: str, *, interval: float = 180, timeout: float = 4 * 3600,
 
 
 def apt_version(packages: str) -> str | None:
+    """The chattersyn version in an APT Packages file, or None."""
     for stanza in packages.split("\n\n"):
         fields = dict(line.split(": ", 1) for line in stanza.splitlines() if ": " in line)
         if fields.get("Package") == "chattersyn":
@@ -240,6 +233,7 @@ def apt_version(packages: str) -> str | None:
 
 
 def cask_version(cask: str) -> str | None:
+    """The version in a Homebrew cask, or None."""
     match = re.search(r'^\s*version\s+"([^"]+)"', cask, re.M)
     return match[1] if match else None
 
@@ -343,6 +337,7 @@ def add_metainfo_release(path: Path, version: str, date: str) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Command-line entry point; returns the exit code."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
     nv = sub.add_parser("next-version")

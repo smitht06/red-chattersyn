@@ -1,27 +1,6 @@
-"""SendCoordinator: one Enter posts to both chats exactly once.
-
-Responsibilities (plan M3):
-- per-platform validation (Twitch 500 codepoints + IRC sanitizing;
-  YouTube 200 chars + URL ban)
-- dual-send truncate semantics: `truncate_mode` "highlight"/"silent"
-  truncates to the stricter limit (200) for BOTH platforms with a
-  "truncated" indicator; "block" refuses instead. Single-platform sends
-  use that platform's own limit.
-- validation failure on one platform offers "Send to Twitch only"
-  (SendResult.offer) — never silently drop a platform
-- per-platform bounded queues (20) with one worker each, preserving order
-- YouTube rateLimitExceeded retries with backoff (3/6/12 s); Twitch never
-  retries — Twitch silently drops instead of erroring, so the bucket is
-  the only protection
-- echo adoption: the YouTube insert-response id replaces the optimistic
-  message id and is registered so the reader's echo can be deduped
-  (note_echo); Twitch never echoes, and IRC gives the optimistic message
-  its real id from Twitch's USERSTATE answer
-
-The coordinator is UI-agnostic: it emits SendResult on bridge.send_result;
-MainWindow renders chips/system rows and shows the returned optimistic
-Messages immediately.
-"""
+"""SendCoordinator: one Enter posts to both chats exactly once. It checks each
+platform's limits (a dual send is cut to the stricter 200), offers "Send to Twitch
+only" instead of dropping a platform, and queues sends in order per platform."""
 
 from __future__ import annotations
 
@@ -34,7 +13,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from ..core.bus import bridge
+from ..core.async_tools import bridge
 from ..core.text import (
     TWITCH_MESSAGE_LIMIT,
     YOUTUBE_MESSAGE_LIMIT,
@@ -42,12 +21,11 @@ from ..core.text import (
     prepare_twitch_send,
     truncate_codepoints,
 )
-from ..models.message import Author, Message, MessageFlags, Platform, TextRun
+from ..models import Author, Message, MessageFlags, Platform, TextRun
 from .emojis import expand_shortcodes
-from .emotes.emote_registry import EmoteRegistry
-from .emotes.youtube_emoji import emote_runs, has_youtube_text, youtube_emote_text
+from .emotes.emote_registry import EmoteRegistry, emote_runs, has_youtube_text, youtube_emote_text
 from .twitch.irc import NotAuthenticated, NotConnected
-from .youtube.sender import YoutubeSendError
+from .youtube.api import YoutubeSendError
 
 log = logging.getLogger(__name__)
 
@@ -147,9 +125,8 @@ class SendCoordinator:
         self._inflight: dict[Platform, _Job | None] = {p: None for p in self._queues}
         self._requests: dict[str, _Request] = {}
         self._echo: dict[tuple[str, str], float] = {}  # (channel_id, id) -> expiry
-        # (channel_id, plain) -> (optimistic Message, expiry): the reader can
-        # echo our message before the insert response lands; matching on text
-        # lets note_echo adopt the server id early (see note_echo).
+        # (channel_id, text) -> (own row, expiry): the reader may echo a send before the
+        # insert answers, so note_echo matches on text.
         self._pending_echo: dict[tuple[str, str], tuple[Message, float]] = {}
         self._started = False
 
@@ -185,12 +162,9 @@ class SendCoordinator:
         reply_parent_id: str | None = None,
         reply_parent_login: str | None = None,
     ) -> dict[Platform, Message]:
-        """Validate + enqueue for every enabled platform.
-
-        Returns optimistic Messages keyed by platform — the UI shows them
-        immediately. Partial validation failure emits validation_failed with
-        an offer and sends nothing (the offer click calls send_offer).
-        """
+        """Check and queue `text` for every enabled platform; returns the own rows to show
+        at once, by platform. When one platform refuses it, nothing is sent and the
+        result offers the other one (send_offer)."""
         if not text.strip() or not (targets.twitch_enabled or targets.youtube_enabled):
             return {}
         # Picker/autocomplete emoji arrive as `:shortcode:`; both chats need
@@ -339,9 +313,8 @@ class SendCoordinator:
         key = (msg.channel_id, msg.id)
         expires = self._echo.pop(key, None)
         if expires is None:
-            # The reader may deliver the echo before the insert response
-            # lands: match on text and adopt the server id onto the
-            # optimistic message so the UI drops the duplicate.
+            # The echo may arrive before the insert answers: match on text and give the
+            # own row the server id, so the UI drops the duplicate.
             now = time.monotonic()
             for pending_key, (optimistic, deadline) in list(self._pending_echo.items()):
                 if deadline < now:
@@ -470,9 +443,7 @@ class SendCoordinator:
         """-> (error | None, prepared_text, truncated, action)."""
         if platform is Platform.TWITCH:
             body, action = prepare_twitch_send(text)
-            # Space out adjacent Twitch emote names so twitch.tv renders them
-            # (its parser only matches whole words) — before the limit, since
-            # the inserted spaces count against it.
+            # Space out glued Twitch emote names before the limit check: the spaces count.
             if self._emote_registry is not None:
                 body = self._emote_registry.space_twitch_emotes(body, channel=twitch_channel)
             limit = YOUTUBE_MESSAGE_LIMIT if dual else TWITCH_MESSAGE_LIMIT
@@ -534,11 +505,8 @@ class SendCoordinator:
         flags = MessageFlags.ACTION if action else MessageFlags.NONE
         if reply_parent_id:
             flags |= MessageFlags.REPLY
-        # Twitch never echoes our own PRIVMSG, so the optimistic row is the
-        # only render of a self-sent message — parse its emotes by name from
-        # the registry (no IRC tags exist for it), scoped to the channel the
-        # message was sent to. The YouTube copy already had its emotes
-        # removed (youtube_emote_text), so its row stays plain text.
+        # Twitch never echoes our PRIVMSG, so the own row is all there is: find its
+        # emotes by name in the channel it went to (it has no IRC tags).
         if platform is Platform.TWITCH and self._emote_registry is not None:
             runs = emote_runs(text, self._emote_registry, targets.twitch_channel)
         else:

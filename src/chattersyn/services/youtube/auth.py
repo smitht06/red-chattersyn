@@ -1,21 +1,6 @@
-"""YouTube OAuth: desktop installed-app flow on a loopback port.
-
-Uses google-auth-oauthlib's InstalledAppFlow but never its blocking
-run_local_server — we bind our own asyncio loopback server on an ephemeral
-port, set flow.redirect_uri to match, open the browser ourselves, then
-exchange the code with flow.fetch_token (in a worker thread).
-
-Scope youtube.force-ssl authorizes BOTH liveChatMessages.insert and
-liveChatMessages.list (verified against the discovery document), so a single
-scope covers read + send. REST live chat endpoints do NOT accept API keys.
-
-Google Cloud projects in "Testing" publishing status issue refresh tokens
-that expire after 7 days -> RefreshError (invalid_grant) means the user must
-re-consent; we clear the stored token and surface an auth_state event.
-
-The client is ChatterSyn's own built-in one unless the user loaded their own
-client_secrets.json (Settings → Accounts → Use Own Google Client…), which wins.
-"""
+"""YouTube sign-in: Google's installed-app flow on our own asyncio loopback server. One
+scope (youtube.force-ssl) covers reading and sending; a refused renewal clears the
+sign-in. The built-in client is used unless the user loaded their own, which wins."""
 
 from __future__ import annotations
 
@@ -29,8 +14,8 @@ import httpx
 from google.auth.exceptions import RefreshError
 from google.oauth2.credentials import Credentials
 
-from ...config.settings import Settings
-from ...core.bus import bridge
+from ...config import Settings
+from ...core.async_tools import bridge
 from ...edition import is_app_store
 
 log = logging.getLogger(__name__)
@@ -39,13 +24,9 @@ SCOPE = "https://www.googleapis.com/auth/youtube.force-ssl"
 CLIENT_SECRETS_KEY = "youtube_client_secrets"  # dict(installed: {...}) JSON
 TOKEN_KEY = "youtube_token"  # Credentials.to_json() blob
 
-# ChatterSyn's own Google OAuth client ("Desktop app" type, Google Cloud project
-# "ChatterSyn"), the counterpart of DEFAULT_TWITCH_CLIENT_ID. The client ID is
-# public: it's in every sign-in URL. The client secret is NOT in this repository
-# (GitHub push protection blocks it and Google says to keep it out of public
-# source): token requests go to ChatterSyn's sign-in relay, which adds the
-# secret. The relay is site/functions/api/google/token.js on Cloudflare Pages;
-# the secret is the chattersyn-site project's GOOGLE_CLIENT_SECRET.
+# ChatterSyn's own "Desktop app" Google client. The ID is public; the secret is never in
+# this repo: token requests go to the sign-in relay (site/functions/api/google/token.js),
+# which adds it.
 BUILTIN_CLIENT_ID = "449926753228-i28f73kahf4hv37vg3th7oep7fsn7l02.apps.googleusercontent.com"
 RELAY_TOKEN_URI = "https://chattersyn.redcyberdragon.net/api/google/token"
 # The relay replaces this; google-auth won't refresh without some secret.
@@ -195,10 +176,9 @@ class YouTubeAuth:
         self._secrets.delete(TOKEN_KEY)
 
     def clear_client_secrets(self) -> bool:
-        """Stop using the own client: delete it and the sign-in made with it, on this
-        computer only (nothing goes to Google). The built-in client, if this build has
-        one, is used from now on. True when the stored sign-in was the own client's
-        and went with it; a built-in sign-in stays."""
+        """Delete the own client and its sign-in on this computer only (nothing goes to
+        Google); the built-in client takes over. True when the stored sign-in was the
+        own client's and was deleted; a built-in sign-in stays."""
         own = self._own_client_secrets() or {}
         own_id = (own.get("installed") or own.get("web") or {}).get("client_id")
         blob = self._secrets.get(TOKEN_KEY)

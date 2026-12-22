@@ -1,12 +1,7 @@
-"""MessageDelegate: paints chat rows with cached QTextDocument layouts.
+"""MessageDelegate: paints chat rows from cached QTextDocument layouts.
 
-Each message gets one QTextDocument (cached per (message id, width)) with
-emote/badge images as native QTextImageFormat objects — the document's
-loadResource serves them lazily from the global ImageCache and rows repaint
-when images arrive (PySide6 6.12's registerHandler silently drops Python
-text-object handlers, so custom QTextObjectInterface objects never draw).
-Custom QTextFormat properties carry hit-test metadata (links, mentions,
-username span) so clicks are routed without inline HTML or a widget per row.
+Emotes and badges are QTextImageFormat images served from the ImageCache; custom
+format properties mark links, mentions and the name, so clicks need no widget per row.
 """
 
 from __future__ import annotations
@@ -31,11 +26,11 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QApplication, QStyle, QStyledItemDelegate
 
-from ..config.settings import Settings
+from ..config import Settings
 from ..core.image_cache import image_cache
-from ..models.message import Message, MessageFlags, Platform, TextRun
+from ..models import Message, MessageFlags, Platform, TextRun
 from . import theme
-from .platform_logos import platform_logo
+from .theme import platform_logo
 
 # -- custom format property ids ------------------------------------------------
 
@@ -46,7 +41,7 @@ BADGE = QTextFormat.Property.UserProperty + 6  # badge title (hover tooltip)
 
 BADGE_SIZE = 18  # Twitch badge art is 18x18 at 1x
 
-LOGO_SIZE = 16  # platform logo marking each row's source (platform_logos.py)
+LOGO_SIZE = 16  # the platform logo marking each row's source
 LOGO_GAP = 6
 ROW_MARGIN_X = 6
 ROW_MARGIN_Y = 3
@@ -93,14 +88,9 @@ def _placeholder_pixmap(alt: str) -> QPixmap:
 
 
 class _EmoteDocument(QTextDocument):
-    """QTextDocument that resolves emote/badge images from the ImageCache.
-
-    Emote images are inserted as QTextImageFormat objects named
-    ``emote://e/N`` where N indexes ``self.emotes``. PySide6 6.12's
-    registerHandler silently drops Python text-object handlers
-    (handlerForObject returns null and the layout never calls the
-    interface), so native image objects + loadResource are used instead.
-    """
+    """A QTextDocument whose images ``emote://e/N`` (N indexes ``self.emotes``) come from
+    the ImageCache. Native images, because PySide6 6.12's registerHandler silently
+    drops Python text-object handlers."""
 
     def __init__(self):
         super().__init__()
@@ -146,6 +136,7 @@ def format_timestamp(ts, fmt: str) -> str:
 
 
 class MessageDelegate(QStyledItemDelegate):
+    """Paints chat rows and answers what a point in a row is (link, name, emote)."""
     def __init__(self, settings: Settings, parent=None):
         super().__init__(parent)
         self._settings = settings
@@ -171,10 +162,12 @@ class MessageDelegate(QStyledItemDelegate):
     # -- cache management --------------------------------------------------------
 
     def clear_cache(self) -> None:
+        """Forget every cached row layout."""
         self._layouts.clear()
         self._url_index.clear()
 
     def invalidate_url(self, url: str) -> None:
+        """Forget the layouts that show the image at `url`, so they redraw with it."""
         ids = self._url_index.pop(url, set())
         if not ids:
             return

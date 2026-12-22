@@ -24,7 +24,6 @@ This repository uses grillspec phases (grill → spec → plan → execute); run
 - [gotcha] Leaked test MainWindows each keep an app-wide eventFilter; theme.apply then scales with leaks (suite hit 30 min). conftest's autouse fixture deletes them (twitch-dashboard-panel)
 - [gotcha] EventSub socket: subscribe within 10 s of welcome or Twitch closes it (4003); max 3 sockets per user+client id; on reconnect keep the old one until new welcome (twitch-eventsub-feed)
 - [gotcha] CI runs Qt offscreen on an 800x800 screen; restoreGeometry shrinks bigger windows, so GUI tests must fit it (run QT_QPA_PLATFORM=offscreen pytest) (ci-offscreen-tests)
-- [gotcha] Settings OK rebuilds TwitchService.helix (rebuild_helix) and closes the old one; long-lived code must read win._twitch.helix when needed, never keep it (twitch-eventsub-feed)
 - [gotcha] websockets connect() pings every 20 s by default; Twitch EventSub allows no inbound traffic but pongs (4001), so pass ping_interval=None (twitch-eventsub-feed)
 - [gotcha] YouTube videos.update part=snippet replaces the whole snippet: send title + categoryId and re-send description/tags or they are cleared; 50 units (youtube-dashboard-section)
 - [gotcha] grillspec archive merges requirement blocks only: a modified capability's Purpose/Terms never change, so put definitions a change needs in requirements (youtube-dashboard-section)
@@ -33,7 +32,6 @@ This repository uses grillspec phases (grill → spec → plan → execute); run
 - [constraint] Mac App Store build: no own update check (2.4.5(vii)); ship new features only as App Store updates, never behind a remote switch (2.3.1 hidden features) (mac-app-store)
 - [constraint] Mac App Store build: Ko-fi or any payment link only while the storefront is the United States (3.1.1(a)); App Store metadata never mentions Ko-fi (mac-app-store)
 - [gotcha] GitHub's public REST API returns Actions job steps and annotations but not job summaries: CI facts release_tools reads must be ::notice:: annotations (mac-app-store)
-- [gotcha] Under qasync a modal Qt dialog inside a task (exec(), QMessageBox statics, a slot error → sys.excepthook) wedges other tasks; use MainWindow._warn or show() (mac-app-store)
 - [gotcha] App Store sandbox: Qt bookmarks each picked file, opening it read-write, so pickers need files.user-selected.read-write; read them via QFile, not open() (mac-app-store)
 - [gotcha] Frozen builds: the bundled OpenSSL looks for CA certificates at the build machine's OPENSSLDIR; set SSL_CERT_FILE to certifi.where() at startup or TLS fails (mac-app-store)
 - [gotcha] Releases squash all local main commits and release.sh runs git add -A: keep keys/certificates outside the repo and work that must not ship on a branch (app-store-google-signin)
@@ -43,4 +41,7 @@ This repository uses grillspec phases (grill → spec → plan → execute); run
 - [constraint] Mac App Store build: App Review 1.2 needs the terms window, Ignore/block, Report and the support contact; keep all four in every App Store release (app-store-view-only-and-fixes)
 - [constraint] The App Store build's YouTube key comes only from the APPSTORE_YOUTUBE_API_KEY secret in the App Store job: never commit it or put it in other builds (app-store-view-only-and-fixes)
 - [docs] Twitch Helix/EventSub gotchas (follows, mod/VIP lists, offline channels, raids, rewards, broadcaster-only events): docs/grillspec/memory/twitch-api.md (app-store-view-only-and-fixes)
+- [convention] src comments: short, present-tense; no scenario IDs or release history in src (tests keep scenario IDs in their names) (readable-codebase)
+- [gotcha] Settings OK rebuilds TwitchService.helix (rebuild_helix) and closes the old one; long-lived code must read win.twitch.helix when needed, never keep it (twitch-eventsub-feed)
+- [gotcha] Under qasync a modal Qt dialog inside a task (exec(), QMessageBox statics, a slot error → sys.excepthook) wedges other tasks; use MainWindow.warn or show() (mac-app-store)
 <!-- grillspec:memory:end -->

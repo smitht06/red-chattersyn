@@ -1,11 +1,7 @@
-"""EmotePickerPopup: five-tab picker (Favourite, Subs, Channel, Global,
-Emojis) with a search box that hides the tabs while non-empty.
+"""EmotePickerPopup: Favourite, Subs, Channel, Global and Emojis tabs, and a search box.
 
-Clicking inserts (emote name / emoji `:shortcode:`). Favourites: Ctrl+click
-toggles, Ctrl+Shift+click toggles+inserts, right-click offers a checkable
-action; persisted as two names-only lists in the settings `favourites` key
-(emotes + emojis). Unresolved favourites render as plain names under a
-notice. Emoji rows group under category headers (Component last).
+A click inserts the emote name or the emoji's `:shortcode:`; Ctrl+click toggles a
+favourite (saved by name in the `favourites` setting), Ctrl+Shift+click also inserts.
 """
 
 from __future__ import annotations
@@ -21,12 +17,12 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from ..config.settings import Settings
+from ..config import Settings
 from ..core.image_cache import image_cache
-from ..models.emote import Emote
+from ..models import Emote
 from ..services.emojis import CATEGORY_ORDER, EmojiEntry, emoji_dataset
 from ..services.emotes.emote_registry import EmoteRegistry
-from .popup import BasePopup
+from .popups import BasePopup
 
 _SEARCH_CAP = 200
 
@@ -50,6 +46,7 @@ class _PickerList(QListWidget):
 
 
 class EmotePickerPopup(BasePopup):
+    """The emote picker: tabs of emotes and emoji, a search box and favourites."""
     insert_requested = Signal(str)  # text to insert at the input cursor
 
     def __init__(self, settings: Settings, registry: EmoteRegistry,

@@ -6,8 +6,8 @@ from PySide6.QtCore import QEvent, QPointF, QSettings, Qt
 from PySide6.QtGui import QColor, QMouseEvent
 from PySide6.QtWidgets import QAbstractButton, QApplication
 
-from chattersyn.config.settings import Settings
-from chattersyn.models.message import Author, Message, Platform, TextRun
+from chattersyn.config import Settings
+from chattersyn.models import Author, Message, Platform, TextRun
 from chattersyn.ui import theme
 from chattersyn.ui.input_widget import InputWidget
 from chattersyn.ui.main_window import MainWindow
@@ -61,7 +61,7 @@ async def test_every_symbol_button_has_a_name(qapp, tmp_path):
     win = MainWindow(Settings({"tabs": [{"twitch_channel": "chan"}]}), demo=True,
                      qsettings=QSettings(str(tmp_path / "qt.ini"), QSettings.Format.IniFormat))
     try:
-        for feed in list(win._feeds):
+        for feed in list(win.feeds):
             feed.stop()
         nameless = [
             (type(button).__name__, button.text(), button.toolTip())

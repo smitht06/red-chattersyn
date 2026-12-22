@@ -6,7 +6,7 @@
 <title>ChatterSyn chat</title>
 <!--
   ChatterSyn's OBS browser source. Served on 127.0.0.1 by the app
-  (services/overlay_server.py); settings arrive as `config` events, chat rows as
+  (services/overlay.py); settings arrive as `config` events, chat rows as
   `message` events, deletions/timeouts as `remove` events.
   Chat content is only ever inserted with textContent / element attributes —
   never parsed as HTML.
@@ -67,7 +67,7 @@
   const chat = document.getElementById("chat");
   const root = document.documentElement.style;
   const rows = new Map();  // message id -> {el, arrived}
-  // Defaults match Settings → Browser Sources (config/settings.py).
+  // Defaults match Settings → Browser Sources (config.py).
   let config = {
     font_family: "", font_size: 20, text_color: "#ffffff", background: "#00000000",
     background_fills_source: true, outline: true, show_platform_icons: true, show_badges: true, show_emotes: true,

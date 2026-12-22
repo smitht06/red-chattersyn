@@ -8,8 +8,8 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
-from chattersyn.config.settings import Settings
-from chattersyn.models.emote import Emote
+from chattersyn.config import Settings
+from chattersyn.models import Emote
 from chattersyn.services.emojis import EmojiEntry
 from chattersyn.services.emotes.emote_registry import EmoteRegistry
 from chattersyn.ui.emote_picker import TABS, EmotePickerPopup
@@ -44,12 +44,12 @@ def picker(qapp, monkeypatch, registry):
     return EmotePickerPopup(settings, reg)
 
 
-def _texts(popup):
+def _list_texts(popup):
     return [popup._list.item(i).text() for i in range(popup._list.count())]
 
 
 def _headers(popup):
-    return [t for i, t in enumerate(_texts(popup))
+    return [t for i, t in enumerate(_list_texts(popup))
             if not bool(popup._list.item(i).flags())]
 
 
@@ -84,12 +84,12 @@ def test_default_tab_emojis_for_youtube_only(qapp, monkeypatch, registry):
 
 
 def test_tab_scopes(picker):
-    assert "PogChamp" in _texts(picker)          # Subs default
-    assert "LULW" not in _texts(picker)
+    assert "PogChamp" in _list_texts(picker)          # Subs default
+    assert "LULW" not in _list_texts(picker)
     picker._tabs.setCurrentIndex(2)              # Channel
-    assert _texts(picker) == ["KEKW"]
+    assert _list_texts(picker) == ["KEKW"]
     picker._tabs.setCurrentIndex(3)              # Global
-    texts = _texts(picker)
+    texts = _list_texts(picker)
     assert "LULW" in texts and "widepepoHappy" in texts
 
 
@@ -104,15 +104,15 @@ def test_emojis_tab_category_headers(picker):
 def test_search_hides_tabs_and_filters(picker):
     picker._search.setText("kek")
     assert picker._tabs.isHidden()
-    assert _texts(picker) == ["KEKW"]
+    assert _list_texts(picker) == ["KEKW"]
     picker._search.setText("")
     assert not picker._tabs.isHidden()
-    assert "PogChamp" in _texts(picker)  # back to the current tab's scope
+    assert "PogChamp" in _list_texts(picker)  # back to the current tab's scope
 
 
 def test_search_matches_emoji_shortcodes(picker):
     picker._search.setText("joy")
-    assert any(":joy:" in text for text in _texts(picker))
+    assert any(":joy:" in text for text in _list_texts(picker))
 
 
 # -- click insertion ---------------------------------------------------------------------
@@ -198,7 +198,7 @@ def test_favourite_tab_resolves_registry_emotes(qapp, monkeypatch, registry):
     monkeypatch.setattr("chattersyn.ui.emote_picker.emoji_dataset", _dataset)
     popup = EmotePickerPopup(settings, reg, default_tab="Favourite")
     assert _headers(popup) == ["Favourite emotes", "Favourite emojis"]
-    texts = _texts(popup)
+    texts = _list_texts(popup)
     assert "kekw" in texts and any(":joy:" in t for t in texts)
 
 

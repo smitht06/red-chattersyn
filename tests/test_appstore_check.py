@@ -159,27 +159,18 @@ def test_profile_without_certificate(setup):
     assert "doesn't include the given Apple Distribution certificate" in failure
 
 
-def test_wrong_certificate_type(setup):
-    """MAS-43."""
-    setup["dist_cn"] = f"Developer ID Application: Red ({TEAM})"
+@pytest.mark.parametrize("key, kind", [("dist_cn", "Application"), ("installer_cn", "Installer")])
+def test_wrong_certificate_type(setup, key, kind):
+    """MAS-43: Developer ID certificates in place of the App Store ones are refused."""
+    setup[key] = f"Developer ID {kind}: Red ({TEAM})"
     code, output = setup["run"]()
     assert code == 1
     [failure] = _failures(output)
-    assert "Developer ID Application" in failure
-
-
-def test_installer_certificate_type(setup):
-    """MAS-43: the installer certificate must be a Mac Installer Distribution one."""
-    setup["installer_cn"] = f"Developer ID Installer: Red ({TEAM})"
-    code, output = setup["run"]()
-    assert code == 1
-    [failure] = _failures(output)
-    assert "Developer ID Installer" in failure
+    assert f"Developer ID {kind}" in failure
 
 
 def test_team_mismatch(setup):
-    """The certificates and the profile must belong to one team (spec: "the profile's
-    team differs")."""
+    """The certificates and the profile must belong to one team."""
     setup["installer_cn"] = "3rd Party Mac Developer Installer: Someone (OTHER98765)"
     setup["installer_team"] = "OTHER98765"
     code, output = setup["run"]()
@@ -316,8 +307,7 @@ def _devid_args(tmp_path):
 
 
 def test_developer_id_alone(monkeypatch, tmp_path):
-    """DMG-21: the certificate alone is checked (type, private key, expiry) without any App
-    Store file or App Store Connect."""
+    """DMG-21: the Developer ID certificate alone is checked without any App Store file."""
     _devid_p12(tmp_path / "developer-id.p12")
     code, lines, prompts = _check_devid(monkeypatch, _devid_args(tmp_path))
     assert code == 0, lines
@@ -366,8 +356,7 @@ def test_developer_id_without_private_key(monkeypatch, tmp_path):
 
 
 def test_some_app_store_files(monkeypatch, tmp_path):
-    """DMG-25: some App Store files but not all → the missing ones are named and nothing is
-    checked or asked."""
+    """DMG-25: some App Store files only: the missing ones are named, nothing is checked."""
     _devid_p12(tmp_path / "developer-id.p12")
     (tmp_path / "ChatterSyn.provisionprofile").write_bytes(b"signed profile")
     argv = [*_devid_args(tmp_path), "--profile", str(tmp_path / "ChatterSyn.provisionprofile")]
@@ -381,8 +370,7 @@ def test_some_app_store_files(monkeypatch, tmp_path):
 
 
 def test_nothing_to_check(monkeypatch, capsys):
-    """Neither the App Store files nor the Developer ID certificate: a usage error that says
-    what to give."""
+    """Nothing given: a usage error that says what to give."""
     with pytest.raises(SystemExit) as exit_info:
         _check_devid(monkeypatch, [])
     assert exit_info.value.code == 2
@@ -390,8 +378,7 @@ def test_nothing_to_check(monkeypatch, capsys):
 
 
 def test_app_store_and_developer_id(setup, tmp_path):
-    """DMG-21 with every App Store file: all of it is checked, the Developer ID password is
-    asked last, and its expiry date follows the App Store ones."""
+    """DMG-21: with every App Store file all is checked; the Developer ID password is asked last."""
     _devid_p12(tmp_path / "developer-id.p12")
     setup["extra_args"] = _devid_args(tmp_path)
     setup["extra_passwords"] = [DEVID_PASSWORD]

@@ -5,7 +5,7 @@ import datetime as dt
 
 import pytest
 
-from chattersyn.models.message import MessageFlags, Platform
+from chattersyn.models import MessageFlags, Platform
 from chattersyn.services.youtube import stream_list_pb2 as pb
 from chattersyn.services.youtube.mapper import PB2_TO_REST_TYPE, map_item, pb2_to_item
 

@@ -2,6 +2,8 @@
 
 import datetime as dt
 
+import pytest
+
 from chattersyn.services.youtube.resolver import ResolveState
 from chattersyn.services.youtube.schedule import WatchKind, next_check_at
 
@@ -19,34 +21,41 @@ def _next(kind=WatchKind.CHANNEL, state=ResolveState.OFFLINE, *, t=T,
     )
 
 
-def test_yqb6_recently_offline():
-    assert _next(offline_since=T - 10 * MIN) == T + 2 * MIN
+MINE, UPCOMING = WatchKind.MINE, ResolveState.UPCOMING
 
 
-def test_yqb7_offline_long():
-    assert _next(offline_since=T - 31 * MIN) == T + 5 * MIN
-
-
-def test_yqb8_upcoming_without_start_is_offline():
-    assert _next(state=ResolveState.UPCOMING, offline_since=T - 10 * MIN) == T + 2 * MIN
-    assert _next(state=ResolveState.UPCOMING, offline_since=T - 40 * MIN) == T + 5 * MIN
-
-
-def test_yqb9_stream_tab_offline_long():
-    got = _next(WatchKind.MINE, offline_since=T - 2 * 60 * MIN)
-    assert got == T + 120 * SEC
-
-
-def test_yqb10_scheduled_days_ahead():
-    assert _next(starts=[T + 2 * 24 * 60 * MIN]) == T + 15 * MIN
-
-
-def test_yqb11_close_to_start():
-    assert _next(starts=[T + 4 * MIN]) == T + 30 * SEC
-
-
-def test_yqb12_start_late():
-    assert _next(starts=[T - 10 * MIN]) == T + 30 * SEC
+@pytest.mark.parametrize("args, expected", [
+    pytest.param(dict(offline_since=T - 10 * MIN), T + 2 * MIN, id="YQB-6-recently-offline"),
+    pytest.param(dict(offline_since=T - 31 * MIN), T + 5 * MIN, id="YQB-7-offline-long"),
+    pytest.param(dict(state=UPCOMING, offline_since=T - 10 * MIN), T + 2 * MIN,
+                 id="YQB-8-upcoming-without-start-recent"),
+    pytest.param(dict(state=UPCOMING, offline_since=T - 40 * MIN), T + 5 * MIN,
+                 id="YQB-8-upcoming-without-start-long"),
+    pytest.param(dict(kind=MINE, offline_since=T - 120 * MIN), T + 120 * SEC,
+                 id="YQB-9-stream-tab-offline-long"),
+    pytest.param(dict(starts=[T + 2 * 24 * 60 * MIN]), T + 15 * MIN, id="YQB-10-days-ahead"),
+    pytest.param(dict(starts=[T + 4 * MIN]), T + 30 * SEC, id="YQB-11-close-to-start"),
+    pytest.param(dict(starts=[T - 10 * MIN]), T + 30 * SEC, id="YQB-12-start-late"),
+    pytest.param(dict(on_screen=False), T + 15 * MIN, id="YQB-14-15-not-on-screen"),
+    pytest.param(dict(kind=WatchKind.VIDEO, state=ResolveState.ENDED, on_screen=False),
+                 T + 15 * MIN, id="YQB-14-15-ended-video-not-on-screen"),
+    pytest.param(dict(starts=[T + 4 * MIN], on_screen=False), T + 15 * MIN,
+                 id="YQB-16-hidden-near-start"),
+    pytest.param(dict(kind=MINE, on_screen=False), T + 2 * MIN, id="YQB-19-stream-tab-hidden"),
+    pytest.param(dict(kind=MINE, starts=[T + 120 * MIN]), T + 2 * MIN,
+                 id="YQB-37-own-scheduled-two-hours"),
+    pytest.param(dict(kind=MINE, starts=[T + 4 * MIN]), T + 30 * SEC,
+                 id="YQB-38-own-close-to-start"),
+    pytest.param(dict(kind=MINE, starts=[T + 6 * MIN]), T + MIN, id="mine-clips-to-5-minute-mark"),
+    pytest.param(dict(kind=MINE, starts=[T - 16 * MIN]), T + 2 * MIN,
+                 id="mine-grace-ended-back-to-2-minutes"),
+    pytest.param(dict(state=ResolveState.NOT_FOUND), T + 15 * MIN, id="YQB-40-channel-not-found"),
+    pytest.param(dict(state=ResolveState.NOT_FOUND, on_screen=False), T + 15 * MIN,
+                 id="YQB-40-channel-not-found-hidden"),
+    pytest.param(dict(starts=[T + 12 * MIN]), T + 7 * MIN, id="YQB-53-5-minute-mark-not-missed"),
+])
+def test_next_check(args, expected):
+    assert _next(**args) == expected
 
 
 def test_yqb13_never_starts():
@@ -59,19 +68,6 @@ def test_yqb13_never_starts():
     assert _next(t=t2, offline_since=t2 - 60 * MIN, starts=[s]) == t2 + 2 * MIN
 
 
-def test_yqb14_15_not_on_screen():
-    assert _next(on_screen=False) == T + 15 * MIN
-    assert _next(WatchKind.VIDEO, ResolveState.ENDED, on_screen=False) == T + 15 * MIN
-
-
-def test_yqb16_hidden_near_start():
-    assert _next(starts=[T + 4 * MIN], on_screen=False) == T + 15 * MIN
-
-
-def test_yqb19_stream_tab_hidden():
-    assert _next(WatchKind.MINE, on_screen=False) == T + 2 * MIN
-
-
 def test_yqb36_several_starts():
     got = _next(starts=[T + 2 * 24 * 60 * MIN, T + 180 * MIN])
     assert got == T + 15 * MIN
@@ -79,28 +75,6 @@ def test_yqb36_several_starts():
     t = T + 175 * MIN
     got = _next(t=t, offline_since=T, starts=[T + 2 * 24 * 60 * MIN, T + 180 * MIN])
     assert got == T + 175 * MIN + 30 * SEC
-
-
-def test_yqb37_own_scheduled_two_hours():
-    assert _next(WatchKind.MINE, starts=[T + 120 * MIN]) == T + 2 * MIN
-
-
-def test_yqb38_own_close_to_start():
-    assert _next(WatchKind.MINE, starts=[T + 4 * MIN]) == T + 30 * SEC
-
-
-def test_mine_clips_to_five_minute_mark():
-    s = T + 6 * MIN
-    assert _next(WatchKind.MINE, starts=[s]) == s - 5 * MIN
-
-
-def test_mine_grace_ended_back_to_two_minutes():
-    assert _next(WatchKind.MINE, starts=[T - 16 * MIN]) == T + 2 * MIN
-
-
-def test_yqb40_channel_not_found():
-    assert _next(state=ResolveState.NOT_FOUND) == T + 15 * MIN
-    assert _next(state=ResolveState.NOT_FOUND, on_screen=False) == T + 15 * MIN
 
 
 def test_yqb52_stale_start_ignored():
@@ -111,8 +85,3 @@ def test_yqb52_stale_start_ignored():
     got = _next(t=t, offline_since=T - 2 * 24 * 60 * MIN,
                 starts=[T - 2 * 24 * 60 * MIN, T + 180 * MIN])
     assert got == t + 30 * SEC
-
-
-def test_yqb53_five_minute_mark_not_missed():
-    s = T + 12 * MIN
-    assert _next(starts=[s]) == s - 5 * MIN

@@ -478,8 +478,7 @@ def push(fake, kit, api_key):
 
 
 def test_key_options_read_the_listing(fake, push):
-    """ALP-1: the key file, key ID and issuer ID given as for the setup checker sign the
-    requests, and the run shows its preview."""
+    """ALP-1: the key file, key ID and issuer ID sign the requests, and the run shows its preview."""
     code, lines = push()
     assert code == 0
     token = fake.requests[0].headers["Authorization"].removeprefix("Bearer ")
@@ -506,8 +505,7 @@ def test_up_to_date(fake, kit, push):
 
 
 def test_text_compared_without_line_end_noise(fake, kit, push):
-    """App Store Connect may hand the description back with Windows line ends and without
-    the kit's trailing newline: still up to date."""
+    """A description handed back with Windows line ends or no final newline is still up to date."""
     fill_from_kit(fake, kit)
     raw = _listing(kit)["description"]
     assert raw.endswith("\n")
@@ -612,8 +610,7 @@ def test_notes_need_the_placeholder(kit):
 
 
 def test_kit_without_screenshots_stops(fake, kit, push):
-    """A kit with no PNG screenshots (a re-shoot saved as JPEG, say) stops before App
-    Store Connect is asked anything, instead of emptying the Mac set."""
+    """A kit with no PNG screenshots stops before asking App Store Connect, not emptying the set."""
     fill_from_kit(fake, kit)
     for path in (kit / "screenshots").glob("*.png"):
         path.rename(path.with_suffix(".jpg"))
@@ -755,8 +752,7 @@ def _created_review(fake) -> dict:
 
 
 def test_sign_in_required(fake, kit, push):
-    """ALP-20: no review details yet (HTTP 404): the account creates them, Sign-in
-    required on."""
+    """ALP-20: no review details yet (HTTP 404): the account creates them, Sign-in required on."""
     fill_from_kit(fake, kit)
     code, lines = push("--apply", answers=("chattersyn_review", "pw-123"))
     assert (code, lines) == (0, ["Twitch review account user name: will change",
@@ -842,8 +838,7 @@ def test_notes_kept_without_the_link(fake, kit, push):
     ("", "", "", "", "", "", ""),
 ], ids=["no answers", "empty link"])
 def test_changed_notes_need_the_link(fake, kit, push, answers):
-    """ALP-21: review-notes.md changed since App Store Connect got the notes: without the
-    link the run can't write them, and says so instead of up to date."""
+    """ALP-21: changed review notes without the link: the run says it can't write them."""
     fill_from_kit(fake, kit)
     fake.add_review(notes=_filled_notes(kit))
     notes = kit / "review-notes.md"
@@ -854,9 +849,7 @@ def test_changed_notes_need_the_link(fake, kit, push, answers):
 
 
 def test_notes_compared_without_the_answers(fake, kit, push):
-    """Without the answers, App Store Connect's notes still match the kit's whatever an
-    earlier run put where the placeholders are, Windows line ends too; a line more
-    doesn't."""
+    """Without the answers, the notes match whatever fills the placeholders; one more line doesn't."""
     fill_from_kit(fake, kit)
     fake.add_review(notes=_filled_notes(kit).replace("\n", "\r\n"))
     assert push() == (0, [UP_TO_DATE])
@@ -903,8 +896,7 @@ def test_changed_screenshot_replaces_the_set(fake, kit, push):
 
 
 def test_interrupted_replacement(fake, kit, push):
-    """ALP-17: a run stopped mid-replacement left one finished shot and one never
-    uploaded; the next run replaces the set again."""
+    """ALP-17: a replacement stopped halfway is replaced again by the next run."""
     fill_from_kit(fake, kit, screenshots=False)
     fake.add_screenshot_set([("1-chat.png", _md5(kit / "screenshots" / "1-chat.png"), "COMPLETE"),
                              ("2-dashboard.png", None, "AWAITING_UPLOAD")])
@@ -915,8 +907,7 @@ def test_interrupted_replacement(fake, kit, push):
 
 
 def test_no_set_creates_one(fake, kit, push):
-    """ALP-16: without a Mac screenshot set, the push makes one for the English (U.S.)
-    version localization."""
+    """ALP-16: without a Mac screenshot set, the push makes one for the en-US localization."""
     fill_from_kit(fake, kit, screenshots=False)
     assert push("--apply") == (0, [*UPLOADING, REPLACED, "Wrote 1 change."])
     created = next(request for request in fake.writes() if request.url.path == "/v1/appScreenshotSets")
@@ -927,8 +918,7 @@ def test_no_set_creates_one(fake, kit, push):
 
 
 def test_processing_failure_stops(fake, kit, push):
-    """A screenshot Apple fails to process is a refusal (ALP-18): the file and Apple's
-    error, and a non-zero exit."""
+    """ALP-18: a screenshot Apple fails to process names the file and error, exit non-zero."""
     fill_from_kit(fake, kit, screenshots=False)
     fake.processing_failures["2-dashboard.png"] = ("IMAGE_INCORRECT_DIMENSIONS", "The screenshot is 100×100.")
     code, lines = push("--apply")
@@ -949,8 +939,7 @@ def test_still_processing_is_reported(fake, kit, push):
 
 
 def test_reordered_screenshots_are_replaced(fake, kit, push):
-    """ALP-16: the same files in another order differ too (the kit's name order is the
-    upload order)."""
+    """ALP-16: the same files in another order differ too (name order is upload order)."""
     fill_from_kit(fake, kit, screenshots=False)
     fake.add_screenshot_set([(name, _md5(kit / "screenshots" / name), "COMPLETE")
                              for name in ("3-tabs.png", "1-chat.png", "2-dashboard.png")])

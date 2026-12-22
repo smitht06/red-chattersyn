@@ -5,6 +5,7 @@ import logging
 import random
 
 import httpx
+import pytest
 from PySide6.QtCore import QTimeZone
 
 from chattersyn.services.youtube import quota as quota_mod
@@ -75,18 +76,13 @@ def test_missing_tz_database_falls_back_to_utc_minus_8(monkeypatch, caplog):
     assert len(warnings) == 1  # logged once, not per call
 
 
-def test_local_midnight_is_not_reset():
+@pytest.mark.parametrize("hour_minute, used", [pytest.param((7, 59), 5, id="local-midnight"),
+                                               pytest.param((8, 0), 0, id="pacific-midnight")])
+def test_reset_at_pacific_midnight(hour_minute, used):
     tracker, clock = _tracker()
     tracker.charge(5)
-    clock.t = dt.datetime(2026, 11, 10, 7, 59, tzinfo=UTC)
-    assert tracker.used == 5
-
-
-def test_pacific_midnight_resets():
-    tracker, clock = _tracker()
-    tracker.charge(5)
-    clock.t = dt.datetime(2026, 11, 10, 8, 0, tzinfo=UTC)
-    assert tracker.used == 0
+    clock.t = dt.datetime(2026, 11, 10, *hour_minute, tzinfo=UTC)
+    assert tracker.used == used
 
 
 def test_resume_between_0001_and_0010_pt():
@@ -138,9 +134,7 @@ def test_on_exhausted_fires_once_per_reset():
 
 
 def test_clear_resets_the_pool():
-    """GSI-28: a sign-in with another Google client ends the shared pool's run-out:
-    clear() puts that pool's estimate back to 0 and makes it usable again, leaves the
-    other pool alone, and the pool's next run-out is announced again."""
+    """GSI-28: clear() resets only that pool to 0, usable, and its next run-out is announced."""
     tracker, _ = _tracker()
     seen = []
     tracker.on_exhausted = lambda pool, at: seen.append(pool)

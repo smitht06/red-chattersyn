@@ -1,27 +1,6 @@
-"""Highlight/mention matching at message ingress (Chatterino parity).
-
-HighlightController subscribes bridge.message ahead of the UI router, so the
-HIGHLIGHTED flag is set before a row is first painted. Match sources, in
-precedence order:
-
-1. **mention** — the message text contains my login or display name (Twitch
-   identity; YouTube messages are checked against the same names), only when
-   `notifications.mentions` is on. Own messages and system rows are excluded;
-   a mention uses the global `highlight_color` and `notifications.sound`.
-2. **highlight entries** from settings `highlights` —
-   {text, regex, case_sensitive, color, alert, sound}; the first matching
-   entry wins. Entries also match system rows (Chatterino does).
-
-A hit sets MessageFlags.HIGHLIGHTED, records the colour in
-msg.extra["highlight_color"] (the delegate prefers it over the global
-`highlight_color`), appends the message to the bounded mention store behind
-the /mentions popup, and emits `highlighted`. Sound plays through one shared
-QSoundEffect with a cooldown so a burst doesn't stack pings; `alert` flashes
-the dock/taskbar icon via QApplication.alert (only when the window is not
-active).
-
-The matcher itself is UI-agnostic and pure — tests cover it directly.
-"""
+"""Mentions and highlights, checked before a row is first painted: a mention of the
+account's names wins, then the first matching highlight entry. A hit flags the row,
+stores it for /mentions, and may play a sound or flash the dock icon."""
 
 from __future__ import annotations
 
@@ -36,9 +15,9 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QUrl, Signal
 from PySide6.QtWidgets import QApplication
 
-from ..config.settings import Settings
-from ..core.bus import bridge
-from ..models.message import Author, Message, MessageFlags
+from ..config import Settings
+from ..core.async_tools import bridge
+from ..models import Author, Message, MessageFlags
 
 log = logging.getLogger(__name__)
 

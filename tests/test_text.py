@@ -1,5 +1,7 @@
 """Text utilities: UTF-16 index math, emotes tag parsing, URL detection."""
 
+import pytest
+
 from chattersyn.core.text import (
     contains_url,
     emote_tokens,
@@ -27,29 +29,16 @@ def test_utf16_range_astral():
     assert utf16_range_to_py(s, 3, 4) == (2, 3)  # 'b'
 
 
-def test_parse_emotes_tag_ascii():
-    text = "hi Kappa there"
-    assert parse_emotes_tag(text, "25:3-7") == [("25", 3, 8)]
-
-
-def test_parse_emotes_tag_action():
-    text = "\x01ACTION waves Kappa\x01"
-    # Tag units are relative to the FULL message (incl. the 8-unit ACTION
-    # prefix): "waves " = units 8-13, so Kappa is at units 14-18 inclusive,
-    # i.e. Python indices [14, 19) into the full text.
-    assert parse_emotes_tag(text, "25:14-18") == [("25", 14, 19)]
-
-
-def test_parse_emotes_tag_astral():
-    text = "😀 Kappa"
-    # units: 😀=0..1, space=2, Kappa=3..7 inclusive
-    assert parse_emotes_tag(text, "25:3-7") == [("25", 2, 7)]
-
-
-def test_parse_emotes_tag_multiple():
-    text = "LUL and Kappa"
-    result = parse_emotes_tag(text, "1:0-2/2:8-12")
-    assert result == [("1", 0, 3), ("2", 8, 13)]
+@pytest.mark.parametrize("text, tag, spans", [
+    pytest.param("hi Kappa there", "25:3-7", [("25", 3, 8)], id="ascii"),
+    # tag units count the 8-unit ACTION prefix too: Kappa is units 14-18
+    pytest.param("\x01ACTION waves Kappa\x01", "25:14-18", [("25", 14, 19)], id="action"),
+    # 😀 is two UTF-16 units, so Kappa's units 3-7 are Python indices 2-7
+    pytest.param("😀 Kappa", "25:3-7", [("25", 2, 7)], id="astral"),
+    pytest.param("LUL and Kappa", "1:0-2/2:8-12", [("1", 0, 3), ("2", 8, 13)], id="multiple"),
+])
+def test_parse_emotes_tag(text, tag, spans):
+    assert parse_emotes_tag(text, tag) == spans
 
 
 def test_truncate_codepoints():

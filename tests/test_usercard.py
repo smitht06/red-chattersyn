@@ -1,13 +1,15 @@
 """UsercardPopup: rows, recent-message filter, moderation buttons, profile link."""
 
 import datetime as dt
+from functools import partial
 
 import pytest
+from fakes import make_message
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QLabel
 
-from chattersyn.config.settings import Settings
-from chattersyn.models.message import Author, Message, Platform
+from chattersyn.config import Settings
+from chattersyn.models import Platform
 from chattersyn.ui.usercard import (
     UsercardPopup,
     UsercardTarget,
@@ -15,16 +17,7 @@ from chattersyn.ui.usercard import (
     recent_messages_for,
 )
 
-
-def _msg(text, msg_id, name="Bob", login="bob", platform=Platform.TWITCH,
-         system=False):
-    if system:
-        return Message.system(platform, "forsen", text, id=msg_id)
-    return Message(
-        id=msg_id, platform=platform, channel_id="forsen",
-        ts=dt.datetime(2026, 10, 16, 9, 5, 7),
-        author=Author(name=name, login=login), plain=text,
-    )
+_msg = partial(make_message, name="Bob")
 
 
 def _target(**overrides):
@@ -39,17 +32,17 @@ def _target(**overrides):
 
 def test_recent_matches_login_case_insensitive():
     msgs = [
-        _msg("hi", "m1", login="Bob"),
-        _msg("hello", "m2", login="bob2"),
-        _msg("system", "m3", system=True),
-        _msg("bob subscribed at tier 1!", "m4", system=True),
+        _msg("hi", msg_id="m1", login="Bob"),
+        _msg("hello", msg_id="m2", login="bob2"),
+        _msg("system", msg_id="m3", system=True),
+        _msg("bob subscribed at tier 1!", msg_id="m4", system=True),
     ]
     found = [m.id for m in recent_messages_for(msgs, "BOB")]
     assert found == ["m1", "m4"]  # own messages + system rows naming them
 
 
 def test_recent_excludes_other_users_and_plain_systems():
-    msgs = [_msg("hi", "m1", login="alice"), _msg("system", "m2", system=True)]
+    msgs = [_msg("hi", msg_id="m1", login="alice"), _msg("system", msg_id="m2", system=True)]
     assert recent_messages_for(msgs, "bob") == []
 
 
@@ -106,8 +99,7 @@ def test_followage_label_names_the_channel(popup):
 
 
 def test_long_channel_name_is_not_cut_off(qapp, popup):
-    """A 25-character login (Twitch's maximum) still shows the whole label,
-    also at the larger macOS system font (13 pt)."""
+    """A 25-character login shows its whole label, also at macOS's 13 pt font."""
     font = popup._followage_key.font()
     font.setPointSizeF(13)
     popup._followage_key.setFont(font)
@@ -200,7 +192,7 @@ def test_youtube_mod_strip_is_fixed_set(qapp):
     popup = UsercardPopup(Settings({}), _target(platform=Platform.YOUTUBE), [],
                           self_is_mod=True)
     labels = {button.text() for button in popup._mod_buttons}
-    # YouTube: server ban + local delete + fixed 300s timeout (docs/m4.md).
+    # YouTube: server ban, local delete and a fixed 300 s timeout.
     assert labels == {"Ban", "Unban", "Timeout 5m", "Delete"}
 
 
@@ -230,7 +222,7 @@ def test_invalid_custom_actions_skipped(qapp):
 
 
 def test_recent_initial_and_count(qapp):
-    entries = [("tag", _msg("hi", "m1")), ("tag", _msg("there", "m2"))]
+    entries = [("tag", _msg("hi", msg_id="m1")), ("tag", _msg("there", msg_id="m2"))]
     popup = UsercardPopup(Settings({}), _target(), entries)
     assert popup._recent.model().rowCount() == 2
     assert popup._recent_label.text() == "Recent messages (2)"
@@ -243,14 +235,13 @@ def test_recent_empty_state(popup):
 
 def test_append_recent_grows_live(qapp):
     popup = UsercardPopup(Settings({}), _target(), [])
-    popup.append_recent(("tag", _msg("fresh", "m9")))
+    popup.append_recent(("tag", _msg("fresh", msg_id="m9")))
     assert popup._recent.model().rowCount() == 1
     assert popup._recent_label.text() == "Recent messages (1)"
 
 
 def test_mod_buttons_have_room_for_their_labels(qapp):
-    """Regression: every action used to share one row of a 320px card and
-    the labels were clipped ("Bar", "nba"). Each button must fit its text."""
+    """Each moderation button fits its label."""
     popup = UsercardPopup(
         Settings({}), _target(), [], self_is_mod=True,
         custom_actions=[{"name": "Permaban", "template": "/ban {user.name}"},
@@ -309,8 +300,7 @@ def _button(popup, *texts):
 
 
 def test_ignore_button_toggles_and_signals(qapp):
-    """AVF-1/AVF-2: "Ignore" asks to ignore and then reads "Unignore"; pressed again it
-    asks to unignore."""
+    """AVF-1/AVF-2: "Ignore" asks to ignore and reads "Unignore"; again, it asks to unignore."""
     popup = UsercardPopup(Settings({}), _target(), [])
     asked = []
     popup.ignore_toggled.connect(asked.append)
@@ -328,8 +318,7 @@ def test_card_of_ignored_person_says_unignore(qapp):
 
 
 def test_ignore_waits_for_the_account_id(qapp):
-    """Ignores go by account id: a card opened from an @mention has none until the
-    Twitch lookup answers."""
+    """An @mention card can Ignore only once the Twitch lookup gives the account id."""
     popup = UsercardPopup(Settings({}), _target(user_id=""), [])
     assert not _button(popup, "Ignore").isEnabled()
     popup.set_user_id("123")

@@ -1,17 +1,13 @@
-"""Regenerate src/chattersyn/assets/emoji.json from the `emoji` package.
+"""Regenerate the bundled src/chattersyn/assets/emoji.json from the `emoji` package, so
+the app doesn't need it at runtime. Categories come from Unicode block ranges; skin tones
+sort last, as in Chatterino's picker.
 
-The dataset is BUNDLED (committed as emoji.json) so the app has zero runtime
-dependency on the `emoji` package; this script exists to refresh it:
-
-    uv run python scripts/gen_emoji_data.py
-
-Categories are approximated from Unicode block ranges (CLDR categories aren't
-in the package); the "Component" category (skin tones) is sorted last, as in
-Chatterino's emote picker.
+Usage: uv run python scripts/gen_emoji_data.py
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 
@@ -21,6 +17,7 @@ OUT = Path(__file__).resolve().parent.parent / "src/chattersyn/assets/emoji.json
 
 
 def category_of(char: str) -> str:
+    """The picker category of an emoji, from its Unicode block."""
     cp = next((ord(c) for c in char if not 0xFE00 <= ord(c) <= 0xFE0F), ord(char[0]))
     if 0x1F3FB <= cp <= 0x1F3FF:
         return "Component"
@@ -47,6 +44,9 @@ def category_of(char: str) -> str:
 
 
 def main() -> None:
+    """Command-line entry point."""
+    argparse.ArgumentParser(description=__doc__,
+                            formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     # EMOJI_DATA is keyed by CHARACTER; values carry the ":shortcode:" in "en"
     # and a status (1 fully-qualified, 2 minimally-qualified, 4 component).
     by_char: dict[str, list] = {}

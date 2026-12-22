@@ -1,13 +1,10 @@
-"""Regenerate stream_list_pb2{,_grpc}.py from proto/stream_list.proto.
+"""Regenerate stream_list_pb2{,_grpc}.py from proto/stream_list.proto (copied from
+YouTube's streamList docs page); the _grpc file's import is made relative.
 
 Usage: uv run python scripts/codegen_proto.py
-
-The proto comes from https://developers.google.com/youtube/v3/live/streaming-live-chat
-(embedded in the docs page; not in any googleapis repo). grpc_tools.protoc emits
-`import stream_list_pb2` in the _grpc file; since the generated pair lives in a
-package, we patch it to a relative import.
 """
 
+import argparse
 import sys
 from pathlib import Path
 
@@ -24,6 +21,9 @@ sys.path.insert(0, str(PROTO_DIR))
 
 
 def main() -> None:
+    """Command-line entry point."""
+    argparse.ArgumentParser(description=__doc__,
+                            formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     rc = protoc.main([
         "grpc_tools.protoc",
         f"-I{PROTO_DIR}",

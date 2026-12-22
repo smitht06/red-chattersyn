@@ -1,13 +1,6 @@
-"""Per-channel chat logging: one file per channel per day under logs/.
-
-Subscribes bridge.message; every line is best-effort — a full queue or a
-broken file must never take the app down. Lines are buffered and flushed
-every _FLUSH_INTERVAL seconds, so a crash loses at most that window.
-
-File layout (Chatterino-style): <logs_root>/<channel_key>/<YYYY-MM-DD>.log
-where channel_key is twitch-<channel> or youtube-<video_id> (the video id is
-stable across streams; a live_chat_id is not).
-"""
+"""Chat logs: <logs_root>/<twitch-channel or youtube-video_id>/<YYYY-MM-DD>.log. Lines
+are buffered and flushed every few seconds; a full queue or a broken file never takes
+the app down."""
 
 from __future__ import annotations
 
@@ -21,10 +14,9 @@ from pathlib import Path
 from typing import TextIO
 
 from .. import edition
-from ..config.paths import config_dir
-from ..config.settings import Settings
-from ..core.bus import bridge
-from ..models.message import Message, Platform
+from ..config import Settings, config_dir
+from ..core.async_tools import bridge
+from ..models import Message, Platform
 
 log = logging.getLogger(__name__)
 
@@ -69,10 +61,8 @@ _path_notice_logged = False
 
 
 def logs_root(settings: Settings) -> Path:
-    """The chat log folder: Settings' logging.path, else config_dir()/logs.
-
-    The App Store build always uses config_dir()/logs, inside its sandbox
-    container, and says once per launch that a set logging.path is ignored."""
+    """The chat log folder: Settings' logging.path, else config_dir()/logs. The App Store
+    build always uses config_dir()/logs and says once per launch that the path is ignored."""
     global _path_notice_logged
     configured = str(settings.get("logging.path", "") or "").strip()
     if edition.is_app_store():
@@ -143,10 +133,9 @@ class ChatLogger:
             self._close_files()
 
     def flush_now(self) -> None:
-        """Write every queued line and close the files, at once and from any thread:
-        the quit watchdog calls it just before ending the process, while the event
-        loop may be stuck (AVF-91). Each queued line is taken once, so nothing is
-        written twice, and a second call finds nothing left to do."""
+        """Write every queued line and close the files, from any thread: the quit watchdog
+        calls it while the event loop may be stuck. Each line is taken once, so a second
+        call writes nothing."""
         with self._lock:
             while True:
                 try:

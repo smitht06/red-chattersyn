@@ -1,19 +1,6 @@
-"""Dev-environment self-heal: clear macOS UF_HIDDEN on the venv's .pth files
-and Qt plugin directories.
-
-The sandboxed shell marks files it creates as hidden, and re-applies the flag
-when those files are touched. Consequences:
-- Python 3.13 skips hidden .pth files (breaks the editable install).
-- Qt's QDir skips hidden plugin dylibs (breaks QFactoryLoader -> "Could not
-  find the Qt platform plugin", and the imageformats plugin fails to load on
-  first decode — QImageReader then reports canRead=False for webp etc.).
-
-Because the flag can come back between process start and the *lazy* first
-image decode, ImageCache heals again right before decoding — but only after a
-dev launcher opted in (scripts/_venv_fix.py calls enable_lazy_heal()).
-Installed and frozen builds never run it: under `uv tool install` on macOS it
-would spawn a chflags subprocess for every image.
-"""
+"""Dev-only fix: clear macOS UF_HIDDEN on the venv's .pth files and Qt plugins, which a
+sandboxed shell hides (Python then skips the .pth, Qt the plugins). Runs only after a dev
+launcher calls enable_lazy_heal(); installed builds never do."""
 
 import glob
 import os

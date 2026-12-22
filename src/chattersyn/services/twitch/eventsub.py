@@ -1,8 +1,6 @@
-"""Twitch EventSub: follows, channel-point redemptions (custom and automatic,
-Power-ups included) and hype trains, the events Twitch chat never reports.
-
-This module maps EventSub notifications to chat rows (Qt-free); the WebSocket
-client lives further down."""
+"""Twitch EventSub, for what chat never reports (follows, channel-point redemptions
+including Power-ups, hype trains): notifications mapped to chat rows (no Qt), and the
+WebSocket client."""
 
 from __future__ import annotations
 
@@ -19,8 +17,8 @@ from typing import Any
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
-from chattersyn.core.tasks import spawn
-from chattersyn.models.message import Author, Message, MessageFlags, Platform, TextRun
+from chattersyn.core.async_tools import spawn
+from chattersyn.models import Author, Message, MessageFlags, Platform, TextRun
 from chattersyn.services.twitch import auth
 from chattersyn.services.twitch.helix import HelixError
 
@@ -193,19 +191,9 @@ class Failure:
 
 
 class EventSubClient:
-    """One EventSub WebSocket session for every wanted channel.
-
-    `set_wanted({login: kinds})` says what to receive; the client keeps Twitch's
-    subscriptions in line with it on the live session, connects only while
-    something is wanted (Twitch closes a session without subscriptions after
-    10 s), follows Twitch's server moves (session_reconnect), and after a lost
-    connection or a refused subscription tries again 5 s later, doubling up to
-    5 minutes. Rows go to `on_message`; `on_status(channel, Failure | None)`
-    reports what can't be received, once per channel per pass (None: that
-    channel's events arrive again, or it is no longer watched).
-
-    `helix` is a getter: the app rebuilds its Helix client (Settings → OK) and
-    may only have one after a late start."""
+    """One EventSub session for every channel `set_wanted` names. It connects only while
+    something is wanted (Twitch closes an idle session after 10 s), retries from 5 s up to
+    5 minutes, and reports per channel through `on_status`. `helix` is a getter."""
 
     def __init__(self, helix: Callable[[], Any], user_id: str,
                  on_message: Callable[[Message], None],
@@ -290,7 +278,7 @@ class EventSubClient:
             self._unused_close = False
             try:
                 # Twitch allows pongs only; close_timeout=0: stopping a socket Twitch
-                # no longer answers drops it at once (AVF-98).
+                # no longer answers drops it at once.
                 ws = await connect(self._ws_url, ping_interval=None, close_timeout=0)
                 healthy = await self._serve(ws)
             except asyncio.CancelledError:
@@ -393,7 +381,7 @@ class EventSubClient:
 
     def _reset_session(self) -> None:
         self._session_id = None
-        self._sync_attempt = 0  # a new session's retries start at 5 s again (AVF-99)
+        self._sync_attempt = 0  # a new session's retries start at 5 s again
         self._session_ok = False
         self._subs.clear()
         for task in (self._sync_task, self._retry_task):
@@ -431,10 +419,8 @@ class EventSubClient:
             self._on_message(msg)
 
     def _revoked(self, subscription: dict) -> None:
-        """Twitch ended a subscription: drop its whole kind (the sibling type too,
-        or a later try would be refused as a duplicate) and show the reason. Not
-        retried on this session: user_removed, authorization_revoked and
-        version_removed don't change by trying again."""
+        """Twitch ended a subscription: drop its whole kind (the sibling type too, or a
+        retry is a duplicate) and show why. Not retried: trying again changes nothing."""
         sub_id = subscription.get("id", "")
         for (channel, kind), ids in list(self._subs.items()):
             if sub_id in ids:

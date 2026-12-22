@@ -1,20 +1,5 @@
-"""YouTube Data API v3 REST client (httpx) + quota accounting.
-
-Endpoints used (verified against the discovery document, 2026-10-15):
-  videos.list              1 unit      liveStreamingDetails.activeLiveChatId
-  channels.list            1 unit      uploads / mine / chat display names
-  playlistItems.list       1 unit      uploads playlist scan (newest video)
-  liveBroadcasts.list      1 unit      mine=true — the user's own broadcast
-  search.list              1 unit      its own bucket of 100 calls/day
-  liveChatMessages.list    5 units     REST fallback reader
-  liveChatMessages.insert  20 units    send
-  liveChatBans.insert      200 units   ban / timeout (user card)
-  liveChatBans.delete      200 units   unban (user card)
-
-All live chat methods are OAuth-only (API keys are rejected). The default
-project quota is 10,000 units/day; the tracker below is approximate (a single
-10k pool is shared by all APIs/keys of the project, and we cannot query it).
-"""
+"""YouTube Data API v3 client (httpx) with quota counting per pool (QUOTA lists each
+call's units), and the chat sender. Live chat calls take OAuth only, never a key."""
 
 from __future__ import annotations
 
@@ -23,6 +8,8 @@ from collections.abc import Awaitable, Callable
 
 import httpx
 
+from ...core.async_tools import MinInterval, TokenBucket
+from ...core.text import YOUTUBE_MESSAGE_LIMIT, contains_url
 from .quota import Pool, QuotaTracker
 
 log = logging.getLogger(__name__)
@@ -38,17 +25,9 @@ QUOTA = {
     "update": 50,  # videos.update (the dashboard's title/category save)
 }
 
-# Reasons that mean the user's API key itself is unusable (bad, expired, restricted,
-# or the API not enabled for its project). Matched against error.errors[].reason
-# (classic Google API errors) and error.details[].reason (google.rpc.ErrorInfo).
-# Source: Google's ErrorReason reference
-# (docs.cloud.google.com/php/docs/reference/common-protos/latest/Api.ErrorReason)
-# lists API_KEY_INVALID, SERVICE_DISABLED, API_KEY_SERVICE_BLOCKED,
-# API_KEY_HTTP_REFERRER_BLOCKED and API_KEY_IP_ADDRESS_BLOCKED. A live YouTube
-# bad-key reply is HTTP 400 with error.errors[].reason "badRequest" and an
-# ErrorInfo detail (domain googleapis.com) with reason "API_KEY_INVALID" - which
-# is why error.details[].reason must be read. The legacy keyInvalid, keyExpired,
-# accessNotConfigured and ipRefererBlocked are kept for older reply shapes.
+# Reasons meaning the API key itself is unusable, matched in error.errors[].reason and
+# error.details[].reason: a bad key comes back as 400 "badRequest" with the real reason
+# (API_KEY_INVALID) only in an ErrorInfo detail. The camelCase ones are older shapes.
 KEY_INVALID_REASONS = {
     "keyInvalid", "keyExpired", "accessNotConfigured", "ipRefererBlocked",
     "API_KEY_INVALID", "API_KEY_EXPIRED", "SERVICE_DISABLED", "API_KEY_SERVICE_BLOCKED",
@@ -149,12 +128,9 @@ class YouTubeApi:
     async def _auth(
         self, public: bool, signin: bool
     ) -> tuple[dict[str, str], dict[str, str], Pool]:
-        """(headers, query params, pool). Public reads use the user's API key
-        when it works (its own quota pool); everything else - and a rejected
-        key - uses the OAuth Bearer (the shared pool). Without either, the App
-        Store build's built-in key pays for public reads (the App Store pool).
-        Live chat endpoints reject API keys server-side, so they never take the
-        public path."""
+        """(headers, query params, pool). Public reads use the user's working API key
+        (its own pool), else the sign-in (the shared pool), else the App Store build's
+        built-in key; everything else uses the sign-in."""
         if public and not signin:
             key = self._usable_key()
             if key:
@@ -277,7 +253,7 @@ class YouTubeApi:
             return []
         return (await self._get(
             "/videos",
-            # statistics (likes) rides on the same 1-unit read (AVF-81).
+            # statistics (likes) comes with the same 1-unit read.
             {"part": "liveStreamingDetails,snippet,statistics", "id": ",".join(ids)},
             QUOTA["meta"], public=True,
         )).get("items", [])
@@ -366,13 +342,8 @@ class YouTubeApi:
         return await self._get("/channels", {"part": "snippet", "mine": "true"}, QUOTA["meta"])
 
     async def live_broadcasts_mine(self) -> list[dict]:
-        """liveBroadcasts.list mine=true: the authorized account's own
-        broadcasts. OAuth-only (mine=true rejects API keys). 1 unit/call.
-
-        No `broadcastStatus` filter: the live API rejects the mine +
-        broadcastStatus combination (400 incompatibleParameters) even though
-        the discovery document allows it — the resolver filters by
-        lifeCycleStatus client-side instead."""
+        """The signed-in account's own broadcasts (1 unit, OAuth only). No broadcastStatus
+        filter: the API refuses it with mine=true, so the resolver filters instead."""
         return (await self._get(
             "/liveBroadcasts",
             {"part": "snippet,contentDetails,status,statistics", "mine": "true"},
@@ -426,3 +397,83 @@ class YouTubeApi:
     async def live_chat_unban(self, ban_id: str) -> dict:
         """DELETE a ban by the id returned from live_chat_ban."""
         return await self._delete("/liveChat/bans", {"id": ban_id}, QUOTA["ban"])
+
+
+
+
+class YoutubeSendError(Exception):
+    """Typed send failure. `retryable` = the coordinator may retry with backoff."""
+
+    def __init__(self, reason: str, detail: str, retryable: bool = False):
+        super().__init__(detail)
+        self.reason = reason
+        self.detail = detail
+        self.retryable = retryable
+
+
+class YoutubeSender:
+    """Sends chat (liveChatMessages.insert, 20 units). URLs and messages over 200
+    characters are refused before the call, the server's reason is shown otherwise, and
+    sends are spaced (11 per 30 s, 2 s apart)."""
+
+    def __init__(self, api: YouTubeApi, *, block_urls: bool = True,
+                 capacity: float = 11.0, window: float = 30.0,
+                 spacing: float = 2.0) -> None:
+        self._api = api
+        self._block_urls = block_urls
+        self._bucket = TokenBucket(capacity=capacity, refill_per_sec=capacity / window)
+        self._spacing = MinInterval(spacing)
+
+    def validate(self, text: str) -> YoutubeSendError | None:
+        """Client-side pre-checks; None = pass. (Server stays authoritative.)"""
+        if len(text) > YOUTUBE_MESSAGE_LIMIT:
+            return YoutubeSendError(
+                "too_long",
+                f"too long for YouTube ({len(text)}/{YOUTUBE_MESSAGE_LIMIT} characters)")
+        if self._block_urls and contains_url(text):
+            return YoutubeSendError(
+                "url_blocked",
+                "contains a URL — YouTube rejects links in live chat")
+        return None
+
+    async def send(self, live_chat_id: str, text: str) -> dict:
+        """POST one message. Returns the inserted resource dict (has id).
+        Raises YoutubeSendError for every failure mode."""
+        error = self.validate(text)
+        if error is not None:
+            raise error
+        await self._bucket.acquire()
+        await self._spacing.wait()
+        try:
+            return await self._api.live_chat_insert(live_chat_id, text)
+        except YoutubeApiError as exc:
+            raise _map_error(exc) from exc
+
+
+def _map_error(exc: YoutubeApiError) -> YoutubeSendError:
+    if exc.is_quota:
+        return YoutubeSendError("quota_exhausted",
+                                "YouTube quota exhausted (resets midnight PT)")
+    if exc.is_rate_limited:
+        return YoutubeSendError("rate_limited",
+                                "YouTube rate limit hit — will retry", retryable=True)
+    if exc.reason == "messageTextInvalid":
+        return YoutubeSendError(
+            "message_invalid",
+            f"YouTube rejected the message: {exc.message or 'invalid text'}"
+            " — remove links/formatting")
+    if exc.reason == "liveChatEnded":
+        return YoutubeSendError("chat_ended", "the live chat has ended")
+    if exc.reason == "liveChatDisabled":
+        return YoutubeSendError("chat_disabled", "live chat is disabled on this stream")
+    if exc.reason == "liveChatNotFound":
+        return YoutubeSendError("chat_not_found", "live chat not found — stream may have ended")
+    if exc.reason == "forbidden":
+        return YoutubeSendError("forbidden", "not authorized to post in this chat")
+    if exc.http_status == 403 and "reason" in exc.message:
+        return YoutubeSendError("rejected", f"YouTube rejected the message: {exc.message}")
+    if exc.retryable:
+        # A 5xx may have committed the non-idempotent POST — retrying could
+        # double-post. rateLimitExceeded above is the only safe retry.
+        return YoutubeSendError("transient", f"YouTube error: {exc.message}")
+    return YoutubeSendError("failed", f"YouTube send failed: {exc.message}")

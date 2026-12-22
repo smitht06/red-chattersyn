@@ -1,68 +1,29 @@
-"""YouTubeService: the app-facing bundle of YouTube auth, resolution, reading
-and sending. One watch task per target (video URL/id or channel handle).
-
-State machine per watch:
-    resolving -> live (read loop) -> ended/unavailable
-              -> upcoming/offline (re-check on the schedule) -> live | stays offline
-              -> not_found (channel targets keep re-checking, deep scan when found)
-              -> auth_required (no OAuth token; keeps re-checking)
-
-While a watch is not live, schedule.next_check_at decides when it checks next
-(it depends on the kind of target, the stream's state, scheduled starts and
-whether the tab is on screen — set_on_screen). The wait wakes early on a
-visibility change, and re-reads the wall clock at least every 60 s because
-asyncio.sleep runs on the monotonic clock, which stops during system suspend.
-
-The gRPC streamList reader is primary when an API key or OAuth token exists
-(API key = read-only public chats, OAuth = everything); the REST reader is
-the fallback (OAuth only).
-
-Quota runs out per pool (quota.Pool: SHARED = the sign-in, KEY = the user's
-own API key), app-wide. When a call reports a pool used up, every watch whose
-calls use that pool waits for the reset at once (QUOTA_EXHAUSTED with
-resume_at) and a watch started meanwhile waits without a call; watches on the
-other pool go on. At the resume time a waiting watch starts afresh (a deep
-first check). QuotaPoolState reports a pool running out and becoming usable.
-
-gRPC items carry only the author's channel id; YouTubeNames resolves ids to
-display names via batched channels.list calls (1 unit per 50 ids, cached for
-the session) before the first message from each chatter is emitted.
-"""
+"""YouTubeService, what the app uses for YouTube: sign-in, one watch per target that
+finds and reads its live chat (watch.py), sending, the quota pools, and the rules of
+the Dashboard's YouTube section."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import datetime as dt
-import enum
 import logging
-import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
 
 import grpc
 
-from ...config.settings import Settings
-from ...core.bus import bridge
-from ...core.tasks import spawn
+from ...config import Settings
+from ...core.async_tools import bridge, spawn
 from ...edition import app_store_youtube_key, is_app_store
-from ...models.message import Author, Message, Platform
-from .api import QUOTA, QuotaTracker, YouTubeApi, YoutubeApiError
+from ...models import Author
+from .api import QuotaTracker, YouTubeApi, YoutubeSender, YoutubeSendError
 from .auth import YouTubeAuth, is_builtin_client_id
-from .mapper import map_item
+from .mapper import count_text as _count
 from .names import YouTubeNames
-from .quota import Pool
-from .reader import GrpcReader, ReadQuotaExceeded, ReadRefused, RestReader, StreamEnded
-from .resolver import (
-    LiveChatResolver,
-    Resolution,
-    ResolveState,
-    _parse_dt,
-    like_count,
-    parse_target,
-)
-from .schedule import WatchKind, next_check_at
-from .sender import YoutubeSender, YoutubeSendError
+from .quota import Pool, QuotaPoolState, _PoolTimer
+from .resolver import LiveChatResolver, ResolveState, parse_target
+from .schedule import WatchKind
+from .watch import ON_SCREEN_RECHECK_AGE, Watch, WatchLoops, WatchState, _utc_now, _watch_kind
 
 log = logging.getLogger(__name__)
 
@@ -73,138 +34,8 @@ BUILTIN_KEY_PAUSED = "YouTube reading paused · add your own API key in Settings
 BUILTIN_KEY_NOTE = ("ChatterSyn's YouTube key isn't working — add your own API key to "
                     "read YouTube chats")
 
-BACKOFF_BASE = 1.0
-BACKOFF_CAP = 30.0
-RE_RESOLVE_INTERVAL = 60.0  # retry after a failed check (error, auth required)
-UPCOMING_RE_RESOLVE = 30.0  # live but no chat id yet
-STREAM_STATS_INTERVAL = 120.0  # videos.list refresh while live (1 quota unit)
-SLEEP_CHUNK = 60.0  # longest single sleep before the wall clock is read again
-ON_SCREEN_RECHECK_AGE = dt.timedelta(seconds=60)  # coming on screen checks at once past this
 
-_KINDS = {"video": WatchKind.VIDEO, "handle": WatchKind.CHANNEL,
-          "channel": WatchKind.CHANNEL, "mine": WatchKind.MINE}
-
-
-def _utc_now() -> dt.datetime:
-    return dt.datetime.now(dt.UTC)
-
-
-def _is_mine_target(target: str) -> bool:
-    """True for MINE_TARGET — the signed-in user's own broadcast."""
-    parsed = parse_target(target)
-    return parsed is not None and parsed[0] == "mine"
-
-
-def _watch_kind(target: str) -> WatchKind:
-    """Unrecognised targets act as videos: their NOT_FOUND ends the watch."""
-    parsed = parse_target(target)
-    return _KINDS[parsed[0]] if parsed is not None else WatchKind.VIDEO
-
-
-class WatchState(enum.Enum):
-    RESOLVING = "resolving"
-    LIVE = "live"
-    UPCOMING = "upcoming"
-    OFFLINE = "offline"
-    ENDED = "ended"
-    NOT_FOUND = "not_found"
-    UNAVAILABLE = "unavailable"  # ended/disabled/forbidden
-    QUOTA_EXHAUSTED = "quota_exhausted"
-    AUTH_REQUIRED = "auth_required"
-
-
-@dataclass
-class YoutubeState:
-    """Emitted on bridge.event; tabs key on watch_key and live_chat_id."""
-
-    watch_key: str
-    state: WatchState
-    video_id: str | None = None
-    live_chat_id: str | None = None
-    channel_id: str | None = None  # the stream's channel (moderation owner check)
-    title: str = ""
-    channel_title: str = ""
-    viewers: int = 0
-    started_at: dt.datetime | None = None
-    detail: str = ""
-    resume_at: dt.datetime | None = None  # with QUOTA_EXHAUSTED: when the wait ends
-    quota_pool: Pool | None = None  # with QUOTA_EXHAUSTED: the pool the tab waits for
-    # With QUOTA_EXHAUSTED: a shared-pool run-out under the built-in Google client.
-    shared_limit: bool = False
-    likes: int | None = None  # statistics.likeCount (None when not reported)
-    category_id: str = ""  # snippet.categoryId ("" when unknown)
-    scheduled_start: dt.datetime | None = None  # with UPCOMING
-
-
-@dataclass
-class QuotaPoolState:
-    """Emitted on bridge.event when a quota pool runs out (resume_at = when it
-    is usable again) and once more with resume_at=None when it is. shared_limit:
-    the run-out is the shared pool's under ChatterSyn's built-in Google client."""
-
-    pool: Pool
-    resume_at: dt.datetime | None
-    shared_limit: bool = False
-
-
-class _QuotaWait(Exception):
-    """Chat reading stopped because `pool` is used up until its reset."""
-
-    def __init__(self, pool: Pool):
-        super().__init__(pool.value)
-        self.pool = pool
-
-
-@dataclass
-class _PoolTimer:
-    """Waits for one pool's reset (like a watch, chunked against the wall
-    clock), so the reset is announced even when no watch waits for it."""
-
-    watch_key: str  # "quota:<pool>" (log/test label)
-    stopped: bool = False
-    next_check: dt.datetime | None = None
-    wake: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
-    task: asyncio.Task | None = field(default=None, repr=False)
-
-
-@dataclass
-class _Watch:
-    target: str
-    watch_key: str
-    stopped: bool = False
-    task: asyncio.Task | None = None
-    video_id: str | None = None
-    live_chat_id: str | None = None
-    channel_id: str | None = None  # the stream's channel (moderation owner check)
-    read_page_token: str | None = None
-    chat_ended: bool = False
-    backoff: float = BACKOFF_BASE
-    first_item_at: float | None = None  # for stable-connection backoff reset
-    grpc_failures: int = 0  # consecutive; >=3 switches this watch to REST
-    detail: str = ""
-    title: str = ""
-    channel_title: str = ""
-    viewers: int = 0
-    started_at: dt.datetime | None = None
-    likes: int | None = None
-    category_id: str = ""
-    use_signin: bool = False  # key refused for this live chat: read it with the sign-in
-    kind: WatchKind = field(init=False)  # follows target (see watch())
-    on_screen: bool = True
-    last_check: dt.datetime | None = None
-    offline_since: dt.datetime = field(default_factory=_utc_now)  # watch start / live last seen
-    deep: bool = True  # next resolve scans the channel's uploads in full
-    last_state: ResolveState | None = None  # of the last successful resolve
-    check_now: bool = False  # came on screen with a stale last check
-    credentials_wait: bool = False  # paused for credentials: a new key or sign-in ends it
-    next_check: dt.datetime | None = None  # the due time being waited for
-    wake: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
-
-    def __post_init__(self) -> None:
-        self.kind = _watch_kind(self.target)
-
-
-class YouTubeService:
+class YouTubeService(WatchLoops):
     def __init__(
         self,
         settings: Settings,
@@ -244,7 +75,7 @@ class YouTubeService:
         )
         self._grpc_channel = grpc.aio.secure_channel(
             "youtube.googleapis.com:443", grpc.ssl_channel_credentials())
-        self._watches: dict[str, _Watch] = {}
+        self._watches: dict[str, Watch] = {}
         self.tokens = None  # Credentials once validated
         self._self_author: Author | None = None
         self._auth_connection = None
@@ -262,10 +93,8 @@ class YouTubeService:
             self.tokens = await self.auth.ensure_valid()
             if self.tokens is not None:
                 bridge.auth_state.emit("youtube", True, "connected")
-                # Awaited: by the time start() returns the connected identity
-                # (and therefore YouTube moderation ownership) is known, so
-                # MainWindow can run its owner check deterministically instead
-                # of racing the first LIVE event.
+                # Awaited, so moderation ownership is known when start() returns
+                # instead of racing the first LIVE event.
                 await self.load_identity()
         # The App Store build reads public YouTube with its built-in key: no hint.
         if self.tokens is None and not self._api_key and not is_app_store():
@@ -295,8 +124,8 @@ class YouTubeService:
         return self._self_author.user_id if self._self_author else ""
 
     def owns_channel(self, channel_id: str) -> bool:
-        """True when the connected account owns `channel_id` — YouTube's
-        moderation precondition (docs/m4.md: server ban + local delete)."""
+        """True when the connected account owns `channel_id`: only then may the user
+        moderate its chat (server ban, local delete)."""
         own = self.self_channel_id()
         return bool(channel_id and own and own.lower() == channel_id.lower())
 
@@ -358,17 +187,14 @@ class YouTubeService:
                 existing.kind = _watch_kind(target)
                 existing.deep = True
             return
-        watch = _Watch(target=target, watch_key=watch_key, offline_since=self._now())
+        watch = Watch(target=target, watch_key=watch_key, offline_since=self._now())
         self._watches[watch_key] = watch
         watch.task = asyncio.ensure_future(self._watch_loop(watch_key, watch))
 
     def set_on_screen(self, watch_key: str, on_screen: bool) -> None:
-        """Tell a watch whether its tab is on screen (selected, window not
-        minimized). The next check moves to the last check plus the new
-        interval; coming on screen checks at once when the last check is
-        older than 60 s — for channel and video tabs only, and not while not
-        found (the Stream tab and a not-found channel keep their rhythm on
-        screen or not). Live chat reading is not affected."""
+        """Whether a watch's tab is on screen; the next check moves accordingly. A channel
+        or video tab coming on screen checks at once when its last check is over 60 s
+        old (not while not found). Reading live chat is not affected."""
         watch = self._watches.get(watch_key)
         if watch is None:
             return
@@ -434,10 +260,9 @@ class YouTubeService:
             return None
 
     def sign_in_completed(self) -> None:
-        """A Google sign-in completed. Reads paused by a rejected built-in key or
-        waiting for the App Store pool go on with the sign-in at once. A shared-pool
-        run-out under another Google client belongs to that client's project: its
-        wait ends at once, and the shared pool's estimate starts again from 0."""
+        """A Google sign-in completed: reads paused for the built-in key or the App Store
+        pool go on with it. A shared-pool run-out under another Google client ends at
+        once, and the shared pool's estimate restarts from 0."""
         self._credentials_changed()
         if not self.quota.exhausted(Pool.SHARED):
             return
@@ -454,15 +279,6 @@ class YouTubeService:
             watch.wake.set()
         bridge.event.emit(QuotaPoolState(Pool.SHARED, None))
 
-    async def _credentials_wait(self, watch: _Watch) -> None:
-        """Wait before retrying without usable credentials; a saved API key or a
-        completed sign-in ends the wait at once (_credentials_changed)."""
-        watch.credentials_wait = True
-        try:
-            await self._wait_seconds(watch, RE_RESOLVE_INTERVAL)
-        finally:
-            watch.credentials_wait = False
-            watch.check_now = False
 
     def _credentials_changed(self) -> None:
         """A key was saved or a sign-in completed: watches paused for credentials
@@ -484,9 +300,8 @@ class YouTubeService:
                     or self.api.has_usable_builtin_key())
 
     def set_api_key(self, value: str) -> None:
-        """Live refresh after Settings accept (the key lives in the keyring).
-        Wakes every watch: one waiting for a used-up pool its calls no longer
-        need (e.g. a key added during a sign-in quota wait) goes on at once."""
+        """Use a new API key (Settings OK). Wakes every watch, so one waiting for a pool
+        its calls no longer need goes on at once."""
         self._api_key = value.strip()
         self.api.reset_key_problem()
         self._credentials_changed()
@@ -503,280 +318,15 @@ class YouTubeService:
 
     # -- watch loop ----------------------------------------------------------------------
 
-    async def _watch_loop(self, watch_key: str, watch: _Watch) -> None:
-        while not watch.stopped:
-            try:
-                if not await self._watch_iteration(watch_key, watch):
-                    return  # terminal state — this watch is done
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:  # never let a watch task die silently
-                log.warning("watch %s crashed: %s", watch.target, exc)
-                watch.detail = str(exc)
-                self._emit(watch_key, WatchState.RESOLVING, detail=str(exc))
-                self._checked(watch)  # a failed check still counts: no retry at once
-                await self._wait_seconds(watch, RE_RESOLVE_INTERVAL)
-
-    async def _watch_iteration(self, watch_key: str, watch: _Watch) -> bool:
-        """One resolve -> read cycle, then the wait for the next check.
-        False = terminal, stop watching."""
-        pool = await self._blocked_pool(watch)
-        if pool is not None:
-            # Used up elsewhere, or before this tab opened: wait without a call.
-            await self._quota_wait(watch_key, watch, pool)
-            return True
-        try:
-            resolution = await self.resolver.resolve(watch.target, deep=watch.deep)
-        except YoutubeApiError as exc:
-            self._checked(watch)
-            if exc.is_quota:
-                # The API marks the pool itself; marking again is a no-op
-                # (and covers a quota error that did not come through it).
-                pool = await self.api.read_pool(
-                    signin=watch.kind is WatchKind.MINE) or Pool.SHARED
-                self.quota.mark_exhausted(pool)
-                await self._quota_wait(watch_key, watch, pool)
-                return True
-            if exc.is_unauthenticated:
-                # OAuth-only paths (mine=true, REST chat) with no/bad token:
-                # surface a visible state instead of looping "resolving…".
-                log.warning("resolve %s unauthenticated: %s", watch.target, exc)
-                self._emit(watch_key, WatchState.AUTH_REQUIRED, detail=self._auth_detail(
-                    "connect a Google account to watch your stream"))
-                await self._credentials_wait(watch)
-                return True
-            log.warning("resolve %s failed: %s", watch.target, exc)
-            self._emit(watch_key, WatchState.RESOLVING, detail=str(exc))
-            await self._wait_seconds(watch, RE_RESOLVE_INTERVAL)
-            return True
-
-        watch.deep = False
-        # Found after NOT_FOUND = the watch starts afresh (offline window too).
-        found_again = (watch.last_state is ResolveState.NOT_FOUND
-                       and resolution.state is not ResolveState.NOT_FOUND)
-        watch.last_state = resolution.state
-        self._checked(watch, restart_offline=found_again
-                      or resolution.state is ResolveState.LIVE)
-        same_video = resolution.video_id == watch.video_id
-        watch.video_id = resolution.video_id
-        if resolution.live_chat_id != watch.live_chat_id:
-            watch.use_signin = False  # the sign-in fallback was for that chat only
-        watch.live_chat_id = resolution.live_chat_id
-        watch.channel_id = resolution.channel_id
-        watch.title = resolution.title
-        watch.channel_title = resolution.channel_title
-        watch.viewers = resolution.viewers
-        watch.started_at = resolution.started_at
-        watch.likes = resolution.likes
-        # A new broadcast (the Stream tab's liveBroadcasts read has no category)
-        # must not inherit the previous one's category (AVF-80).
-        watch.category_id = resolution.category_id or (watch.category_id if same_video else "")
-        self._emit_resolution(watch_key, resolution)
-
-        if resolution.state is ResolveState.LIVE and not resolution.resolved:
-            # Live but activeLiveChatId missing — it can lag a moment behind
-            # the broadcast state; re-resolve instead of stopping the watch.
-            await self._wait_seconds(watch, UPCOMING_RE_RESOLVE)
-            return True
-
-        state = resolution.state
-        if resolution.resolved:
-            try:
-                outcome = await self._read_until_end(watch_key, watch)
-            except _QuotaWait as hit:
-                self._checked(watch, restart_offline=True)
-                await self._quota_wait(watch_key, watch, hit.pool)
-                return True
-            # The stream was live until now: the offline rhythm starts afresh.
-            self._checked(watch, restart_offline=True)
-            if outcome == "ended":
-                # Always emit ENDED (the tab must drop its stale live_chat_id
-                # and moderation state); channel targets then keep watching.
-                self._emit(watch_key, WatchState.ENDED, detail=watch.detail)
-                state = ResolveState.ENDED
-            else:  # "unavailable"
-                self._emit(watch_key, WatchState.UNAVAILABLE, detail=watch.detail)
-                state = ResolveState.OFFLINE  # maybe a new stream later
-            if watch.kind is WatchKind.VIDEO:
-                return False  # a specific video whose chat is over: stop watching
-            # The channel's chat is over: reset and watch for a new stream.
-            self._reset_watch(watch)
-        elif state in (ResolveState.ENDED, ResolveState.NOT_FOUND):
-            if watch.kind is WatchKind.VIDEO:
-                return False  # a specific video that ended: stop watching
-            if state is ResolveState.NOT_FOUND:
-                # Found again later = a fresh start: look it up and scan deep.
-                self.resolver.forget(watch.target)
-                watch.deep = True
-
-        starts = resolution.scheduled_starts
-        await self._wait_until(watch, lambda: next_check_at(
-            watch.kind, state,
-            last_check=watch.last_check,
-            offline_since=watch.offline_since,
-            scheduled_starts=starts,
-            on_screen=watch.on_screen,
-        ))
-        return True
-
-    async def _read_until_end(self, watch_key: str, watch: _Watch) -> str:
-        """Run the reader with reconnect/REST-fallback logic; a parallel
-        stats task refreshes viewers/uptime every ~2 minutes (1 quota unit
-        per call — gRPC chat reading itself is quota-free and unaffected).
-        Returns "ended" | "unavailable"; raises _QuotaWait when the quota
-        of the pool it reads with is used up."""
-        stop_event = asyncio.Event()
-        stats_task = asyncio.ensure_future(self._stats_loop(watch_key, watch))
-        try:
-            return await self._read_loop(watch_key, watch, stop_event)
-        finally:
-            stats_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await stats_task
-
-    async def _stats_loop(self, watch_key: str, watch: _Watch) -> None:
-        """Periodic videos.list refresh: pushes fresh LIVE emits so the tab's
-        streamer bar tracks viewers/uptime while the chat is being read."""
-        try:
-            while not watch.stopped:
-                await asyncio.sleep(STREAM_STATS_INTERVAL)
-                if not watch.video_id:
-                    continue
-                try:
-                    data = await self.api.videos(
-                        watch.video_id,
-                        signin=_is_mine_target(watch.target) or watch.use_signin)
-                except YoutubeApiError as exc:
-                    if exc.is_quota:
-                        log.info("stats refresh stopped for %s: quota", watch.target)
-                        return  # reading continues; stats are best-effort
-                    log.warning("stats refresh failed for %s: %s", watch.target, exc)
-                    continue
-                if data is None or not data.get("items"):
-                    continue
-                details = data["items"][0].get("liveStreamingDetails", {}) or {}
-                watch.viewers = int(details.get("concurrentViewers") or 0)
-                watch.started_at = _parse_dt(details.get("actualStartTime"))
-                item = data["items"][0]
-                watch.likes = like_count(item)
-                watch.category_id = ((item.get("snippet") or {}).get("categoryId")
-                                     or watch.category_id)
-                self._emit(watch_key, WatchState.LIVE,
-                           video_id=watch.video_id,
-                           live_chat_id=watch.live_chat_id,
-                           channel_id=watch.channel_id,
-                           title=watch.title,
-                           channel_title=watch.channel_title,
-                           viewers=watch.viewers,
-                           started_at=watch.started_at,
-                           likes=watch.likes,
-                           category_id=watch.category_id)
-        except asyncio.CancelledError:
-            raise
-
-    async def _read_loop(self, watch_key: str, watch: _Watch,
-                         stop_event: asyncio.Event) -> str:
-        use_grpc = True  # gRPC primary; REST after repeated gRPC failures
-        while not watch.stopped and not stop_event.is_set():
-            if not self.can_read():
-                self._emit(watch_key, WatchState.AUTH_REQUIRED, detail=self._auth_detail(
-                    "connect a Google account or set an API key to read chat"))
-                await self._credentials_wait(watch)
-                continue
-            self._emit(watch_key, WatchState.LIVE,
-                       video_id=watch.video_id, live_chat_id=watch.live_chat_id,
-                       channel_id=watch.channel_id,
-                       title=watch.title, channel_title=watch.channel_title,
-                       viewers=watch.viewers, started_at=watch.started_at,
-                       likes=watch.likes, category_id=watch.category_id)
-            try:
-                if use_grpc:
-                    # streamList bills 5 units per (re)connection.
-                    metadata, pool = await self._grpc_metadata(watch)
-                    if self.quota.exhausted(pool):
-                        # Used up elsewhere: no (re)connection on this pool.
-                        raise ReadQuotaExceeded("daily YouTube quota used up")
-                    self.quota.charge(QUOTA["list"], pool)
-
-                    async def get_metadata(metadata=metadata):
-                        return metadata
-
-                    reader = GrpcReader(self._grpc_channel, get_metadata)
-                    token, offline = await reader.read(
-                        watch.live_chat_id, watch.read_page_token,
-                        self._on_item(watch, stop_event), stop_event=stop_event)
-                    watch.read_page_token = token
-                    watch.grpc_failures = 0
-                    if offline:
-                        self._system_row(watch, "Stream went offline")
-                else:
-                    reader = RestReader(self.api)
-                    token = await reader.read(
-                        watch.live_chat_id, watch.read_page_token,
-                        self._on_item(watch, stop_event), stop_event=stop_event)
-                    if token is not None:
-                        watch.read_page_token = token  # resume mid-chat, not from the start
-                    watch.grpc_failures = 0  # REST works — fresh gRPC chance next cycle
-                if watch.chat_ended or watch.stopped:
-                    return "ended"
-                # Server EOF: reconnect from the saved token after a backoff.
-                # A connection that stayed up 30s resets the backoff (stable).
-                self._stable_reset(watch)
-                await self._backoff_sleep(watch)
-                continue
-            except StreamEnded as exc:
-                watch.detail = str(exc)
-                return "unavailable"
-            except ReadRefused as exc:
-                if pool is Pool.APP_STORE and exc.key_invalid:
-                    # The built-in key itself is bad: no more reads with it until
-                    # a restart; the top of the loop pauses (or uses own credentials).
-                    self.api.builtin_key_problem = exc.reason
-                    continue
-                if pool is not Pool.KEY:
-                    # The sign-in itself was refused: retrying the same
-                    # request would loop and burn shared quota.
-                    watch.detail = str(exc)
-                    return "unavailable"
-                if exc.key_invalid:
-                    self.api.key_problem = exc.reason
-                    continue  # signed in: retry at once with Bearer; else the
-                    # top of the loop reports AUTH_REQUIRED
-                if self.tokens is not None:
-                    watch.use_signin = True
-                    continue
-                watch.detail = str(exc)
-                return "unavailable"
-            except ReadQuotaExceeded:
-                self.quota.mark_exhausted(pool)
-                raise _QuotaWait(pool) from None
-            except YoutubeApiError as exc:
-                if exc.is_quota:
-                    self.quota.mark_exhausted(Pool.SHARED)  # REST chat = sign-in only
-                    raise _QuotaWait(Pool.SHARED) from None
-                if exc.is_chat_unavailable:
-                    watch.detail = str(exc)
-                    return "unavailable"
-                log.warning("youtube rest read error: %s", exc)
-                use_grpc = True  # REST failed; try gRPC next cycle
-                await self._backoff_sleep(watch)
-                continue
-            except Exception as exc:
-                if isinstance(exc, asyncio.CancelledError):
-                    raise
-                log.warning("youtube read transient error: %s", exc)
-                if use_grpc:
-                    watch.grpc_failures += 1
-                    # REST live chat is OAuth-only, so API-key users keep
-                    # retrying gRPC; OAuth users fall back after 3 failures.
-                    if watch.grpc_failures >= 3 and self.tokens is not None:
-                        log.warning("gRPC read failing repeatedly — switching to REST")
-                        use_grpc = False
-                await self._backoff_sleep(watch)
-                continue
-        return "ended"
 
     # -- quota pools -------------------------------------------------------------------
+    # A used-up pool makes every watch whose calls use it wait for its reset at once;
+    # watches on another pool go on.
+
+
+    # -- helpers ------------------------------------------------------------------------
+
+    # -- quota pools ----------------------------------------------------------------
 
     def _on_pool_exhausted(self, pool: Pool, resume_at: dt.datetime) -> None:
         """QuotaTracker.on_exhausted (first mark per reset). Runs inside
@@ -834,7 +384,7 @@ class YouTubeService:
         except Exception:
             log.exception("YouTube %s quota: announcing the reset failed", pool.value)
 
-    async def _blocked_pool(self, watch: _Watch) -> Pool | None:
+    async def _blocked_pool(self, watch: Watch) -> Pool | None:
         """A used-up pool this watch's calls need (its checks or its chat
         reading), else None. Looks credentials up only while a pool is used
         up. The Stream tab's calls all use the sign-in (SHARED)."""
@@ -847,13 +397,10 @@ class YouTubeService:
                 return pool
         return None
 
-    async def _quota_wait(self, watch_key: str, watch: _Watch, pool: Pool) -> None:
-        """Wait for `pool`'s reset, keeping the watch; then start afresh as if
-        the tab had just been opened (a deep first check). The wait ends
-        early when, after a wake, the watch's calls no longer need `pool`
-        (e.g. an API key was added during a sign-in quota wait, or a sign-in
-        with another Google client ended the shared pool's run-out). The main
-        window adds the tab's quota row."""
+    async def _quota_wait(self, watch_key: str, watch: Watch, pool: Pool) -> None:
+        """Wait for `pool`'s reset, then start afresh with a deep first check. The wait
+        ends early when the watch's calls stop needing `pool` (a key was added, or a
+        sign-in with another Google client ended the run-out)."""
         resume = self.quota.resume_at(pool)
         if resume is None:
             return  # usable again already
@@ -873,157 +420,61 @@ class YouTubeService:
         watch.deep = True
         watch.offline_since = self._now()
 
-    def _reset_watch(self, watch: _Watch) -> None:
-        """Clear per-stream state so a channel target can re-resolve afresh."""
-        watch.chat_ended = False
-        watch.live_chat_id = None
-        watch.use_signin = False  # the key may read the next chat
-        watch.channel_id = None
-        watch.read_page_token = None
-        watch.backoff = BACKOFF_BASE
-        watch.grpc_failures = 0
-        watch.first_item_at = None
-        watch.detail = ""
 
-    def _stable_reset(self, watch: _Watch) -> None:
-        if watch.first_item_at is not None and time.monotonic() - watch.first_item_at >= 30:
-            watch.backoff = BACKOFF_BASE
-        watch.first_item_at = None
+DEFAULT_REGION = "US"
+DEFAULT_LANGUAGE = "en"
 
-    async def _grpc_metadata(
-        self, watch: _Watch
-    ) -> tuple[tuple[tuple[str, str], ...], Pool]:
-        """Credential for one stream connection and the pool it is billed to."""
-        # Refresh in case the token expired mid-watch; fall back to the key.
-        if self.auth.configured():
-            self.tokens = await self.auth.ensure_valid()
-        has_token = self.tokens is not None and bool(self.tokens.token)
-        signin = _is_mine_target(watch.target) or watch.use_signin
-        if has_token and (signin or not self.api.has_usable_key()):
-            return (("authorization", f"Bearer {self.tokens.token}"),), Pool.SHARED
-        if self._api_key and self.api.has_usable_key():
-            return (("x-goog-api-key", self._api_key),), Pool.KEY
-        if not has_token and not signin:
-            builtin = self.api.usable_builtin_key()
-            if builtin:
-                return (("x-goog-api-key", builtin),), Pool.APP_STORE
-        return (), Pool.SHARED
+# States that keep the last answer to "may the user edit this stream?": the
+# stream is being checked again, waits for quota, or its chat went away, but
+# nothing says it stopped being live or scheduled.
+_KEEPS_EDITABLE = {WatchState.RESOLVING, WatchState.QUOTA_EXHAUSTED, WatchState.UNAVAILABLE}
 
-    def _on_item(self, watch: _Watch, stop_event: asyncio.Event):
-        def on_item(item: dict) -> None:
-            if watch.stopped or stop_event.is_set():
-                return
-            if watch.first_item_at is None:
-                watch.first_item_at = time.monotonic()
-            msg = map_item(item)
-            if watch.video_id:
-                # stable identity for logging/search — live_chat_id is per-stream
-                msg.extra.setdefault("video_id", watch.video_id)
-            author = msg.author
-            if author is not None and author.user_id and author.name == author.user_id:
-                # gRPC items have no authorDetails: the mapper named this author
-                # after the channel id. Swap in the display name when known;
-                # otherwise hold the message briefly for the names resolver.
-                name = self.names.cached(author.user_id)
-                if name:
-                    author.name = name
-                else:
-                    self.names.hold(msg)
-                    return
-            if msg.extra.get("youtube_type") == "chatEndedEvent":
-                watch.chat_ended = True
-                stop_event.set()
-            bridge.message.emit(msg)
 
-        return on_item
+def likes_text(n: int | None) -> str:
+    return "" if n is None else _count(n, "like")
 
-    # -- helpers ------------------------------------------------------------------------
 
-    def _emit_resolution(self, watch_key: str, resolution: Resolution) -> None:
-        state = {
-            ResolveState.LIVE: WatchState.LIVE,
-            ResolveState.UPCOMING: WatchState.UPCOMING,
-            ResolveState.OFFLINE: WatchState.OFFLINE,
-            ResolveState.ENDED: WatchState.ENDED,
-            ResolveState.NOT_FOUND: WatchState.NOT_FOUND,
-        }[resolution.state]
-        self._emit(watch_key, state,
-                   video_id=resolution.video_id,
-                   live_chat_id=resolution.live_chat_id,
-                   channel_id=resolution.channel_id,
-                   title=resolution.title,
-                   channel_title=resolution.channel_title,
-                   viewers=resolution.viewers,
-                   started_at=resolution.started_at,
-                   likes=resolution.likes,
-                   category_id=resolution.category_id or "",
-                   scheduled_start=resolution.scheduled_start)
+def subscribers_text(count: int | None, hidden: bool) -> str:
+    if hidden:
+        return "Subscribers hidden"
+    return "" if count is None else _count(count, "subscriber")
 
-    def _emit(self, watch_key: str, state: WatchState, **kwargs) -> None:
-        bridge.event.emit(YoutubeState(watch_key=watch_key, state=state, **kwargs))
 
-    def _system_row(self, watch: _Watch, text: str) -> None:
-        bridge.message.emit(Message.system(
-            Platform.YOUTUBE, watch.live_chat_id or watch.video_id or "",
-            text, extra={"watch_key": watch.watch_key, "video_id": watch.video_id}))
+def state_text(state: WatchState, *, scheduled: str = "", resume: str = "",
+               shared: bool = False) -> str:
+    """The section's line for a not-live state ("" for LIVE and for sign-in
+    needed, which shows the Connect YouTube link instead). `shared`: the wait is
+    for the built-in Google client's shared quota."""
+    quota = "shared YouTube quota" if shared else "YouTube quota"
+    return {
+        WatchState.RESOLVING: "Checking…",
+        WatchState.UPCOMING: f"Scheduled for {scheduled}" if scheduled else "Scheduled",
+        WatchState.OFFLINE: "Offline",
+        WatchState.ENDED: "Stream ended",
+        WatchState.NOT_FOUND: "Channel not found",
+        WatchState.UNAVAILABLE: "Chat unavailable",
+        WatchState.QUOTA_EXHAUSTED: f"Waiting for {quota} until {resume}",
+    }.get(state, "")
 
-    def _checked(self, watch: _Watch, *, restart_offline: bool = False) -> None:
-        """Record a check. restart_offline: the offline window counts from now
-        (the stream was live until now, or the watch starts afresh)."""
-        now = self._now()
-        watch.last_check = now
-        watch.check_now = False  # this check is the one asked for
-        if restart_offline:
-            watch.offline_since = now
 
-    async def _wait_seconds(self, watch: _Watch, seconds: float) -> None:
-        due = self._now() + dt.timedelta(seconds=seconds)
-        await self._wait_until(watch, lambda: due)
+def region_and_language(locale_name: str) -> tuple[str, str]:
+    """("DE", "de") for "de_DE"; the United States and English stand in for a
+    missing country or language ("C", "en")."""
+    base = locale_name.split(".")[0].split("@")[0]
+    language, _, country = base.partition("_")
+    if not language.isalpha() or language == "C" or language == "POSIX":
+        language = DEFAULT_LANGUAGE
+    country = country.upper() if len(country) == 2 and country.isalpha() else DEFAULT_REGION
+    return country, language.lower()
 
-    async def _wait_until(
-        self, watch: _Watch | _PoolTimer, due: Callable[[], dt.datetime], *,
-        quota_wait: bool = False, quota_pool: Pool | None = None,
-    ) -> None:
-        """Wait until `due()` against the wall clock. A wake (e.g. a
-        visibility change) recomputes `due()`. A normal wait also ends when a
-        check is asked for or a pool the watch needs is used up (looked at
-        first and after each wake); a quota wait ends at `due()`, or - given
-        `quota_pool` - after a wake once the watch no longer needs that pool."""
-        look = True  # a normal wait looks first and after each wake
-        woken = False  # a quota wait looks after each wake only
-        while not watch.stopped:
-            watch.wake.clear()
-            if not quota_wait:
-                if watch.check_now:
-                    return
-                if look and await self._blocked_pool(watch) is not None:
-                    return
-            elif (quota_pool is not None and woken
-                  and await self._blocked_pool(watch) is not quota_pool):
-                return
-            watch.next_check = due()
-            left = (watch.next_check - self._now()).total_seconds()
-            if left <= 0:
-                return
-            await self._nap(watch, min(left, SLEEP_CHUNK))
-            look = woken = watch.wake.is_set()
 
-    async def _nap(self, watch: _Watch | _PoolTimer, seconds: float) -> None:
-        """Sleep `seconds` or until the watch is woken."""
-        try:
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(watch.wake.wait(), seconds)
-        except asyncio.CancelledError:
-            watch.stopped = True
-            raise
-
-    async def _sleep(self, watch: _Watch, seconds: float) -> None:
-        try:
-            await asyncio.sleep(seconds)
-        except asyncio.CancelledError:
-            watch.stopped = True
-            raise
-
-    async def _backoff_sleep(self, watch: _Watch) -> None:
-        await self._sleep(watch, watch.backoff)
-        watch.backoff = min(watch.backoff * 2, BACKOFF_CAP)
+def next_editable(own: bool, state: WatchState, was_editable: bool) -> bool:
+    """May the user edit the stream after `state`? Live or scheduled own
+    streams yes; a re-check, quota wait or vanished chat keeps the last answer."""
+    if not own:
+        return False
+    if state in (WatchState.LIVE, WatchState.UPCOMING):
+        return True
+    if state in _KEEPS_EDITABLE:
+        return was_editable
+    return False

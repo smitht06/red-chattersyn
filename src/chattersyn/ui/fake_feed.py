@@ -1,8 +1,4 @@
-"""FakeFeed: M1 development feed emitting Twitch/YouTube-style messages.
-
-Replaced by the real Twitch IRC / YouTube services in M2/M3; kept behind the
-`--demo` flag for UI work without credentials.
-"""
+"""FakeFeed: sample Twitch and YouTube messages for `--demo` (UI work without accounts)."""
 
 from __future__ import annotations
 
@@ -11,8 +7,7 @@ import datetime as dt
 import random
 import uuid
 
-from ..models.emote import Emote
-from ..models.message import Author, Badge, ImageRun, Message, MessageFlags, Platform, TextRun
+from ..models import Author, Badge, Emote, ImageRun, Message, MessageFlags, Platform, TextRun
 from ..services.twitch.mapper import twitch_emote_urls
 
 NAMES = ["alice", "bob_the_builder", "charlieTV", "dana_kappa", "eveLUL", "frank_", "gwen7",
@@ -92,6 +87,7 @@ BADGE_POOL = [
 
 
 class FakeFeed:
+    """Posts sample Twitch and YouTube messages into a tab every few seconds."""
     def __init__(self, tab, twitch_channel: str = "redcyberdragon29", youtube_title: str = "Demo Stream"):
         self.tab = tab
         self.twitch_channel = twitch_channel
@@ -101,11 +97,13 @@ class FakeFeed:
         self._authors: dict[str, Author] = {}
 
     def start(self) -> None:
+        """Start posting."""
         if self._task is None:
             self._running = True
             self._task = asyncio.ensure_future(self._run())
 
     def stop(self) -> None:
+        """Stop posting."""
         self._running = False
         if self._task is not None:
             self._task.cancel()

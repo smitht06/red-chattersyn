@@ -1,33 +1,12 @@
 #!/usr/bin/env python3
-"""Replace the ChatterSyn logo from an SVG, for the /replace-logo skill.
+"""Replace the ChatterSyn logo from an SVG (the /replace-logo skill): it becomes
+packaging/icon.svg, rendered with QtSvg into packaging/icon.png (1024, the build input),
+the 256 px window icon and Google's 120 px consent logo, each tagged with the SVG's hash.
 
 Usage::
 
     replace_logo.py check LOGO.svg [--preview DIR]   # validate; changes nothing in the repo
     replace_logo.py apply LOGO.svg [--preview DIR]   # validate, then make it the logo
-
-The SVG is the master. ``apply`` copies it to packaging/icon.svg and renders
-these rasters straight from the vectors:
-
-    packaging/icon.png              1024x1024 build input: make_icon.py derives
-                                    the macOS .icns and Windows .ico from it,
-                                    build_deb.py the Linux hicolor icons.
-    src/chattersyn/assets/icon.png  256x256 window/taskbar icon (app.py).
-    packaging/google-consent-logo.png  120x120 logo for Google's consent screen,
-                                    uploaded by hand.
-
-Each PNG records the SVG's SHA-256 (PNG text key ``Source-SHA256``), so
-tests/test_replace_logo.py fails when icon.svg changes without a re-render.
-
-Only SVG is accepted, because bitmaps lose quality when scaled up. ``check``
-rejects what wouldn't render the same everywhere (text, which depends on the
-installed fonts; external files; scripts) and warns about embedded bitmaps
-that get upscaled, non-square art and an opaque background. ``--preview``
-writes the 1024 render plus a sheet of the small sizes on dark and light
-backgrounds. Exit status: 0 ok (warnings allowed), 1 errors.
-
-Renders with QtSvg, the app's own SVG engine, onto QImages without a
-QGuiApplication, so no Qt platform plugin is needed.
 """
 
 from __future__ import annotations
@@ -77,11 +56,13 @@ _LARGEST = max(size for _, size in OUTPUTS)
 
 @dataclass
 class Report:
+    """The errors, warnings and notes of a check."""
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
     def show(self) -> None:
+        """Print every line of the report."""
         for kind, lines in (("error", self.errors), ("warning", self.warnings), ("note", self.notes)):
             for line in lines:
                 print(f"{kind}: {line}")
@@ -276,6 +257,7 @@ def apply(src: Path, data: bytes) -> list[Path]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Command-line entry point; returns the exit code."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
     for name, help_text in (("check", "validate only; changes nothing in the repo"),

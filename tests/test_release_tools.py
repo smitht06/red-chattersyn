@@ -302,8 +302,7 @@ def _packages(apt, cask):
 
 
 def test_watch_lists_app_store_job():
-    """MAS-59: the app-store job's state next to the other jobs, then its notices once
-    they exist."""
+    """MAS-59: the app-store job's state next to the other jobs, then its notices."""
     polls = {"n": 0}
 
     def fetch(url):
@@ -333,8 +332,7 @@ def test_watch_lists_app_store_job():
 
 
 def test_watch_fetches_notices_only_when_the_job_changes():
-    """MAS-59: GitHub's public API allows 60 calls an hour, so the notices are read
-    again only when the app-store job's state or finished steps change."""
+    """MAS-59: notices are re-read only when the job's state or steps change (60 calls/h)."""
     calls = {"runs": 0, "notes": 0}
     jobs = [_store_job("in_progress", None, 3)] * 3 + [_store_job("in_progress", None, 9)] * 2
 
@@ -366,8 +364,7 @@ def test_verify_stable_done():
 
 
 def test_verify_rc():
-    """MAS-61: a release candidate reports its TestFlight upload and never the Submit
-    reminder (rc tags never prepare a version)."""
+    """MAS-61: an rc reports its TestFlight upload, never the Submit reminder."""
     upload = _notice("App Store upload", "Uploaded 0.10.17 build 531.1 (TestFlight)")
     out: list[str] = []
     code = verify_report("0.10.17rc1", fetch_json=_github("0.10.17rc1", _store_job(), [upload, PREPARED]),
@@ -378,8 +375,7 @@ def test_verify_rc():
 
 
 def test_verify_app_store_failed():
-    """MAS-62: a failed job is a problem (exit 1); the GitHub release, APT and Homebrew
-    are still checked and reported."""
+    """MAS-62: a failed job exits 1; the release, APT and Homebrew are still reported."""
     packages = _packages("0.10.16", "0.10.17")
     out: list[str] = []
     code = verify_report("0.10.17", fetch_json=_github("0.10.17", _store_job("completed", "failure"), [UPLOAD]),
@@ -392,8 +388,7 @@ def test_verify_app_store_failed():
 
 
 def test_verify_skipped_secrets():
-    """MAS-21: with Apple secrets missing the job still succeeds; its notice is shown as
-    information."""
+    """MAS-21: with Apple secrets missing the job succeeds; its notice is information."""
     skipped = _notice("App Store skipped", "Missing Apple secrets: APPSTORE_API_KEY_ID")
     out: list[str] = []
     code = verify_report("0.10.17", fetch_json=_github("0.10.17", _store_job(), [skipped]),
@@ -404,8 +399,7 @@ def test_verify_skipped_secrets():
 
 
 def test_verify_job_running_or_missing():
-    """MAS-20: the App Store job never holds up a release: still running, absent, or no
-    tag run found is information, not a problem."""
+    """MAS-20: a running, absent or missing App Store job is information, never a problem."""
     for job, tag_run, line in ((_store_job("in_progress", None), True, "App Store job still running"),
                                (None, True, "No App Store job in this run"),
                                (_store_job(), False, "No CI run found for v0.10.17")):

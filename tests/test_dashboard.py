@@ -2,7 +2,9 @@
 
 import datetime as dt
 
-from chattersyn.services.twitch import parse
+import pytest
+
+from chattersyn.services.twitch import irc as parse
 from chattersyn.services.twitch.dashboard import (
     REQUIRED_SCOPE,
     ActivityFeed,
@@ -37,21 +39,6 @@ def _feed_one(line):
     return feed, entry
 
 
-def test_new_sub_tier():
-    _, e = _feed_one(_un("sub", "msg-param-sub-plan=1000;"))
-    assert (e.login, e.name, e.text) == ("alice", "Alice", "subscribed (Tier 1)")
-
-
-def test_new_sub_prime():
-    _, e = _feed_one(_un("sub", "msg-param-sub-plan=Prime;"))
-    assert e.text == "subscribed with Prime"
-
-
-def test_resub_months():
-    _, e = _feed_one(_un("resub", "msg-param-sub-plan=2000;msg-param-cumulative-months=12;"))
-    assert e.text == "resubscribed, 12 months"
-
-
 def _gift(gifter="dave", gid="", recipient="erin", login=None):
     p = (f"msg-param-recipient-display-name={recipient.title()};"
          f"msg-param-recipient-user-name={recipient};msg-param-recipient-id=5;"
@@ -66,19 +53,6 @@ def _bomb(n, gid="g1", gifter="dave"):
     if gid:
         p += f"msg-param-community-gift-id={gid};"
     return _un("submysterygift", p, login=gifter, name=gifter.title())
-
-
-def test_single_gift_names_gifter_and_recipient():
-    _, e = _feed_one(_gift())
-    assert (e.login, e.name, e.text) == ("dave", "Dave", "gifted a sub to Erin")
-
-
-def test_anonymous_gift():
-    _, e = _feed_one(_un(
-        "anonsubgift",
-        "msg-param-recipient-display-name=Erin;msg-param-recipient-user-name=erin;",
-        login="ananonymousgifter", name="AnAnonymousGifter"))
-    assert (e.login, e.name, e.text) == ("", "Anonymous", "gifted a sub to Erin")
 
 
 def test_anonymous_gifter_login_on_subgift_is_anonymous():
@@ -127,19 +101,6 @@ def test_gift_not_in_bomb_is_listed():
     assert feed.add(_map(_gift(gid="other"))) is not None
 
 
-def test_raid():
-    _, e = _feed_one(_un("raid", "msg-param-viewerCount=120;msg-param-login=rob;"
-                                 "msg-param-displayName=Rob;"))
-    assert (e.login, e.name, e.text) == ("rob", "Rob", "raided with 120 viewers")
-
-
-def test_cheer():
-    line = ("@display-name=Cheery;id=c1;room-id=1;tmi-sent-ts=1620000000000;"
-            "user-id=7 :cheery!cheery@cheery.tmi.twitch.tv PRIVMSG #forsen :Cheer500 nice")
-    _, e = _feed_one(line)
-    assert (e.login, e.name, e.text) == ("cheery", "Cheery", "cheered 500 bits")
-
-
 def test_plain_chat_is_not_a_feed_event():
     line = ("@display-name=Bob;id=c2;room-id=1;tmi-sent-ts=1620000000000;user-id=7 "
             ":bob!bob@bob.tmi.twitch.tv PRIVMSG #forsen :hello")
@@ -152,9 +113,32 @@ def test_other_usernotice_is_not_a_feed_event():
     assert e is None
 
 
-def test_giftpaidupgrade_uses_system_msg():
-    _, e = _feed_one(_un("giftpaidupgrade"))
-    assert (e.login, e.name, e.text) == ("alice", "Alice", "Twitch says hi")
+_CHEER = ("@display-name=Cheery;id=c1;room-id=1;tmi-sent-ts=1620000000000;"
+          "user-id=7 :cheery!cheery@cheery.tmi.twitch.tv PRIVMSG #forsen :Cheer500 nice")
+
+
+@pytest.mark.parametrize("line, entry", [
+    pytest.param(_un("sub", "msg-param-sub-plan=1000;"),
+                 ("alice", "Alice", "subscribed (Tier 1)"), id="sub-tier"),
+    pytest.param(_un("sub", "msg-param-sub-plan=Prime;"),
+                 ("alice", "Alice", "subscribed with Prime"), id="sub-prime"),
+    pytest.param(_un("resub", "msg-param-sub-plan=2000;msg-param-cumulative-months=12;"),
+                 ("alice", "Alice", "resubscribed, 12 months"), id="resub"),
+    pytest.param(_gift(), ("dave", "Dave", "gifted a sub to Erin"), id="gift"),
+    pytest.param(_un("anonsubgift", "msg-param-recipient-display-name=Erin;"
+                                    "msg-param-recipient-user-name=erin;",
+                     login="ananonymousgifter", name="AnAnonymousGifter"),
+                 ("", "Anonymous", "gifted a sub to Erin"), id="anonymous-gift"),
+    pytest.param(_un("raid", "msg-param-viewerCount=120;msg-param-login=rob;"
+                             "msg-param-displayName=Rob;"),
+                 ("rob", "Rob", "raided with 120 viewers"), id="raid"),
+    pytest.param(_CHEER, ("cheery", "Cheery", "cheered 500 bits"), id="cheer"),
+    pytest.param(_un("giftpaidupgrade"), ("alice", "Alice", "Twitch says hi"),
+                 id="giftpaidupgrade-uses-system-msg"),
+])
+def test_feed_entry(line, entry):
+    _, e = _feed_one(line)
+    assert (e.login, e.name, e.text) == entry
 
 
 def test_feed_cap_and_order():
@@ -347,7 +331,7 @@ def test_feed_grant_scope():
 
 # -- youtube-dashboard-section 2.1: keyed sources, own-time order, YouTube dedup -------
 
-from chattersyn.models.message import Platform  # noqa: E402
+from chattersyn.models import Platform  # noqa: E402
 from chattersyn.services.twitch import dashboard as feed_mod  # noqa: E402
 from chattersyn.services.youtube.mapper import map_item  # noqa: E402
 
@@ -384,8 +368,7 @@ def test_youtube_201st_drops_oldest_by_time():
 
 
 def test_late_entry_sorted_by_own_time():
-    """YDB-43: a Super Chat sent at 20:00:05 that arrives after a cheer sent at
-    20:00:10 sits below it and keeps its own time."""
+    """YDB-43: a late Super Chat sorts by its own time, below a later cheer."""
     feed = ActivityFeed()
     feed.add(_cheer_at(dt.datetime(2026, 12, 4, 20, 0, 10, tzinfo=dt.UTC)))
     feed.add(_yt("m1", "2026-12-04T20:00:05Z"), key=YT)
@@ -453,8 +436,7 @@ def test_youtube_message_without_key_is_ignored():
 
 
 def test_twitch_feed_entries_carry_the_actor_id():
-    """chat-safety AVF-117: Twitch feed entries carry who did it, so an ignore can
-    remove them; ActivityFeed.forget drops them."""
+    """AVF-117: Twitch feed entries carry the actor id; ActivityFeed.forget drops them."""
     feed = ActivityFeed()
     sub = feed.add(_map(_un("sub", "msg-param-sub-plan=1000;")))
     assert sub.user_id == "9"
@@ -463,4 +445,3 @@ def test_twitch_feed_entries_carry_the_actor_id():
     assert feed.forget(Platform.TWITCH, "9") == 2
     assert feed.entries("forsen") == []
     assert feed.forget(Platform.TWITCH, "9") == 0
-

@@ -8,6 +8,7 @@ import urllib.parse
 import httpx
 import pytest
 import respx
+from fakes import DictStore
 
 from chattersyn.services.twitch.auth import (
     AUTHORIZE_URL,
@@ -19,22 +20,6 @@ from chattersyn.services.twitch.auth import (
     TwitchTokens,
     TwitchUnreachable,
 )
-
-
-class DictStore:
-    def __init__(self, data=None):
-        self.data = dict(data or {})
-        self.deleted = []
-
-    def get(self, key):
-        return self.data.get(key)
-
-    def set(self, key, value):
-        self.data[key] = value
-
-    def delete(self, key):
-        self.data.pop(key, None)
-        self.deleted.append(key)
 
 
 def tokens_json(**overrides):
@@ -349,8 +334,7 @@ async def test_exchange_missing_client_secret_hints_public_client():
 
 @respx.mock
 async def test_ensure_valid_syncs_scopes_from_validate():
-    """Validate reports what the token grants today — a token minted before
-    the moderation scope was requested must not claim to have it."""
+    """Scopes come from validate, so an old token doesn't claim a scope it lacks."""
     stored = TwitchTokens(**tokens_json())
     stored.scopes = ["chat:read", "chat:edit", "moderator:manage:banned_users"]
     store = DictStore({TOKEN_KEY: stored.to_json()})
@@ -597,8 +581,7 @@ async def test_cancelled_caller_does_not_cancel_refresh():
 
 @respx.mock
 async def test_check_during_inflight_refresh_reuses_it():
-    """A new check arriving after the first waiter gave up joins the running
-    refresh instead of spending the single-use refresh token a second time."""
+    """A check during a running refresh joins it instead of spending the token again."""
     store = stored_store()
     respx.get(VALIDATE_URL).mock(side_effect=_validate_by_token)
     release = asyncio.Event()
@@ -629,10 +612,7 @@ async def test_check_during_inflight_refresh_reuses_it():
 
 @respx.mock
 async def test_refresh_finishing_during_another_check_keeps_new_login():
-    """Caller A gives up waiting (launch limit); B loads the old tokens and is
-    mid-validate when A's background refresh saves the new ones. B's 401 must
-    not spend the already-used refresh token (Twitch answers 400) and delete
-    the good login."""
+    """A refresh saved during another check's validate keeps the new login."""
     store = stored_store()
     release_refresh = asyncio.Event()
     refresh_started = asyncio.Event()
@@ -839,8 +819,7 @@ async def test_validate_finishing_after_store_changed_rechecks():
 
 @respx.mock
 async def test_refresh_for_old_account_does_not_overwrite_new_login():
-    """A refresh for account A is in flight while the user completes Connect
-    as account B: A's late answer must not overwrite B."""
+    """A late refresh for account A doesn't overwrite account B's new login."""
     store = stored_store()
     release, refreshing = asyncio.Event(), asyncio.Event()
 
@@ -910,16 +889,14 @@ def test_my_channel_level_has_redemption_and_hype_train_scopes():
 
 
 def test_earlier_my_channel_login_grant_asks_for_new_level():
-    """TES-35 / TES-24: an earlier 15-permission login's grant asks for the whole level
-    (19 with AVF-65's block permissions)."""
+    """TES-35 / TES-24: an older 15-scope login's grant asks for the whole level (19, AVF-65)."""
     wanted = twitch_auth.grant_scopes(twitch_auth.REDEMPTIONS_SCOPE, _EARLIER_MY_CHANNEL)
     assert wanted == twitch_auth.LEVELS["channel"]
     assert len(wanted) == 19
 
 
 def test_earlier_my_channel_login_keeps_every_control():
-    """TES-35: an earlier 15-permission login still passes every dashboard control
-    (a guard: this already held before the new scopes were added)."""
+    """TES-35: an older 15-permission login still passes every dashboard control."""
     for control in Control:
         result = access(control, broadcaster=True, moderator=False,
                         scopes=list(_EARLIER_MY_CHANNEL), live=True)

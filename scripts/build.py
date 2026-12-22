@@ -1,19 +1,10 @@
-"""Local packaging script: icons -> PyInstaller -> (macOS) ad-hoc codesign.
-
-Usage::
+"""Local packaging, mirroring CI: icons, PyInstaller, then ad hoc codesign on macOS. Makes
+dist/chattersyn.app (macOS) or dist/chattersyn/ (plus a .deb on Linux); --app-store makes
+the sandboxed App Store test build in dist/appstore/ and uploads nothing.
 
     uv sync --group build   # once, to install pyinstaller + pillow
     uv run python scripts/build.py
-    uv run python scripts/build.py --app-store   # macOS: the App Store test build
-
-Outputs dist/chattersyn.app (macOS) or dist/chattersyn/ (Windows/Linux),
-plus a .deb on Linux. Mirrors .github/workflows/build.yml so local builds
-match CI output. --app-store builds dist/appstore/ChatterSyn.app instead: the
-sandboxed Mac App Store build with build number 0, signed ad hoc with its sandbox
-entitlements so it runs under the App Sandbox on this Mac. It uploads nothing.
-
-Robust against the sandboxed dev shell's UF_HIDDEN quirk: the venv self-heal
-runs first (best effort), and the icon step needs no Qt platform plugin.
+    uv run python scripts/build.py --app-store
 """
 
 from __future__ import annotations
@@ -41,11 +32,8 @@ def _run(name: str, cmd: list[str], env: dict[str, str]) -> int:
 
 
 def _signing_identity() -> str | None:
-    """The user's stable self-signed cert (Keychain Access -> Certificate
-    Assistant -> Code Signing), matched by name. Signing with it keeps the
-    app's code identity stable across rebuilds — an ad-hoc signature is the
-    binary's content hash, so macOS Keychain treats every rebuild as a new
-    app and re-asks for the credential password on every launch."""
+    """The user's self-signed code signing certificate, by name: unlike an ad hoc
+    signature it keeps the app's identity across rebuilds, so Keychain doesn't ask again."""
     out = subprocess.run(
         ["security", "find-identity", "-p", "codesigning"],
         capture_output=True, text=True,
@@ -89,6 +77,7 @@ def _build_app_store(env: dict[str, str]) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Command-line entry point; returns the exit code."""
     parser = argparse.ArgumentParser(description="Build ChatterSyn for this OS, as CI does.")
     parser.add_argument("--app-store", action="store_true",
                         help="macOS: build the sandboxed Mac App Store test build in "
@@ -115,11 +104,8 @@ def main(argv: list[str] | None = None) -> int:
                 ["codesign", "--force", "--deep", "--sign", identity, str(app)],
                 cwd=ROOT, env=env,
             ).returncode:
-                # The iCloud file provider re-tags files under ~/Documents
-                # with com.apple.provenance xattrs asynchronously after they
-                # are written. Codesign's "detritus" hygiene check trips on
-                # those, so strip them once more right after signing — they
-                # do not affect the signature itself (content is unchanged).
+                # iCloud re-tags files under ~/Documents with provenance xattrs after
+                # they are written; strip them again (the signature is unaffected).
                 subprocess.run(["xattr", "-cr", str(app)], check=False)
                 print(f"built {app}")
                 print(_APP_INSTALL_TIP)

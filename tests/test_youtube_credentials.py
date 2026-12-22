@@ -4,7 +4,7 @@ Google sign-in for everything else (YQB-21..27, 43..45)."""
 import httpx
 import pytest
 
-from chattersyn.config.settings import Settings
+from chattersyn.config import Settings
 from chattersyn.services.youtube.api import YouTubeApi, YoutubeApiError
 from chattersyn.services.youtube.quota import Pool, QuotaTracker
 from chattersyn.services.youtube.service import YouTubeService
@@ -200,8 +200,7 @@ async def test_api_key_problem_texts():
 
 
 async def test_own_key_replaces_builtin_key_AVF_58(app_store, monkeypatch):
-    """AVF-58: an App Store build user who isn't signed in and saved their own key
-    reads with it; the App Store pool's estimate doesn't grow."""
+    """AVF-58: an own key reads in place of the built-in key; the App Store pool doesn't grow."""
     from chattersyn import edition
 
     monkeypatch.setattr(edition, "APP_STORE_YOUTUBE_KEY", "BUILTIN")

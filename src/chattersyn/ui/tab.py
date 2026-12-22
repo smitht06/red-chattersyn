@@ -3,6 +3,7 @@ shared input bar whose messages post to both chats."""
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from collections.abc import Callable
 
@@ -18,17 +19,38 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..config.settings import Settings
-from ..models.message import Message, Platform
+from ..config import Settings
+from ..models import Message, Platform
 from .chat_view import ChatView
 from .input_widget import InputWidget
 from .message_model import MessageModel, PlatformProxyModel
+from .notices import WelcomePanel
 from .pin_banner import PinBanner
 from .tab_header import TabHeader
-from .welcome_panel import WelcomePanel
+
+
+def format_stream_status(title: str, viewers: int, started_at: str) -> str:
+    """'Title · 1,234 viewers · up 1:02:03' (missing parts are dropped)."""
+    parts: list[str] = []
+    if title:
+        parts.append(title)
+    if viewers:
+        parts.append(f"{viewers:,} viewers")
+    if started_at:
+        try:
+            started = dt.datetime.fromisoformat(started_at.replace("Z", "+00:00"))
+            total = int((dt.datetime.now(dt.UTC) - started).total_seconds())
+            if total >= 0:
+                hours, rem = divmod(total, 3600)
+                minutes, seconds = divmod(rem, 60)
+                parts.append(f"up {hours}:{minutes:02d}:{seconds:02d}")
+        except ValueError:
+            pass  # malformed started_at: no uptime part
+    return " · ".join(parts) or "live"
 
 
 class Tab(QWidget):
+    """One chat tab: a Twitch channel and/or a YouTube stream, its header, views and banners."""
     usercard_requested = Signal(object, str)  # Message, login
     reply_requested = Signal(object)          # Message
     search_requested = Signal(str, bool)      # selection, all_tabs
@@ -148,9 +170,11 @@ class Tab(QWidget):
     # -- API ----------------------------------------------------------------------
 
     def set_send_handler(self, handler: Callable[[str], None]) -> None:
+        """Set the function that sends what the user types in this tab."""
         self.send_handler = handler
 
     def add_message(self, msg: Message) -> None:
+        """Queue a message; the rows appear at the next batch."""
         if not self._has_chat and not msg.is_system:
             self._has_chat = True  # the first chat message replaces the welcome panel
             self._show_page()
@@ -158,8 +182,21 @@ class Tab(QWidget):
         if not self._flush_timer.isActive():
             self._flush_timer.start()
 
+    def system_channel(self, platform: Platform) -> str:
+        """The channel this tab's system rows for `platform` belong to."""
+        if platform is Platform.TWITCH:
+            return self.twitch_channel
+        return self.youtube_live_chat_id or self.youtube_video_id or ""
+
+    def twitch_note(self, text: str) -> None:
+        """A Twitch system row in this tab."""
+        self.add_message(Message.system(
+            Platform.TWITCH, self.system_channel(Platform.TWITCH), text))
+
+
     @property
     def message_model(self) -> MessageModel:
+        """The tab's model, shared by its views."""
         return self._model
 
     def set_side_by_side(self, enabled: bool) -> None:
@@ -169,6 +206,7 @@ class Tab(QWidget):
         self.header.set_side_by_side(enabled)
 
     def side_by_side(self) -> bool:
+        """Whether Twitch and YouTube show in two panes."""
         return self._side_by_side
 
     def set_welcome(self, visible: bool) -> None:
@@ -177,9 +215,11 @@ class Tab(QWidget):
         self._show_page()
 
     def welcome_visible(self) -> bool:
+        """Whether the welcome panel shows instead of the chat."""
         return self._stack.currentWidget() is self.welcome
 
     def has_chat(self) -> bool:
+        """Whether a chat message (not a system row) has arrived."""
         return self._has_chat
 
     def _show_page(self) -> None:
@@ -189,10 +229,12 @@ class Tab(QWidget):
             self._stack.setCurrentIndex(1 if self._side_by_side else 0)
 
     def set_twitch(self, channel: str, live: bool = False) -> None:
+        """Set the Twitch channel and its live state."""
         self.twitch_channel = channel
         self.header.set_twitch(channel, live)
 
     def set_youtube(self, title: str, live: bool = False) -> None:
+        """Set the YouTube stream title and its live state."""
         self.youtube_title = title
         self.header.set_youtube(title, live)
 
@@ -215,6 +257,7 @@ class Tab(QWidget):
         self.header.set_status(" · ".join(parts))
 
     def refresh_visuals(self) -> None:
+        """Redraw every view (theme, scale or settings changed)."""
         for view in self._all_views():
             view.refresh_visuals()
 
@@ -255,6 +298,7 @@ class Tab(QWidget):
         self._offer_banner.show()
 
     def hide_offer(self) -> None:
+        """Hide the "Send to X only" banner."""
         self._offer_banner.hide()
 
     def show_reply(self, parent_id: str, parent_login: str, display_name: str) -> None:

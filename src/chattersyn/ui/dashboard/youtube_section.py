@@ -1,7 +1,6 @@
-"""YouTube section of the dashboard: the tab's YouTube stream (channel, live
-state, viewers, uptime, likes, subscribers, title) and, on the user's own
-stream, the editable title and category. Widgets only: the controller does the
-YouTube calls and decides what is editable."""
+"""The Dashboard's YouTube section: the tab's stream facts and, on the user's own stream,
+the title and category to edit. Widgets only: the YouTube dashboard controller makes the
+calls and decides what is editable."""
 
 from __future__ import annotations
 
@@ -20,7 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from chattersyn.services.twitch.dashboard import format_uptime
-from chattersyn.services.youtube.dashboard import likes_text
+from chattersyn.services.youtube.service import likes_text
 
 from .section import FoldSection, StatusLine
 
@@ -38,6 +37,7 @@ def _count(n: int, word: str) -> str:
 
 
 class YouTubeSection(FoldSection):
+    """The Dashboard's YouTube section: the tab's stream facts and, on the own stream, title and category editing."""
     save_requested = Signal()
     connect_clicked = Signal()
 
@@ -120,6 +120,7 @@ class YouTubeSection(FoldSection):
     # -- stream facts ----------------------------------------------------------------
 
     def set_channel(self, name: str) -> None:
+        """Show the channel name ("" hides it)."""
         self.channel_label.setText(name)
         self.channel_label.setVisible(bool(name))
 
@@ -148,13 +149,16 @@ class YouTubeSection(FoldSection):
         self.state_label.setVisible(bool(text))
 
     def set_subscribers(self, text: str) -> None:
+        """Show the subscriber count text ("" hides it)."""
         self.subscribers_label.setText(text)
         self.subscribers_label.setVisible(bool(text))
 
     def set_connect(self, shown: bool) -> None:
+        """Show or hide the Connect YouTube button."""
         self.connect_button.setVisible(shown)
 
     def stop(self) -> None:
+        """Stop the uptime timer."""
         self._timer.stop()
 
     def _tick(self) -> None:
@@ -176,12 +180,13 @@ class YouTubeSection(FoldSection):
         return self._values["title"], self._values["category"]
 
     def set_editable(self, editable: bool) -> None:
+        """Allow title and category edits (the user's own stream only)."""
         self._editable = editable
         self._refresh()
 
     def set_categories(self, items: list[tuple[str, str]] | None) -> None:
         """(id, name) pairs YouTube lets videos use; None = not read yet. The same
-        list again changes nothing: an open list stays open (AVF-82)."""
+        list again changes nothing: an open list stays open."""
         new = list(items) if items is not None else None
         if new == self._categories:
             return
@@ -200,6 +205,7 @@ class YouTubeSection(FoldSection):
         return title, category
 
     def set_edits(self, title: str | None, category_id: str | None) -> None:
+        """Put back unsaved edits (None leaves that field as it is)."""
         if title is not None:
             self.title_edit.setText(title)
             self._edited.add("title")
@@ -208,6 +214,7 @@ class YouTubeSection(FoldSection):
         self._refresh()
 
     def edited_fields(self) -> set[str]:
+        """Which of "title" and "category" the user has changed."""
         return set(self._edited)
 
     def clear_edits(self) -> None:
@@ -239,7 +246,7 @@ class YouTubeSection(FoldSection):
         for widget in (self.category_caption, self.category_combo, self.save_button,
                        self.revert_button):
             widget.setVisible(editable)
-        # No list, or the video's category not in it: empty and locked (YDB-60).
+        # No list, or the video's category not in it: empty and locked.
         self.category_combo.setEnabled(self.category_combo.currentIndex() >= 0)
         self.title_caption.setText(
             TITLE_LABEL + (" (edited)" if "title" in self._edited else ""))

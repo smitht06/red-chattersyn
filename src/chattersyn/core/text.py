@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from ..models.message import TextRun
+from ..models import TextRun
 
 TWITCH_MESSAGE_LIMIT = 500  # codepoints
 YOUTUBE_MESSAGE_LIMIT = 200  # characters
@@ -31,11 +31,8 @@ def utf16_to_py_map(text: str) -> list[int]:
 
 
 def utf16_range_to_py(text: str, start_units: int, end_units: int) -> tuple[int, int]:
-    """Convert a half-open UTF-16 unit range [start, end) to Python str indices.
-
-    Twitch's `emotes` tag gives zero-based, *inclusive* end indices in UTF-16
-    units; callers pass end+1 here.
-    """
+    """A half-open UTF-16 range [start, end) as Python str indices (Twitch's end
+    indices are inclusive: callers pass end+1)."""
     mapping = utf16_to_py_map(text)
     total = len(mapping) - 1
     py_start = mapping[min(start_units, total)]
@@ -44,13 +41,9 @@ def utf16_range_to_py(text: str, start_units: int, end_units: int) -> tuple[int,
 
 
 def parse_emotes_tag(text: str, tag: str) -> list[tuple[str, int, int]]:
-    """Parse an IRC `emotes` tag into (emote_id, py_start, py_end) triples.
-
-    Tag indices are zero-based UTF-16 code units, END-INCLUSIVE, relative to
-    the FULL message text — including the CTCP ACTION prefix (`\\x01ACTION `)
-    for /me messages. Returns half-open Python str indices into the same full
-    text. Callers that strip the ACTION wrapper must shift the ranges back.
-    """
+    """An IRC `emotes` tag as (emote_id, start, end) str ranges. The tag counts UTF-16
+    units, end inclusive, over the full text including a /me ACTION prefix: callers
+    that strip the prefix shift the ranges."""
     if not tag:
         return []
     mapping = utf16_to_py_map(text)
@@ -79,11 +72,8 @@ def truncate_codepoints(text: str, limit: int) -> str:
 
 
 def prepare_twitch_send(text: str) -> tuple[str, bool]:
-    """Sanitize for IRC and resolve the /me ACTION prefix.
-
-    Returns (payload, is_action). Shared by IRC.send and the SendCoordinator
-    so the optimistic message shows exactly what goes on the wire.
-    """
+    """(payload, is_action): text made safe for IRC, with /me resolved. Shared by the
+    IRC sender and SendCoordinator, so an own row shows exactly what is sent."""
     text = " ".join(text.replace("\x00", "").splitlines())
     is_action = text.startswith("/me ") and len(text) > 4
     body = text[4:].lstrip() if is_action else text
@@ -99,12 +89,8 @@ def iter_urls(text: str) -> list[str]:
 
 
 def emote_tokens(text: str) -> list[str]:
-    """Whitespace-delimited tokens for third-party emote matching.
-
-    Tries the raw token, then the token with trailing sentence punctuation
-    stripped (so `KEKW,` still matches `KEKW`; leading punctuation like `:)`
-    is kept since FFZ/BTTV emotes are often pure punctuation).
-    """
+    """Tokens for third-party emote matching: each word as typed, then without trailing
+    punctuation (`KEKW,`); leading punctuation stays, as some emotes are only that."""
     tokens: list[str] = []
     for raw in _TOKEN_RE.findall(text):
         if raw in tokens:

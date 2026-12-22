@@ -1,9 +1,5 @@
-"""Event-level mapping: parsed Twitch IRC lines -> app events.
-
-The mapper is pure (no network): badge images, emote names and third-party
-emotes are resolved through injected callbacks, so the whole PRIVMSG/USERNOTICE
-surface is unit-testable.
-"""
+"""Maps parsed Twitch IRC lines to app events. Pure: badges and emotes are looked up
+through injected callbacks, so every PRIVMSG/USERNOTICE path is unit-testable."""
 
 from __future__ import annotations
 
@@ -14,8 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ...core.text import URL_RE, emote_tokens, link_runs, parse_emotes_tag
-from ...models.emote import Emote
-from ...models.message import Author, Badge, ImageRun, Message, MessageFlags, Platform, TextRun
+from ...models import Author, Badge, Emote, ImageRun, Message, MessageFlags, Platform, TextRun
 
 # -- lookups (injected) --------------------------------------------------------
 
@@ -127,11 +122,8 @@ class Names:
 
 @dataclass
 class UserState:
-    """USERSTATE: the connected account's own state in a channel.
-
-    `mod` is True when the account is a moderator (or the broadcaster) there —
-    the driver for moderation mode's per-channel shield.
-    """
+    """USERSTATE: the account's own state in a channel; `mod` is True for a moderator
+    or the broadcaster there."""
 
     channel: str
     mod: bool = False
@@ -166,10 +158,8 @@ def parse_badges(tags: dict[str, str], badge_lookup: BadgeLookup | None = None) 
             set_id=set_id,
             version_id=version_id,
             title=set_id,
-            # Helix data supplies the image URLs too (a per-version GUID keyed
-            # on static-cdn.jtvnw.net); the IRC tag's set/version pair alone
-            # can't be mapped to an image without Helix, so leave urls empty
-            # and let the delegate show a labelled placeholder instead.
+            # Without Helix the tag's set/version can't map to an image: the delegate
+            # shows a labelled placeholder.
             urls={},
         ))
     return badges
@@ -231,13 +221,8 @@ def build_runs(
     theme: str = "dark",
     channel: str | None = None,
 ) -> list:
-    """Build render runs from text + parsed Twitch emote ranges.
-
-    Twitch ranges are authoritative; the gaps between them are tokenized on
-    whitespace and checked for URLs and third-party emotes. `channel` (the
-    message's channel) is passed to the lookups so scoped emotes resolve
-    against that channel's sets.
-    """
+    """Render runs from text and Twitch's emote ranges; the gaps are split on spaces and
+    checked for links and third-party emotes of `channel`."""
     runs: list = []
     pos = 0
     for emote_id, start, end in twitch_ranges:
@@ -453,9 +438,7 @@ class TwitchMapper:
 
     def _notice(self, irc, channel: str) -> Message | AuthFailed:
         text = irc.params[-1] if len(irc.params) >= 2 else ""
-        # Only the connection-level failure texts are AuthFailed; msg-id
-        # notices (msg_banned = a per-channel ban, msg_bad_auth) are
-        # channel-scoped and render as system rows where they belong.
+        # Only connection-level failures are AuthFailed; msg_* notices are per channel.
         if text in NOTICE_AUTH_FAILED:
             return AuthFailed(text)
         msg_id = irc.tags.get("msg-id", "")

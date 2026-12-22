@@ -106,8 +106,7 @@ def test_age_rating():
 
 
 def test_no_kofi_for_customers():
-    """MAS-54: nothing customers see mentions Ko-fi (the screenshots' pictures are
-    checked by eye: none shows Settings → About)."""
+    """MAS-54: nothing customers see mentions Ko-fi."""
     kofi = re.compile(r"ko-?fi", re.IGNORECASE)
     for key, text in _customer_text().items():
         assert not kofi.search(text), key
@@ -116,8 +115,7 @@ def test_no_kofi_for_customers():
 
 
 def test_youtube_caveat():
-    """MAS-55: YouTube chats are read without signing in, within a shared daily limit an
-    own API key avoids; sending, moderating and editing need an own Google Cloud client."""
+    """MAS-55: YouTube reads need no sign-in within a shared limit; the rest needs an own client."""
     description = re.sub(r"\s+", " ", _listing()["description"])
     assert (
         "YouTube chats are read without signing in, within a daily limit shared by everyone "
@@ -131,8 +129,7 @@ def test_youtube_caveat():
 
 
 def test_youtube_lines_need_own_client_AVF_51():
-    """AVF-51: every line about sending to both chats, moderating or editing the stream,
-    or joining the user's own YouTube chat says YouTube needs the own Google Cloud client."""
+    """AVF-51: every line about sending, moderating or editing says YouTube needs an own client."""
     lines = [line for line in _listing()["description"].splitlines() if line.strip()]
     claims = ("sends to both", "send to both", "edited in place", "ban, timeout", "YouTube live chat as soon")
     found = [line for line in lines if any(claim in line for claim in claims)]
@@ -191,8 +188,7 @@ def test_review_notes_chat_safety_AVF_53():
 
 
 def test_review_notes_hold_no_credentials():
-    """MAS-58: one place, for the recording's link, alone on its line; no place for a
-    Google account or a key, and no credentials."""
+    """MAS-58: the notes have one place, for the recording's link, and no credentials."""
     notes = NOTES.read_text(encoding="utf-8")
     lines = [line.strip() for line in notes.splitlines() if line.strip()]
     assert re.findall(r"<[^<>\n]+>", notes) == ["<screen recording link>"]
@@ -204,8 +200,7 @@ def test_review_notes_hold_no_credentials():
 
 
 def test_readme_says_where_each_value_goes():
-    """MAS-49, MAS-50: the kit's README names every value, with its place in App Store
-    Connect."""
+    """MAS-49, MAS-50: the kit's README names every value and its place in App Store Connect."""
     readme = (KIT / "README.md").read_text(encoding="utf-8")
     listing = _listing()
     values = [key for key, value in listing.items() if not isinstance(value, dict)]

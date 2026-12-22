@@ -1,17 +1,11 @@
-"""Check the Apple files before they go into GitHub secrets: the App Store build's
-(docs/app-store-setup.md), the Developer ID certificate the signed Mac download is
-signed with (docs/developer-id-setup.md), or both. macOS only for the App Store files:
-the profile is decoded with `security`.
+"""Check the Apple files before they go into GitHub secrets: the App Store build's files
+(all or none) and the Developer ID certificate. Prints one ok/FAIL line per check and each
+expiry date, never a password, key or token. Its .p12 readers also serve appstore_ci.
 
     uv run python scripts/appstore_check.py --dist-p12 dist.p12 --installer-p12 installer.p12 \\
         --profile ChatterSyn.provisionprofile --api-key-p8 AuthKey_XXXX.p8 \\
         --key-id XXXX --issuer-id <issuer UUID>
     uv run python scripts/appstore_check.py --developer-id-p12 developer-id.p12
-
-The App Store files go together (all or none); --developer-id-p12 can come alone or
-with them. It asks for each certificate's password without showing it, prints one
-"ok:" or "FAIL:" line per check and every expiry date, and exits 1 when anything fails.
-It never prints or saves a password, the API key or a token.
 """
 
 from __future__ import annotations
@@ -19,6 +13,8 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import getpass as getpass_module
+import hashlib
+import plistlib
 import subprocess
 import sys
 from collections.abc import Callable
@@ -27,20 +23,108 @@ from pathlib import Path
 
 from appstore_bundle import BUNDLE_ID
 from appstore_ci import AppStoreConnect, AppStoreConnectError
-from appstore_files import (
-    APPLE_DISTRIBUTION,
-    DEVELOPER_ID_APPLICATION,
-    MAC_INSTALLER_DISTRIBUTION,
-    CertInfo,
-    ProfileInfo,
-    decode_profile,
-    load_p12,
-    profile_info,
-)
+from cryptography import x509
+from cryptography.hazmat.primitives.serialization import Encoding, pkcs12
+from cryptography.x509.oid import NameOID
+
+APPLE_DISTRIBUTION = "Apple Distribution"
+MAC_INSTALLER_DISTRIBUTION = "Mac Installer Distribution"
+DEVELOPER_ID_APPLICATION = "Developer ID Application"
+# Common-name prefixes Apple has used for each kind (the older names are still issued).
+_KINDS = {
+    "Apple Distribution:": APPLE_DISTRIBUTION,
+    "3rd Party Mac Developer Application:": APPLE_DISTRIBUTION,
+    "Mac Installer Distribution:": MAC_INSTALLER_DISTRIBUTION,
+    "3rd Party Mac Developer Installer:": MAC_INSTALLER_DISTRIBUTION,
+    "Developer ID Application:": DEVELOPER_ID_APPLICATION,
+}
+
+
+@dataclass(frozen=True)
+class CertInfo:
+    """A certificate read from a .p12 file."""
+    common_name: str
+    kind: str  # "Apple Distribution", "Mac Installer Distribution", or the CN's prefix
+    team_id: str
+    not_after: dt.datetime  # UTC
+    sha1: str  # over the DER, upper-case hex, as profiles list certificates
+    has_private_key: bool = True  # False for a .p12 exported without its key: it can't sign
+
+
+@dataclass(frozen=True)
+class ProfileInfo:
+    """A provisioning profile's facts the checks need."""
+    bundle_id: str
+    team_id: str
+    mac_app_store: bool
+    expires: dt.datetime  # UTC
+    cert_sha1s: frozenset[str]
+
+
+def _sha1(der: bytes) -> str:
+    return hashlib.sha1(der).hexdigest().upper()
+
+
+def _key_and_certificate(data: bytes, password: str) -> tuple[object, x509.Certificate]:
+    key, certificate, chain = pkcs12.load_key_and_certificates(data, password.encode())
+    if key is None and certificate is None and chain:
+        # Exported without its private key: nothing pairs the certificate with a key, so
+        # it comes back among the additional certificates.
+        certificate = chain[0]
+    if certificate is None:
+        raise ValueError("the .p12 file holds no certificate")
+    return key, certificate
+
+
+def _certificate(data: bytes, password: str) -> x509.Certificate:
+    return _key_and_certificate(data, password)[1]
+
+
+def certificate_der(data: bytes, password: str) -> bytes:
+    """The certificate in a .p12 file, DER-encoded, to import it on its own. ValueError as load_p12."""
+    return _certificate(data, password).public_bytes(Encoding.DER)
+
+
+def load_p12(data: bytes, password: str) -> CertInfo:
+    """The certificate in a .p12 file. ValueError for a wrong password or no certificate."""
+    key, certificate = _key_and_certificate(data, password)
+    subject = certificate.subject
+    common_name = str(subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value)
+    units = subject.get_attributes_for_oid(NameOID.ORGANIZATIONAL_UNIT_NAME)
+    kind = next((name for prefix, name in _KINDS.items() if common_name.startswith(prefix)),
+                common_name.split(":", 1)[0])
+    return CertInfo(common_name, kind, str(units[0].value) if units else "",
+                    certificate.not_valid_after_utc, _sha1(certificate.public_bytes(Encoding.DER)),
+                    has_private_key=key is not None)
+
+
+def decode_profile(path: Path, run=subprocess.run) -> dict:
+    """A provisioning profile's plist (it is a signed CMS message); macOS only."""
+    decoded = run(["security", "cms", "-D", "-i", str(path)], capture_output=True, check=True)
+    return plistlib.loads(decoded.stdout)
+
+
+def profile_info(plist: dict) -> ProfileInfo:
+    """The facts of a decoded profile plist."""
+    team = (plist.get("TeamIdentifier") or [""])[0]
+    entitlements = plist.get("Entitlements", {})
+    app_identifier = (entitlements.get("com.apple.application-identifier")
+                      or entitlements.get("application-identifier", ""))
+    bundle_id = app_identifier.removeprefix(f"{team}.")
+    # Developer ID profiles provision all devices; development profiles list devices.
+    mac_app_store = ("OSX" in plist.get("Platform", []) and "ProvisionedDevices" not in plist
+                     and plist.get("ProvisionsAllDevices") is not True)
+    expires = plist["ExpirationDate"]
+    if expires.tzinfo is None:  # plistlib gives naive UTC datetimes
+        expires = expires.replace(tzinfo=dt.UTC)
+    return ProfileInfo(bundle_id, team, mac_app_store, expires,
+                       frozenset(_sha1(der) for der in plist.get("DeveloperCertificates", [])))
+
 
 
 @dataclass(frozen=True)
 class Check:
+    """One check's result and the line it prints."""
     ok: bool
     text: str
 
@@ -53,6 +137,7 @@ def _expiries(dist: CertInfo, installer: CertInfo, profile: ProfileInfo) -> list
 
 def run_checks(dist: CertInfo, installer: CertInfo, profile: ProfileInfo,
                app_lookup: Callable[[], str | None], now: dt.datetime) -> list[Check]:
+    """Every check of the App Store files against each other and today's date."""
     checks = [
         Check(profile.mac_app_store, "the profile is a Mac App Store profile" if profile.mac_app_store
               else "the profile is not a Mac App Store profile (make a Mac App Store Connect "
@@ -133,6 +218,7 @@ def _load(kind: str, path: Path, getpass, out) -> CertInfo | None:
 
 
 def main(argv: list[str] | None = None, getpass=getpass_module.getpass, out=print) -> int:
+    """Command-line entry point; returns the exit code."""
     parser = argparse.ArgumentParser(
         description="Check the Apple files: the App Store build's, the Developer ID certificate, or both.")
     parser.add_argument("--dist-p12", type=Path, help="Apple Distribution certificate (.p12)")

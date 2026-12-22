@@ -1,16 +1,9 @@
 #!/usr/bin/env python3
-"""Generate the Homebrew cask for one macOS release from the template.
+"""Generate the Homebrew cask and its README for one macOS release from the template.
+The sha256 must hash the remote release asset brew downloads, never a local rebuild
+(rebuilds aren't byte-identical).
 
-Usage::
-
-    gen_cask.py <version> <sha256> <out-dir>
-
-Substitutes __VERSION__ / __SHA256__ in
-packaging/homebrew/Casks/chattersyn.rb and writes Casks/chattersyn.rb plus
-README.md under <out-dir>. Mirrors build_deb.py's control-template
-substitution. The sha256 must be the digest of the *remote* release asset —
-the exact bytes brew will download — never a fresh local rebuild (rebuilds
-are not byte-identical and brew would fail the checksum verification).
+Usage: gen_cask.py <version> <sha256> <out-dir>
 """
 
 from __future__ import annotations
@@ -25,6 +18,7 @@ TEMPLATE_DIR = ROOT / "packaging" / "homebrew"
 
 
 def generate(version: str, sha256: str, out_dir: Path) -> None:
+    """Write Casks/chattersyn.rb and README.md for this version under out_dir."""
     if not re.fullmatch(r"[0-9a-f]{64}", sha256, re.IGNORECASE):
         raise ValueError(f"invalid sha256: {sha256!r}")
     template = (TEMPLATE_DIR / "Casks" / "chattersyn.rb").read_text()
@@ -38,6 +32,7 @@ def generate(version: str, sha256: str, out_dir: Path) -> None:
 
 
 def main() -> int:
+    """Command-line entry point; returns the exit code."""
     if len(sys.argv) != 4:
         print(__doc__, file=sys.stderr)
         return 2

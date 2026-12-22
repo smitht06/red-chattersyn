@@ -3,6 +3,7 @@
 # windows (the dock, the detached window).
 
 import contextlib
+import inspect
 import sys
 from pathlib import Path
 
@@ -95,6 +96,55 @@ def _delete_leftover_windows(qapp):
         if type(w).__name__ in ("MainWindow", "DetachedWindow"):
             w.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+@pytest.fixture
+def qsettings(tmp_path):
+    """A temp-file QSettings, so a window's geometry never touches the real preferences."""
+    from PySide6.QtCore import QSettings
+
+    return QSettings(str(tmp_path / "qt.ini"), QSettings.Format.IniFormat)
+
+
+@pytest.fixture
+async def make_window(qsettings):
+    """`make_window(tabs=None, settings=None)`: a demo MainWindow on the test's QSettings,
+    its demo feeds stopped; `tabs` goes into the settings. Closed at teardown, with a
+    Helix client a test gave it."""
+    import shiboken6
+
+    from chattersyn.config import Settings
+    from chattersyn.ui.main_window import MainWindow
+
+    windows = []
+
+    def make(tabs: list[dict] | None = None, settings: dict | None = None) -> MainWindow:
+        data = dict(settings or {})
+        if tabs is not None:
+            data["tabs"] = tabs
+        window = MainWindow(Settings(data), demo=True, qsettings=qsettings)
+        for feed in list(window.feeds):
+            feed.stop()
+        window.feeds.clear()
+        windows.append(window)
+        return window
+
+    yield make
+    for window in windows:
+        if not shiboken6.isValid(window):
+            continue
+        for feed in list(window.feeds):
+            feed.stop()
+        close = getattr(getattr(window.twitch, "helix", None), "close", None)
+        if inspect.iscoroutinefunction(close):
+            await close()
+        window.close()
+
+
+@pytest.fixture
+async def win(make_window):
+    """A demo window with one Twitch tab, alice."""
+    return make_window([{"twitch_channel": "alice"}])
 
 
 @pytest.fixture

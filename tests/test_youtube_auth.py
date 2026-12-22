@@ -7,26 +7,12 @@ import urllib.parse
 from types import SimpleNamespace
 
 import pytest
+from fakes import DictStore
 from google.auth.exceptions import RefreshError
 from google.oauth2.credentials import Credentials
 
 from chattersyn.services.youtube import auth as auth_module
 from chattersyn.services.youtube.auth import TOKEN_KEY, YouTubeAuth, YouTubeAuthError
-
-
-class DictStore:
-    def __init__(self, data=None):
-        self.data = dict(data or {})
-
-    def get(self, key):
-        return self.data.get(key)
-
-    def set(self, key, value):
-        self.data[key] = value
-
-    def delete(self, key):
-        self.data.pop(key, None)
-
 
 CLIENT_SECRETS = {
     "installed": {
@@ -174,8 +160,7 @@ def test_nothing_configured_without_any_client(no_builtin_client):
 
 
 def test_app_store_has_no_builtin_client(app_store, builtin_client):
-    """AVF-29/D2, GSI-4 (no longer): the App Store build signs in only with an own client:
-    no built-in client, so Connect YouTube can't reach ChatterSyn's sign-in."""
+    """AVF-29, GSI-4 (no longer): the App Store build has no built-in client to sign in with."""
     assert auth_module.builtin_client_config() is None
     auth = YouTubeAuth(None, DictStore())
     assert not auth.configured()
@@ -191,8 +176,7 @@ def _grant(client_id, expiry="2099-01-01T00:00:00Z"):
 
 
 def test_forget_builtin_grant_deletes_only_the_builtin_one(builtin_client):
-    """AVF-32/33: a stored grant of the built-in client is deleted on this Mac (no
-    request to Google); an own client's grant is kept."""
+    """AVF-32/33: the built-in grant is deleted here, no Google request; an own one is kept."""
     store = DictStore()
     store.data[TOKEN_KEY] = _grant("builtin.apps.googleusercontent.com")
     auth = YouTubeAuth(None, store)
@@ -207,8 +191,7 @@ def test_forget_builtin_grant_deletes_only_the_builtin_one(builtin_client):
 
 
 async def test_app_store_own_client_skips_the_relay(fake_flow, app_store, builtin_client):
-    """GSI-2: in the App Store build, an own client signs in with Google's token URI,
-    and a later Connect YouTube signs in with that client again."""
+    """GSI-2: in the App Store build an own client uses Google's token URI, again on Connect."""
     store = DictStore()
     auth = YouTubeAuth(None, store)
     auth.set_client_secrets(CLIENT_SECRETS)
@@ -225,8 +208,7 @@ async def test_app_store_own_client_skips_the_relay(fake_flow, app_store, builti
 
 
 def test_is_builtin_client_id(monkeypatch, builtin_client):
-    """GSI-10: only the built-in client's id is the built-in client, and nothing is
-    while a build has no built-in client."""
+    """GSI-10: only the built-in client's id is built-in; none is in a build without one."""
     assert auth_module.is_builtin_client_id("builtin.apps.googleusercontent.com")
     assert not auth_module.is_builtin_client_id("cid.apps.googleusercontent.com")
     assert not auth_module.is_builtin_client_id(None)
@@ -300,10 +282,7 @@ async def test_begin_flow_without_secrets_raises(no_builtin_client):
 
 
 async def test_builtin_sign_in_renews_through_the_relay(monkeypatch, builtin_client):
-    """The built-in sign-in, and its renewal after a restart, both go through the
-    sign-in relay: google-auth points a grant loaded from storage at Google's token
-    endpoint, which refuses the relay's placeholder secret and signs the user out. The
-    real OAuth flow runs; only its network calls are faked."""
+    """The built-in sign-in, and its renewal after a restart, go through the sign-in relay."""
     from requests_oauthlib import OAuth2Session
 
     exchanged = []
@@ -375,7 +354,7 @@ async def test_ensure_valid_clears_on_invalid_grant(monkeypatch):
                         staticmethod(lambda info: creds))
 
     notices = []
-    from chattersyn.core.bus import bridge
+    from chattersyn.core.async_tools import bridge
     connection = bridge.auth_state.connect(
         lambda p, ok, detail: notices.append((p, ok, detail)))
     try:
@@ -433,7 +412,7 @@ async def test_begin_flow_twice_raises(fake_flow):
 
 
 async def test_wait_for_code_exchange_failure_reports(fake_flow, monkeypatch):
-    from chattersyn.core.bus import bridge
+    from chattersyn.core.async_tools import bridge
 
     store = DictStore()
     auth = YouTubeAuth(None, store)
@@ -466,8 +445,7 @@ async def test_clear_token():
 
 
 def test_clear_client_secrets_drops_client_and_its_grant(builtin_client):
-    """AVF-67: stopping the own client deletes it and the sign-in made with it, here
-    only; the built-in client is used again."""
+    """AVF-67: stopping the own client deletes it and its grant; the built-in client returns."""
     store = DictStore()
     auth = YouTubeAuth(None, store)
     auth.set_client_secrets(CLIENT_SECRETS)
@@ -507,8 +485,7 @@ def test_bad_client_file_messages_AVF_70(data, text):
 
 
 async def test_reloaded_own_client_grant_renews_at_google(monkeypatch):
-    """An own client's stored grant, reloaded after a restart and expired, renews at
-    Google's token endpoint, never the sign-in relay."""
+    """A reloaded, expired own-client grant renews at Google, never the relay."""
     store = DictStore({TOKEN_KEY: _token_blob(expiry="2020-01-01T00:00:00Z")})
     renewed = []
 

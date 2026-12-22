@@ -4,15 +4,12 @@ import datetime as dt
 import types
 
 import pytest
-from PySide6.QtCore import QSettings
 
-from chattersyn.config.settings import Settings
+from chattersyn.config import Settings
 from chattersyn.core.text import link_runs
-from chattersyn.models.emote import Emote
-from chattersyn.models.message import Author, ImageRun, Message, Platform, TextRun
+from chattersyn.models import Author, Emote, ImageRun, Message, Platform, TextRun
 from chattersyn.ui import chat_view as chat_view_module
 from chattersyn.ui.chat_view import ChatView
-from chattersyn.ui.main_window import MainWindow
 from chattersyn.ui.tab_header import TabHeader
 
 
@@ -60,14 +57,9 @@ def test_clicking_a_www_link_opens_https(qapp, monkeypatch):
 
 
 @pytest.fixture
-async def win(qapp, tmp_path):
-    w = MainWindow(Settings({}), demo=True,
-                   qsettings=QSettings(str(tmp_path / "qt.ini"), QSettings.Format.IniFormat))
-    for feed in list(w._feeds):
-        feed.stop()
-    w._feeds.clear()
-    yield w
-    w.close()
+async def win(make_window):
+    """The first-run demo window: one Stream tab."""
+    return make_window()
 
 
 def _youtube(text):
@@ -78,7 +70,7 @@ def _youtube(text):
 async def test_youtube_link_is_clickable(win):
     """PRF-45."""
     msg = _youtube("look https://example.com")
-    win._render_youtube_emotes(msg, "")
+    win.router.render_youtube_emotes(msg, "")
     assert _links(msg.runs) == [("https://example.com", "https://example.com")]
 
 
@@ -90,9 +82,9 @@ async def test_youtube_emote_and_link_both_render(win):
         def split_emote_text(self, text, channel=None):
             return [("Kappa", kappa), (" https://example.com", None)]
 
-    win._twitch = types.SimpleNamespace(registry=Registry())
+    win.twitch = types.SimpleNamespace(registry=Registry())
     msg = _youtube("Kappa https://example.com")
-    win._render_youtube_emotes(msg, "")
+    win.router.render_youtube_emotes(msg, "")
     assert any(isinstance(run, ImageRun) for run in msg.runs)
     assert _links(msg.runs) == [("https://example.com", "https://example.com")]
 

@@ -1,27 +1,13 @@
-"""Headless smoke run: boots ChatterSyn offscreen with the demo feed,
-renders the window to a PNG after a few seconds, then quits.
+"""Headless smoke run: boots ChatterSyn offscreen with the demo feed, renders the window to
+a PNG after a few seconds (default 4), then quits. Demo mode has no account, so stream
+facts are painted through the widgets' own setters.
 
 Usage: uv run python scripts/screenshot.py [output.png] [seconds] [--size WxH] [--scene NAME]
        [--app-store]
-(default 4 s; give emote images longer to load for store screenshots)
 
---size resizes the window before the grab; the PNG gets the window's size in
-device pixels, so QT_SCALE_FACTOR=2 with --size 1440x900 gives 2880×1800.
---scene picks what the window shows:
-  chat       the Stream tab's merged Twitch + YouTube demo chat (default);
-  tabs       several channel tabs, the current one with Twitch and YouTube
-             side by side;
-  dashboard  the Dashboard beside the chat, with sample stream facts and
-             activity.
---app-store shows the App Store edition, as App Store customers see it: it reads
-YouTube with a stand-in built-in key (so no YouTube sign-in prompt shows), and the
-window has no File/View/Help bar inside it (on a Mac that bar is the system's).
-Demo mode has no account, so this script paints a live stream's facts on the
-current tab's header (and the Dashboard) through the widgets' own setters, and
-it clears the status bar's demo-mode line before the grab.
-
-The Mac App Store screenshots (packaging/appstore/screenshots/, numbered in
-upload order):
+--size sets the window size (the PNG is in device pixels: QT_SCALE_FACTOR=2 doubles it);
+--scene is chat (default), tabs or dashboard; --app-store shows the App Store edition.
+The Mac App Store screenshots (packaging/appstore/screenshots/, in upload order):
 
     for shot in 1-chat 2-dashboard 3-tabs; do
       QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR=2 uv run python scripts/screenshot.py \\
@@ -50,8 +36,8 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication
 
 from chattersyn import edition
-from chattersyn.config.settings import Settings
-from chattersyn.models.message import Platform
+from chattersyn.config import Settings
+from chattersyn.models import Platform
 from chattersyn.services.twitch.dashboard import Access, Control, FeedEntry
 from chattersyn.ui import theme
 from chattersyn.ui.main_window import MainWindow
@@ -65,6 +51,7 @@ EXTRA_TABS = ("cozy_corner_tv", "speedrun_sam", "pixel_painter")
 
 
 def parse_size(text: str) -> tuple[int, int]:
+    """(width, height) from WIDTHxHEIGHT."""
     match = re.fullmatch(r"(\d+)x(\d+)", text)
     if not match:
         raise argparse.ArgumentTypeError(f"{text!r} is not WIDTHxHEIGHT, such as 1440x900")
@@ -91,9 +78,9 @@ def setup_scene(window: MainWindow, scene: str, *, app_store: bool) -> None:
     if app_store:
         window.menuBar().hide()  # on a Mac the menu bar is the system's, not the window's
     if scene == "tabs":
-        live_header(window._tabs[-1], EXTRA_TABS[-1], "Painting a pixel-art dragon", (342, 96))
+        live_header(window.notebook.tabs[-1], EXTRA_TABS[-1], "Painting a pixel-art dragon", (342, 96))
     else:
-        live_header(window._tabs[0], CHANNEL, STREAM_TITLE, (128, 57))
+        live_header(window.notebook.tabs[0], CHANNEL, STREAM_TITLE, (128, 57))
 
 
 def open_tabs(window: MainWindow) -> None:
@@ -117,7 +104,7 @@ def fill_dashboard(window: MainWindow) -> None:
     """The dashboard scene: the docked panel with sample facts, as a broadcaster
     signed in to both platforms sees it. Quick actions is folded, so the panel
     fits a 900-point window."""
-    host = window._dashboard_host
+    host = window.dashboard.host
     window.resizeDocks([host.dock], [DOCK_WIDTH], Qt.Orientation.Horizontal)
     panel = host.panel
     now = dt.datetime.now(dt.UTC)
@@ -157,6 +144,7 @@ def fill_dashboard(window: MainWindow) -> None:
 
 async def main(out_path: Path, wait: float, size: tuple[int, int] | None, scene: str,
                app_store: bool = False) -> None:
+    """Take the screenshot of one scene and save it to out_path."""
     # A throwaway QSettings: closing the window saves its geometry, which must
     # not overwrite the size of the user's real ChatterSyn window.
     scratch = QSettings(str(Path(tempfile.mkdtemp()) / "screenshot.ini"), QSettings.Format.IniFormat)
@@ -165,7 +153,7 @@ async def main(out_path: Path, wait: float, size: tuple[int, int] | None, scene:
         window.resize(*size)
     setup_scene(window, scene, app_store=app_store)
     if scene == "dashboard":
-        window._dashboard_host.show_panel()
+        window.dashboard.host.show_panel()
         await asyncio.sleep(0.5)  # let the controller paint its demo state first
         fill_dashboard(window)
     await asyncio.sleep(wait)  # let the demo feed accumulate
@@ -179,7 +167,7 @@ async def main(out_path: Path, wait: float, size: tuple[int, int] | None, scene:
     print(f"saved {out_path} ({pixmap.width()}×{pixmap.height()} device pixels)")
     # Stop feeds while the loop is still running so their cancellation settles
     # cleanly instead of surfacing "no running event loop" at Runner teardown.
-    for feed in window._feeds:
+    for feed in window.feeds:
         feed.stop()
     await asyncio.sleep(0)
     window.close()

@@ -1,14 +1,10 @@
-"""The listing push (app-store spec): make the Mac App Store listing in App Store Connect
-match packaging/appstore/, for English (U.S.). Run it by hand on the developer's Mac,
-with the same API key options as the setup checker; CI never runs it.
+"""Make the Mac App Store listing in App Store Connect match packaging/appstore/ (en-US).
+Run by hand, never in CI; it writes only to a version being prepared or rejected, and
+leaves What's New, other languages, App Privacy, price and availability alone.
 
     uv run python scripts/appstore_listing.py --api-key-p8 AuthKey_XXXX.p8 \\
         --key-id XXXX --issuer-id <issuer UUID>            # preview: writes nothing
     uv run python scripts/appstore_listing.py ... --apply  # writes the changes
-
-It writes only while the open App Store version is being prepared or was rejected. It
-leaves What's New (CI's), other languages, App Privacy, the price, availability and
-trader status alone.
 """
 
 from __future__ import annotations
@@ -74,10 +70,9 @@ _LABELS = {
     "marketingUrl": "marketing URL",
 }
 
-# The App Review values that must never be in the repository: asked on every run without
-# showing what is typed, sent only to App Store Connect. (key, label), in asking order;
-# the first six are appStoreReviewDetails attributes, the rest fill in the notes. No
-# Google account or YouTube API key: the App Store build reads YouTube with its own key.
+# App Review values that never go in the repository: asked hidden on every run, sent only
+# to App Store Connect. (key, label) in asking order; the first six are
+# appStoreReviewDetails attributes, the rest fill in the notes.
 PRIVATE = (
     ("demoAccountName", "Twitch review account user name"),
     ("demoAccountPassword", "Twitch review account password"),
@@ -186,6 +181,7 @@ def load_kit(folder: Path = KIT) -> Kit:
 
 @dataclass(frozen=True)
 class Resource:
+    """An App Store Connect resource as returned."""
     type: str  # JSON:API type, such as "appInfoLocalizations"
     id: str
     attributes: dict  # as App Store Connect returned them
@@ -255,6 +251,7 @@ class ListingConnect(AppStoreConnect):
                             for item in self._data(f"/v1/appScreenshotSets/{found}/appScreenshots"))
 
     def snapshot(self, app_id: str, version_id: str) -> Snapshot:
+        """Everything the listing push compares, read from App Store Connect."""
         infos = self._data(f"/v1/apps/{app_id}/appInfos", {"include": "primaryCategory,secondaryCategory"})
         info = next((item for item in infos if item["attributes"].get("state") not in _CLOSED_INFO), None)
         if info is None:
@@ -338,7 +335,7 @@ class ListingConnect(AppStoreConnect):
     def _processed(self, shots: list[tuple[str, str]], sleep, progress) -> bool:
         pending = dict(shots)
         for check in range(_PROCESSING_CHECKS):
-            if check and check % _CHECKS_PER_LINE == 0:  # a line at least every 30 s (AVF-44)
+            if check and check % _CHECKS_PER_LINE == 0:  # a line at least every 30 s
                 progress(f"Waiting for Apple to process the screenshots ({check * 5} s so far)…")
             for shot_id, name in list(pending.items()):
                 state = self._data(f"/v1/appScreenshots/{shot_id}")["attributes"].get("assetDeliveryState") or {}
@@ -359,6 +356,7 @@ class ListingConnect(AppStoreConnect):
         return False
 
     def create_review_detail(self, version_id: str, attributes: dict) -> None:
+        """Create the version's App Review details."""
         self._call("POST", "/v1/appStoreReviewDetails", body={"data": {
             "type": "appStoreReviewDetails", "attributes": attributes,
             "relationships": {"appStoreVersion": {"data": {"type": "appStoreVersions", "id": version_id}}},
@@ -393,8 +391,7 @@ def same(old, new) -> bool:
 
 def ask_private(getpass) -> dict[str, str]:
     """One hidden prompt per private App Review value, in PRIVATE order; "" keeps App
-    Store Connect's value. The password is kept exactly as typed (AVF-55); the rest
-    lose surrounding spaces."""
+    Store Connect's value. The password is kept exactly as typed; the rest are trimmed."""
     answers = {}
     for key, label in PRIVATE:
         typed = getpass(f"{label} (not shown; empty keeps App Store Connect's): ")
@@ -572,12 +569,13 @@ def run(store, kit: Kit, *, apply: bool, getpass, out, sleep) -> int:
             out(f"Wrote {len(found)} change{'' if len(found) == 1 else 's'}.")
         return 0
     except AppStoreConnectError as exc:
-        out(shorten(hide(str(exc), private)))  # hidden first, then cut (AVF-56)
+        out(shorten(hide(str(exc), private)))  # hidden first, then cut
         return 1
 
 
 def main(argv: list[str] | None = None, getpass=getpass_module.getpass, out=print,
          client: httpx.Client | None = None, sleep=time.sleep) -> int:
+    """Command-line entry point; returns the exit code."""
     parser = argparse.ArgumentParser(
         description="Push the Mac App Store listing in packaging/appstore/ to App Store Connect. "
                     "Without --apply it only lists what differs.")

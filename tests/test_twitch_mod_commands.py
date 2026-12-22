@@ -208,22 +208,19 @@ def _search(*names):
         200, json={"data": [{"id": str(i), "name": n} for i, n in enumerate(names, 1)]}))
 
 
+@pytest.mark.parametrize("hits, typed, game_id, name", [
+    pytest.param(("Grand Theft Auto V", "Grand Theft Auto IV"), "gta 5", "1", "Grand Theft Auto V",
+                 id="top-search-hit"),
+    pytest.param(("Just Chatting Sims", "Just Chatting"), "just chatting", "2", "Just Chatting",
+                 id="exact-match-ignores-case"),
+])
 @respx.mock
-async def test_setgame_top_search_hit():
-    _search("Grand Theft Auto V", "Grand Theft Auto IV")
+async def test_setgame_picks_category(hits, typed, game_id, name):
+    _search(*hits)
     route = respx.patch(f"{BASE}/channels").mock(return_value=httpx.Response(204))
-    res = await run(HelixCommand("setgame", text="gta 5"))
-    assert body(route) == {"game_id": "1"}
-    assert res.row == "Category set to Grand Theft Auto V."
-
-
-@respx.mock
-async def test_setgame_exact_match_ignores_case():
-    _search("Just Chatting Sims", "Just Chatting")
-    route = respx.patch(f"{BASE}/channels").mock(return_value=httpx.Response(204))
-    res = await run(HelixCommand("setgame", text="just chatting"))
-    assert body(route) == {"game_id": "2"}
-    assert res.row == "Category set to Just Chatting."
+    res = await run(HelixCommand("setgame", text=typed))
+    assert body(route) == {"game_id": game_id}
+    assert res.row == f"Category set to {name}."
 
 
 @respx.mock

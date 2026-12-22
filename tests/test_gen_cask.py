@@ -9,8 +9,7 @@ SHA = "0" * 64
 
 
 def test_generate_substitutes_and_copies_readme(tmp_path: Path):
-    """DMG-12, DMG-13: the cask downloads the release's DMG and installs the same
-    chattersyn.app the zip did, so `brew upgrade` replaces a zip-installed copy."""
+    """DMG-12, DMG-13: the cask installs the release DMG's chattersyn.app, replacing a zip install."""
     out = tmp_path / "tap"
     generate("0.4.1", SHA, out)
 
@@ -54,8 +53,7 @@ def test_zap_removes_every_folder(tmp_path: Path):
 
 
 def test_tap_readme_says_notarized(tmp_path: Path):
-    """DMG-14: the tap's README says the app is signed with a Developer ID and notarized,
-    and gives no right-click → Open or other Gatekeeper step."""
+    """DMG-14: the tap's README says signed and notarized, with no Gatekeeper workaround."""
     generate("0.4.1", SHA, tmp_path / "tap")
     readme = (tmp_path / "tap" / "README.md").read_text().lower()
     assert "signed with a developer id" in readme and "notarized by apple" in readme
@@ -64,9 +62,7 @@ def test_tap_readme_says_notarized(tmp_path: Path):
 
 
 def test_app_targets_apple_silicon_like_the_cask(tmp_path: Path):
-    """The cask installs only on Apple silicon, so every Mac build names arm64 instead
-    of taking the build machine's chip (PyInstaller's default): on an Intel machine the
-    build then fails instead of making an Intel-only app the cask can't install."""
+    """Every Mac build names arm64, so an Intel machine fails instead of making an Intel-only app."""
     generate("0.4.1", SHA, tmp_path / "tap")
     cask = (tmp_path / "tap" / "Casks" / "chattersyn.rb").read_text()
     assert "  depends_on arch: :arm64\n" in cask

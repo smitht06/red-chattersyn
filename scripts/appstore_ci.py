@@ -1,18 +1,12 @@
-"""App Store CI (app-store spec): What's New from README.md's release notes block, and
-the App Store version prepared through the App Store Connect API on stable tags.
-
-Usage::
+"""App Store CI: What's New from README.md's release notes block, and the App Store version
+prepared through the App Store Connect API on stable tags (never submitted). The API key
+comes from APPSTORE_API_KEY_*; notices are read back by release_tools.py.
 
     appstore_ci.py whats-new README.md
     appstore_ci.py prepare-version --version X.Y.Z --build-number N --readme README.md
     appstore_ci.py check-secrets        # ready=true/false into $GITHUB_OUTPUT
     appstore_ci.py cert-name FILE.p12   # the certificate's name; password in P12_PASSWORD
     appstore_ci.py cert-der FILE.p12 OUT.cer  # the certificate alone, DER; password in P12_PASSWORD
-
-prepare-version reads the API key from the environment: APPSTORE_API_KEY_P8 (the .p8
-text), APPSTORE_API_KEY_ID and APPSTORE_API_ISSUER_ID. It prints GitHub Actions notices
-("::notice title=…::…"), which scripts/release_tools.py reads back through GitHub's
-public API. It never submits a version for review.
 """
 
 from __future__ import annotations
@@ -31,7 +25,6 @@ from typing import Protocol
 
 import httpx
 from appstore_bundle import BUNDLE_ID
-from appstore_files import certificate_der, load_p12
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
@@ -44,7 +37,7 @@ _DROPPED = (
     re.compile(r"^Older releases and downloads\b"),
     re.compile(r"ko-?fi", re.IGNORECASE),  # guideline 3.1.1: no outside payment links
     # Guideline 2.3.10: no other platforms. Whole words exactly as written, so
-    # "windows" (pop-out chat windows) or "apt-style" stay (AVF-57, AVF-126).
+    # "windows" (pop-out chat windows) or "apt-style" stay.
     re.compile(r"\b(?:Homebrew|Flatpak|APT|DMG|Windows|Linux)\b"),
     re.compile(r"\w\.deb\b"),
 )
@@ -81,11 +74,9 @@ def _without_empty_sections(lines: list[str]) -> list[str]:
 
 
 def whats_new(readme: str) -> str:
-    """The release notes block as App Store plain text: no "Latest release" heading, no
-    "Older releases and downloads" line, no line that mentions Ko-fi or another
-    platform (Homebrew, Flatpak, APT, DMG, Windows, Linux, a .deb file); headings as plain
-    lines, list items starting with "• ", no bold, code or link markup (link text kept);
-    the leading whole lines that fit in 4,000 characters. ValueError without the block."""
+    """The release notes block as App Store plain text, without markup or lines naming
+    Ko-fi or other platforms, cut to the whole lines that fit in 4,000 characters.
+    ValueError without the block."""
     start = readme.find(START)
     end = readme.find(END, start + len(START)) if start != -1 else -1
     if start == -1 or end == -1:
@@ -104,10 +95,8 @@ def whats_new(readme: str) -> str:
 
 
 
-# App Store Connect appVersionState values. A version in RELEASED is on the App Store
-# (or was replaced by a newer one); the open version is the one that isn't. CI writes
-# only to an open version in EDITABLE. Every other state, including any Apple adds
-# later, is in flight: waiting for review, in review, approved but not yet released.
+# appVersionState: RELEASED is on the App Store (or replaced); CI writes only to the open
+# version in EDITABLE; every other state, even one Apple adds later, is in flight.
 EDITABLE = frozenset({"PREPARE_FOR_SUBMISSION", "DEVELOPER_REJECTED", "REJECTED",
                       "METADATA_REJECTED", "INVALID_BINARY"})
 RELEASED = frozenset({"READY_FOR_DISTRIBUTION", "REPLACED_WITH_NEW_VERSION"})
@@ -118,6 +107,7 @@ WHATS_NEW_NOTICE = "What's New"
 
 @dataclass(frozen=True)
 class Version:
+    """An App Store version of the app."""
     id: str
     version_string: str
     state: str
@@ -135,13 +125,28 @@ class AppStoreConnectError(Exception):
 
 
 class Store(Protocol):
-    def app_id(self, bundle_id: str) -> str | None: ...
-    def build(self, app_id: str, version: str, build_number: str) -> tuple[str, str] | None: ...
-    def versions(self, app_id: str) -> list[Version]: ...
-    def create_version(self, app_id: str, version: str) -> str: ...
-    def rename_version(self, version_id: str, version: str) -> None: ...
-    def attach_build(self, version_id: str, build_id: str) -> None: ...
-    def set_whats_new(self, version_id: str, text: str) -> None: ...
+    """What prepare_version needs from App Store Connect."""
+
+    def app_id(self, bundle_id: str) -> str | None:
+        """The app's id for a bundle ID, or None."""
+
+    def build(self, app_id: str, version: str, build_number: str) -> tuple[str, str] | None:
+        """The (id, processing state) of an uploaded build, or None."""
+
+    def versions(self, app_id: str) -> list[Version]:
+        """The app's Mac App Store versions."""
+
+    def create_version(self, app_id: str, version: str) -> str:
+        """Create a version and return its id."""
+
+    def rename_version(self, version_id: str, version: str) -> None:
+        """Change a version's version string."""
+
+    def attach_build(self, version_id: str, build_id: str) -> None:
+        """Attach a build to a version."""
+
+    def set_whats_new(self, version_id: str, text: str) -> None:
+        """Set a version's en-US What's New text."""
 
 
 MESSAGE_LIMIT = 400  # a printed App Store Connect message, cut (an HTML error page is long)
@@ -167,7 +172,7 @@ def notice(title: str, message: str) -> str:
 
 
 def error(title: str, message: str) -> str:
-    """A GitHub Actions error line, escaped like notice() (AVF-42)."""
+    """A GitHub Actions error line, escaped like notice()."""
     return _command("error", title, message)
 
 
@@ -271,7 +276,7 @@ class AppStoreConnect:
                 detail = "; ".join(e.get("detail") or e.get("title") or "" for e in errors)
             except ValueError:
                 detail = ""
-            # Whole: callers hide private values first, then shorten() (AVF-56).
+            # Whole: callers hide private values first, then shorten().
             raise AppStoreConnectError(response.status_code,
                                        f"{method} {path}: {detail or response.text}")
         return response.json() if response.content else None
@@ -334,7 +339,7 @@ def missing_secrets(env: Mapping[str, str]) -> list[str]:
 
 
 def _check_secrets() -> int:
-    """ready=true/false into $GITHUB_OUTPUT; a notice names what's missing (MAS-21)."""
+    """ready=true/false into $GITHUB_OUTPUT; a notice names what's missing."""
     missing = missing_secrets(os.environ)
     line = f"ready={'false' if missing else 'true'}\n"
     if os.environ.get("GITHUB_OUTPUT"):
@@ -352,9 +357,8 @@ YOUTUBE_KEY_SECRET = "APPSTORE_YOUTUBE_API_KEY"
 
 
 def _check_youtube_key(would_upload: bool) -> int:
-    """AVF-39/40: the App Store build reads YouTube with a key from the
-    APPSTORE_YOUTUBE_API_KEY secret. Missing: a notice names it, and a run that would
-    upload fails (an upload without the key can't read YouTube); never prints the key."""
+    """A missing APPSTORE_YOUTUBE_API_KEY secret gets a notice, and fails a run that would
+    upload a build that can't read YouTube; the key is never printed."""
     if os.environ.get(YOUTUBE_KEY_SECRET):
         return 0
     effect = ("not uploading: the App Store build would have no YouTube key" if would_upload
@@ -367,6 +371,7 @@ _KEY_VARIABLES = ("APPSTORE_API_KEY_P8", "APPSTORE_API_KEY_ID", "APPSTORE_API_IS
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Command-line entry point; returns the exit code."""
     parser = argparse.ArgumentParser(description="App Store CI: What's New and version preparation.")
     commands = parser.add_subparsers(dest="command", required=True)
     text = commands.add_parser("whats-new", help="print What's New for the release notes block")
@@ -389,6 +394,8 @@ def main(argv: list[str] | None = None) -> int:
         return _check_youtube_key(args.would_upload == "yes")
     if args.command == "check-secrets":
         return _check_secrets()
+    if args.command in ("cert-name", "cert-der"):
+        from appstore_check import certificate_der, load_p12  # it imports this module
     if args.command == "cert-name":
         print(load_p12(args.p12.read_bytes(), os.environ.get("P12_PASSWORD", "")).common_name)
         return 0

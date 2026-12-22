@@ -9,10 +9,10 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import Enum
 
-from chattersyn.models.message import Message, Platform
-from chattersyn.services.chat_safety import actor_id
-from chattersyn.services.feed_text import feed_text as youtube_feed_text
+from chattersyn.models import Message, Platform
+from chattersyn.services.moderation import actor_id
 from chattersyn.services.twitch import auth
+from chattersyn.services.youtube.mapper import feed_text as youtube_feed_text
 
 FEED_CAP = 200
 SEEN_CAP = 1000  # YouTube message ids remembered per source, for dedup

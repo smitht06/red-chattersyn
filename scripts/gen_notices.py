@@ -1,10 +1,6 @@
-"""THIRD-PARTY-NOTICES.txt for a ChatterSyn build (distribution capability).
-
-Lists every Python package the build ships — ChatterSyn's own requirements,
-followed recursively, with environment markers evaluated for this platform — with
-its name, version, licence and full licence text. Qt for Python (PySide6,
-shiboken6) ships no licence text, so its entry carries the LGPL-3.0 and GPL-3.0
-texts kept in packaging/licenses/ (LGPL-3.0 builds on the GPL-3.0 text).
+"""Write THIRD-PARTY-NOTICES.txt: every Python package a build ships, with its version,
+licence and licence text; Qt for Python gets the LGPL-3.0 and GPL-3.0 texts from
+packaging/licenses/, since its wheels ship none.
 
 Usage: python scripts/gen_notices.py <output file>
 Exit code 1 (naming the packages) when a bundled package has no licence text.
@@ -127,7 +123,11 @@ def render(dists: list[metadata.Distribution]) -> tuple[str, list[str]]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Command-line entry point; returns the exit code."""
     args = sys.argv[1:] if argv is None else argv
+    if args in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
     if len(args) != 1:
         print(__doc__.strip().splitlines()[-2], file=sys.stderr)
         return 2

@@ -1,7 +1,22 @@
-"""ModerationState: mod-rights bookkeeping, ClearChat stacking, YouTube bans."""
+"""services.moderation: ModerationState and chat safety (ignores, hidden words)."""
 
-from chattersyn.models.message import Badge
-from chattersyn.services.moderation import MOD_BADGE_SETS, ModerationState
+import datetime as dt
+from functools import partial
+
+from fakes import make_message
+
+from chattersyn.config import Settings
+from chattersyn.models import Badge, Platform
+from chattersyn.services.moderation import (
+    MOD_BADGE_SETS,
+    ChatSafety,
+    IgnoredPerson,
+    ModerationState,
+    actor_id,
+    report_url,
+)
+
+# -- ModerationState: mod-rights bookkeeping, ClearChat stacking, YouTube bans. ----------
 
 
 def test_twitch_rights_via_userstate_mod():
@@ -60,9 +75,7 @@ def test_permanent_ban_never_expires(monkeypatch):
 
 
 def test_clearchat_zero_duration_expires_immediately(monkeypatch):
-    """Duration 0 must not act like a permanent ban: the deadline is 'now',
-    so the entry expires as soon as time advances. (MainWindow routes
-    untimeouts through clear_disabled; this guards the bookkeeping path.)"""
+    """Duration 0 is not a permanent ban: the entry expires as soon as time moves on."""
     clock = {"t": 100.0}
     monkeypatch.setattr("chattersyn.services.moderation.time.monotonic", lambda: clock["t"])
     s = ModerationState()
@@ -81,8 +94,7 @@ def test_clear_disabled_pops_entry():
 
 
 def test_disabled_until_accessor(monkeypatch):
-    """The armed-deadline accessor used by the expiry timer: pure read,
-    no expiry pruning."""
+    """The armed-deadline accessor reads without pruning expired entries."""
     clock = {"t": 100.0}
     monkeypatch.setattr("chattersyn.services.moderation.time.monotonic", lambda: clock["t"])
     s = ModerationState()
@@ -109,8 +121,7 @@ def test_clear_stacks_for_channel_keeps_bans():
 
 
 def test_mod_badge_sets_match_spec():
-    """docs/m4.md: moderator/lead_moderator/mod=1 carry rights; twitchbot is
-    a bot badge, not a mod right."""
+    """moderator, lead_moderator and mod=1 carry rights; twitchbot is a bot badge only."""
     assert {"moderator", "lead_moderator", "staff", "admin", "global_mod"} <= MOD_BADGE_SETS
     assert "twitchbot" not in MOD_BADGE_SETS
 
@@ -132,3 +143,94 @@ def test_youtube_ban_id_memory():
     assert s.youtube_ban_id("lc1", "UCx") == "ban-9"
     s.clear_youtube_ban("lc1", "UCx")
     assert s.youtube_ban_id("lc1", "UCx") is None
+
+
+# -- The ignore list and hidden words (chat-safety): AVF-3, AVF-4, AVF-16, AVF-18. -------
+
+
+_msg = partial(make_message, msg_id="m1", channel="chan", ts=dt.datetime(2026, 12, 21, 9, 0, 0),
+               name="bob", user_id="123")
+
+
+def test_renamed_account_stays_ignored_AVF_3():
+    """AVF-3: ignoring goes by the account id, so a renamed account stays ignored."""
+    safety = ChatSafety(Settings({}))
+    safety.ignore(IgnoredPerson(Platform.TWITCH, "123", "bob"))
+    assert safety.hides(_msg(user_id="123", name="robert"))
+    assert not safety.hides(_msg(user_id="456", name="bob"))  # someone else now named bob
+
+
+def test_ignore_list_remembered_AVF_4(tmp_path):
+    """AVF-4: the ignore list is saved and read back at the next start."""
+    settings = Settings({}, path=tmp_path / "settings.json")
+    safety = ChatSafety(settings)
+    safety.ignore(IgnoredPerson(Platform.TWITCH, "123", "bob", blocked_for="7"))
+    safety.ignore(IgnoredPerson(Platform.YOUTUBE, "UCabc", "Ann"))
+    reloaded = ChatSafety(Settings.load(tmp_path))
+    assert reloaded.people() == [IgnoredPerson(Platform.TWITCH, "123", "bob", blocked_for="7"),
+                                 IgnoredPerson(Platform.YOUTUBE, "UCabc", "Ann")]
+    assert reloaded.is_ignored(Platform.TWITCH, "123")
+    assert not reloaded.is_ignored(Platform.YOUTUBE, "123")  # ids are per platform
+
+
+def test_ignore_replaces_and_unignore_returns_the_entry():
+    safety = ChatSafety(Settings({}))
+    safety.ignore(IgnoredPerson(Platform.TWITCH, "123", "bob"))
+    safety.ignore(IgnoredPerson(Platform.TWITCH, "123", "robert", blocked_for="7"))
+    assert safety.people() == [IgnoredPerson(Platform.TWITCH, "123", "robert", "7")]
+    assert safety.unignore(Platform.TWITCH, "123") == IgnoredPerson(
+        Platform.TWITCH, "123", "robert", "7")
+    assert safety.unignore(Platform.TWITCH, "123") is None
+    assert not safety.is_ignored(Platform.TWITCH, "123")
+
+
+def test_hidden_word_whole_word_any_case_AVF_16():
+    """AVF-16: a hidden word matches as a whole word, in any case."""
+    safety = ChatSafety(Settings({}))
+    safety.set_hidden_words(["darn"])
+    assert safety.hidden_words() == ["darn"]
+    assert safety.hides(_msg("DARN it"))
+    assert safety.hides(_msg("oh darn."))
+    assert not safety.hides(_msg("darning socks"))
+
+
+def test_hidden_words_remembered(tmp_path):
+    settings = Settings({}, path=tmp_path / "settings.json")
+    ChatSafety(settings).set_hidden_words(["darn", "heck"])
+    assert ChatSafety(Settings.load(tmp_path)).hidden_words() == ["darn", "heck"]
+
+
+def test_hidden_words_start_empty():
+    safety = ChatSafety(Settings({}))
+    assert safety.hidden_words() == [] and safety.people() == []
+    assert not safety.hides(_msg("anything at all"))
+
+
+def test_own_message_not_hidden_AVF_18():
+    """AVF-18: the user's own message shows even with a hidden word in it."""
+    safety = ChatSafety(Settings({}))
+    safety.set_hidden_words(["darn"])
+    assert not safety.hides(_msg("darn"), own=True)
+
+
+def test_row_without_actor_never_hidden():
+    """Rows with no actor id (system, moderation, own before their id) are never hidden."""
+    safety = ChatSafety(Settings({}))
+    safety.ignore(IgnoredPerson(Platform.TWITCH, "", "nobody"))  # a bad entry
+    assert not safety.hides(_msg(user_id=""))
+    assert not safety.hides(_msg(name=None, platform=Platform.SYSTEM))
+
+
+def test_actor_id_from_author_or_event_extra():
+    assert actor_id(_msg(user_id="123")) == "123"
+    assert actor_id(_msg(user_id="", extra={"actor_id": "77"})) == "77"
+    assert actor_id(_msg(name=None, extra={"actor_id": "77"})) == "77"
+    assert actor_id(_msg(name=None)) == ""
+    safety = ChatSafety(Settings({}))
+    safety.ignore(IgnoredPerson(Platform.TWITCH, "77", "gifter"))
+    assert safety.hides(_msg(name=None, extra={"actor_id": "77"}))
+
+
+def test_report_urls():
+    assert report_url(Platform.TWITCH, "bob", "123") == "https://www.twitch.tv/bob"
+    assert report_url(Platform.YOUTUBE, "", "UCabc") == "https://www.youtube.com/channel/UCabc"

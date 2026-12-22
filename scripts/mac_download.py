@@ -1,5 +1,6 @@
-"""The signed Mac download (mac-download spec): chattersyn.app and its DMG, signed with
-the Developer ID and notarized by Apple on release tags. build.yml's macOS leg runs::
+"""The signed Mac download: chattersyn.app and its DMG, signed with the Developer ID and
+notarized on release tags (other runs only build the DMG). Apple's tools run through an
+injected `run`; no secret is printed. Setup: docs/developer-id-setup.md.
 
     uv run python scripts/mac_download.py check-secrets
     uv run python scripts/mac_download.py sign dist/chattersyn.app --identity "Developer ID Application: …"
@@ -8,11 +9,6 @@ the Developer ID and notarized by Apple on release tags. build.yml's macOS leg r
     uv run python scripts/mac_download.py sign dist/chattersyn-X.Y.Z-macos-arm64.dmg --identity "…"
     uv run python scripts/mac_download.py notarize dist/chattersyn-X.Y.Z-macos-arm64.dmg --key … --key-id … --issuer …
     uv run python scripts/mac_download.py gatekeeper dist/chattersyn.app dist/chattersyn-X.Y.Z-macos-arm64.dmg
-
-Other runs only build the DMG around the ad-hoc signed app.
-
-Every Apple tool runs through an injected `run`, so the tests need no Mac. It never
-prints a secret's value. Setup: docs/developer-id-setup.md.
 """
 
 from __future__ import annotations
@@ -40,9 +36,8 @@ VOLUME_NAME = "ChatterSyn"
 # (actions/runner-images#7522): it goes away when tried again after a pause.
 DMG_ATTEMPTS = 5
 NOTARIZED_SOURCE = "source=Notarized Developer ID"
-# Apple's services sometimes don't answer for a moment, and under D4 one such moment
-# would fail every platform's release: these are tried again, try n after a pause of
-# n × the base pause (seconds).
+# Apple's services sometimes miss a moment, which would fail the whole release: retry,
+# try n after n × the base pause (seconds).
 CODESIGN_ATTEMPTS, CODESIGN_PAUSE = 3, 10  # the timestamp service, once per signature
 UPLOAD_PAUSE = 15  # between notary uploads
 STAPLE_ATTEMPTS, STAPLE_PAUSE = 3, 20  # the ticket can lag "Accepted" by a moment
@@ -106,8 +101,7 @@ def _answer(stdout: str, field: str) -> str | None:
 
 def _upload(path: Path, credentials: list[str], run, out, sleep, attempts: int) -> str:
     """Submit without --wait, so a network error ends this attempt alone; the upload is
-    tried `attempts` times in all, after a growing pause (DMG-27). Returns the
-    submission id."""
+    tried `attempts` times in all, after a growing pause. Returns the submission id."""
     for attempt in range(1, attempts + 1):
         result = run(["xcrun", "notarytool", "submit", str(path), *credentials, "--output-format", "json"],
                      capture_output=True, text=True)
@@ -122,10 +116,9 @@ def _upload(path: Path, credentials: list[str], run, out, sleep, attempts: int) 
 
 
 def _status(submission: str, credentials: list[str], run, out, sleep, clock, timeout_minutes: int) -> str:
-    """Wait for Apple's answer, then read it with `notarytool info`, until it's no longer
-    "In Progress" or `timeout_minutes` have passed (DMG-26). A wait that ends early, as
-    a network error while it polls does, is waited again with the minutes left. Returns
-    the status; raises NotarizationError when none could be read."""
+    """Wait for Apple's answer and read it with `notarytool info` until it isn't "In
+    Progress" or `timeout_minutes` passed; an early end waits again. NotarizationError
+    when no status could be read."""
     deadline = clock() + timeout_minutes * 60
     while True:
         minutes_left = max(1, math.ceil((deadline - clock()) / 60))
@@ -163,10 +156,8 @@ def _staple(target: Path, run, out, sleep) -> None:
 
 def notarize(target: Path, key: Path, key_id: str, issuer: str, *, run=subprocess.run, out=print,
              timeout_minutes: int = 30, attempts: int = 3, sleep=time.sleep, clock=time.monotonic) -> None:
-    """Notarize chattersyn.app (uploaded as a zip) or the DMG (as it is), then staple the
-    ticket to `target` itself, so Gatekeeper accepts it offline (DMG-5). Waits at most
-    `timeout_minutes` for Apple's answer (DMG-26); on a rejection, prints the notary
-    service's log through `out` (DMG-9). Raises NotarizationError."""
+    """Notarize chattersyn.app (zipped) or the DMG, then staple the ticket to `target` so it
+    opens offline; a rejection prints the notary log. Raises NotarizationError."""
     credentials = ["--key", str(key), "--key-id", key_id, "--issuer", issuer]
     with tempfile.TemporaryDirectory() as scratch:
         upload = target
@@ -189,10 +180,8 @@ def notarize(target: Path, key: Path, key_id: str, issuer: str, *, run=subproces
 
 def build_dmg(app: Path, out: Path, run=subprocess.run, *, sleep=time.sleep,
               attempts: int = DMG_ATTEMPTS) -> None:
-    """Package chattersyn.app in a compressed DMG whose volume, ChatterSyn, shows the app
-    next to a shortcut to /Applications (DMG-3); `out` is replaced if it exists. hdiutil's
-    "Resource busy" is tried again after 5, 10, 15… seconds, `attempts` times in all;
-    any other failure raises CalledProcessError at once."""
+    """Package the app in a compressed DMG (volume ChatterSyn, with an /Applications link),
+    replacing `out`; hdiutil's "Resource busy" is retried, other failures raise at once."""
     with tempfile.TemporaryDirectory() as scratch:
         staging = Path(scratch) / VOLUME_NAME
         staging.mkdir()
@@ -224,9 +213,8 @@ def _assessment_problem(path: Path, command: list[str], run) -> str | None:
 
 
 def gatekeeper_problems(app: Path, dmg: Path, run=subprocess.run) -> list[str]:
-    """What keeps a user's Mac from opening the download without a warning (DMG-4,
-    DMG-10): Gatekeeper's verdict on the app (to run) and the DMG (to open), and each
-    one's stapled ticket. Empty when both pass."""
+    """What keeps a Mac from opening the download without a warning: Gatekeeper's verdict
+    on the app and the DMG, and each one's stapled ticket. Empty when both pass."""
     problems = []
     for path, command in (
         (app, ["spctl", "--assess", "--type", "execute", "-vv", str(app)]),
@@ -246,6 +234,7 @@ def _error(message: str) -> None:
 
 
 def main(argv: list[str] | None = None, *, run=subprocess.run, sleep=time.sleep) -> int:
+    """Command-line entry point; returns the exit code."""
     parser = argparse.ArgumentParser(description="Sign and notarize the Mac download.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("check-secrets", help="fail unless every secret a release tag needs is set")

@@ -1,9 +1,15 @@
-"""Pure autocomplete logic: word bounds, per-context matching, reply-prefix
-handling, the 200 cap and the insert texts (docs/m4.md "Autocomplete")."""
+"""services.autocomplete: completion logic and the per-channel chat index."""
 
-from chattersyn.models.emote import Emote
+from functools import partial
+
+import pytest
+from fakes import make_message
+
+from chattersyn.core.async_tools import bridge
+from chattersyn.models import Emote, Message, Platform
 from chattersyn.services.autocomplete import (
     MAX_CANDIDATES,
+    ChatIndex,
     build_candidates,
     match_commands,
     match_emojis,
@@ -12,6 +18,10 @@ from chattersyn.services.autocomplete import (
     word_bounds,
 )
 from chattersyn.services.emojis import EmojiEntry
+from chattersyn.services.twitch.mapper import Names
+
+# -- Pure autocomplete logic: word bounds, per-context matching, reply-prefix ------------
+# handling, the 200 cap and the insert texts.
 
 
 def _emote(name, **kwargs):
@@ -26,24 +36,18 @@ def _entry(shortcode, char="x", category="Symbols"):
 # -- word bounds ------------------------------------------------------------------------
 
 
-def test_word_bounds_middle_of_word():
-    assert word_bounds("hello world", 7) == (6, 11)
-
-
-def test_word_bounds_start_and_end():
-    assert word_bounds("hello", 0) == (0, 0)  # nothing typed yet
-    assert word_bounds("hello", 5) == (0, 5)  # cursor at the word's end is inside it
-
-
-def test_word_bounds_cursor_on_space_or_outside():
-    assert word_bounds("hi there", 2) == (0, 2)  # end boundary of "hi"
-    assert word_bounds("hi there", 3) == (3, 3)  # on the space
-    assert word_bounds("hi there", 99) == (99, 99)
-    assert word_bounds("hi ", 3) == (3, 3)
-
-
-def test_word_bounds_empty_text():
-    assert word_bounds("", 0) == (0, 0)
+@pytest.mark.parametrize("text, cursor, bounds", [
+    pytest.param("hello world", 7, (6, 11), id="middle-of-word"),
+    pytest.param("hello", 0, (0, 0), id="nothing-typed-yet"),
+    pytest.param("hello", 5, (0, 5), id="word-end-is-inside"),
+    pytest.param("hi there", 2, (0, 2), id="end-boundary"),
+    pytest.param("hi there", 3, (3, 3), id="on-the-space"),
+    pytest.param("hi there", 99, (99, 99), id="outside"),
+    pytest.param("hi ", 3, (3, 3), id="after-trailing-space"),
+    pytest.param("", 0, (0, 0), id="empty"),
+])
+def test_word_bounds(text, cursor, bounds):
+    assert word_bounds(text, cursor) == bounds
 
 
 # -- matchers ---------------------------------------------------------------------------
@@ -227,3 +231,80 @@ def test_reply_prefix_must_match_to_apply():
         "@Forsen", 7, users=["Forsen"], emotes=[], commands=[], emojis=(),
         reply_prefix="@Forsen ")
     assert result is not None and result.popup  # normal @-user context
+
+
+# -- ChatIndex: per-channel chatter snapshots for '@' autocomplete — fed by --------------
+# message authors (both platforms) and the IRC Names (353) event.
+
+
+@pytest.fixture
+def index():
+    idx = ChatIndex()
+    idx.start()
+    yield idx
+    idx.stop()
+
+
+_msg = partial(make_message, name="", login="", ts=None)
+
+
+def test_records_message_authors_per_channel(index):
+    bridge.message.emit(_msg(channel="#forsen", name="Forsen"))
+    bridge.message.emit(_msg(channel="#xqc", name="xQc"))
+    assert index.users("#forsen") == ["Forsen"]
+    assert index.users("#xqc") == ["xQc"]
+
+
+def test_names_event_adds_chatters_first(index):
+    bridge.event.emit(Names(channel="#forsen", names=["a", "B", "c"]))
+    assert index.users("#forsen") == ["a", "B", "c"]
+
+
+def test_case_insensitive_dedup_with_display_casing_upgrade(index):
+    index.add_user("#forsen", "forsen")  # 353 lowercase snapshot
+    index.add_user("#forsen", "Forsen")  # message author carries display casing
+    assert index.users("#forsen") == ["Forsen"]
+
+
+def test_author_login_falls_back_when_no_display_name(index):
+    bridge.message.emit(_msg(channel="#forsen", login="forsen"))
+    assert index.users("#forsen") == ["forsen"]
+
+
+def test_bound_drops_oldest():
+    index = ChatIndex(max_users=3)
+    index.start()
+    for name in ("a", "b", "c", "d"):
+        index.add_user("#x", name)
+    assert index.users("#x") == ["b", "c", "d"]
+    index.stop()
+
+
+def test_stop_disconnects_from_bridge():
+    idx = ChatIndex()
+    idx.start()
+    idx.stop()
+    bridge.message.emit(_msg(channel="#forsen", name="Forsen"))
+    bridge.event.emit(Names(channel="#forsen", names=["a"]))
+    assert idx.users("#forsen") == []
+
+
+def test_start_is_idempotent():
+    index = ChatIndex()
+    index.start()
+    index.start()  # a second start must not double-connect
+    index.stop()   # one stop must sever both links
+    bridge.message.emit(_msg(channel="#forsen", name="Forsen"))
+    assert index.users("#forsen") == []
+
+
+def test_ignores_system_rows_and_blank_names(index):
+    bridge.message.emit(Message.system(Platform.SYSTEM, "#forsen", "notice"))
+    index.add_user("", "orphan")
+    index.add_user("#forsen", "")
+    index.add_user("#forsen", "   ")
+    assert index.users("#forsen") == []
+
+
+def test_unknown_channel_returns_empty(index):
+    assert index.users("#nope") == []

@@ -1,29 +1,219 @@
-"""InputWidget: the single input bar that posts to both chats.
-
-Dual char counters (Twitch 500 codepoints / YouTube 200 chars) with
-per-platform color states, history, Enter to send, and a chip row driven
-by SendResult transitions ("Twitch ✓ · YouTube ⏳ retrying in 3 s [cancel]").
-
-Autocomplete: a DontFocus popup floats above the input for `@`/`:` words
-(Enter/Tab accept, Up/Down wrap, Escape closes) and Tab cycles candidates
-for any word (word >= 2 chars). The candidate source is injected by
-MainWindow per tab; without one, completion is inert.
-"""
+"""InputWidget: the one input bar that posts to both chats, with a character counter
+per platform (Twitch 500, YouTube 200), history, the send chips, and the autocomplete
+popup for `@` and `:` words (Tab cycles candidates for any word)."""
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Callable
 
-from PySide6.QtCore import QByteArray, QEvent, QObject, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QIcon, QPainter, QPixmap
+from PySide6.QtCore import (
+    QAbstractListModel,
+    QByteArray,
+    QCoreApplication,
+    QEvent,
+    QModelIndex,
+    QObject,
+    QPoint,
+    QRect,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    Signal,
+)
+from PySide6.QtGui import QFont, QFontMetrics, QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListView,
+    QPushButton,
+    QStyle,
+    QStyledItemDelegate,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
 
-from ..config.settings import Settings
+from ..config import Settings
+from ..core.image_cache import image_cache
 from ..core.text import TWITCH_MESSAGE_LIMIT, YOUTUBE_MESSAGE_LIMIT
-from ..services.autocomplete import CompletionResult
-from .completer import AutoCompletePopup
+from ..services.autocomplete import CompletionCandidate, CompletionResult
+from .popups import BasePopup
+
+ROW_HEIGHT = 22
+MAX_VISIBLE_ROWS = 10
+POPUP_WIDTH = 280
+
+
+class _CompletionModel(QAbstractListModel):
+    SubRole = Qt.ItemDataRole.UserRole + 1
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._items: list[CompletionCandidate] = []
+
+    def rowCount(self, parent=QModelIndex()) -> int:
+        return 0 if parent.isValid() else len(self._items)
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if not index.isValid() or not 0 <= index.row() < len(self._items):
+            return None
+        item = self._items[index.row()]
+        if role == Qt.ItemDataRole.DisplayRole:
+            return item.name
+        if role == self.SubRole:
+            return item.sub
+        if role == Qt.ItemDataRole.DecorationRole:
+            return item
+        return None
+
+    def set_items(self, items: list[CompletionCandidate]) -> None:
+        """Replace the candidates."""
+        self.beginResetModel()
+        self._items = items
+        self.endResetModel()
+
+    def item_at(self, row: int) -> CompletionCandidate | None:
+        """The candidate in `row`, or None."""
+        if 0 <= row < len(self._items):
+            return self._items[row]
+        return None
+
+
+class _CompletionDelegate(QStyledItemDelegate):
+    """Pixmap (or emoji glyph) + name, provider label right-aligned."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._font = QFont()
+        self._font.setPointSizeF(9.5)
+
+    def sizeHint(self, option, index) -> QSize:
+        return QSize(POPUP_WIDTH, ROW_HEIGHT)
+
+    def paint(self, painter: QPainter, option, index) -> None:
+        if option.state & QStyle.StateFlag.State_Selected:
+            painter.fillRect(option.rect, option.palette.highlight())
+        item = index.data(Qt.ItemDataRole.DecorationRole)
+        if item is None:
+            return
+        rect = option.rect.adjusted(6, 1, -6, -1)
+        painter.setFont(self._font)
+
+        if item.glyph:
+            painter.setPen(option.palette.color(option.palette.ColorRole.Text))
+            painter.drawText(QRect(rect.x(), rect.y(), 22, rect.height()),
+                             Qt.AlignmentFlag.AlignVCenter, item.glyph)
+            rect.setLeft(rect.left() + 24)
+        elif item.emote is not None and item.emote.url:
+            pixmap = image_cache.request(item.emote.url, False)
+            if isinstance(pixmap, QPixmap) and not pixmap.isNull():
+                scaled = pixmap.scaled(
+                    20, 20, Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation)
+                painter.drawPixmap(rect.x(), rect.y() + (rect.height() - 20) // 2, scaled)
+            rect.setLeft(rect.left() + 24)
+
+        painter.setPen(option.palette.color(option.palette.ColorRole.Text))
+        metrics = QFontMetrics(self._font)
+        sub = item.sub
+        if sub:
+            sub_width = metrics.horizontalAdvance(sub)
+            name_rect = QRect(rect.x(), rect.y(), rect.width() - sub_width - 8, rect.height())
+            elided = metrics.elidedText(item.name, Qt.TextElideMode.ElideRight, name_rect.width())
+            painter.drawText(name_rect, Qt.AlignmentFlag.AlignVCenter, elided)
+            painter.setPen(option.palette.color(option.palette.ColorRole.PlaceholderText))
+            painter.drawText(QRect(rect.right() - sub_width, rect.y(), sub_width, rect.height()),
+                             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, sub)
+        else:
+            elided = metrics.elidedText(item.name, Qt.TextElideMode.ElideRight, rect.width())
+            painter.drawText(rect, Qt.AlignmentFlag.AlignVCenter, elided)
+
+
+class AutoCompletePopup(BasePopup):
+    """The completion list above the input; InputWidget drives it. While a Qt.Popup
+    is open Qt sends it every key, so it hands each one on to its key target (the
+    line edit), the way QCompleter's popup does."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self._model = _CompletionModel(self)
+        self._view = QListView(self)
+        self._view.setModel(self._model)
+        self._view.setItemDelegate(_CompletionDelegate(self._view))
+        self._view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._view.setSelectionMode(QListView.SelectionMode.SingleSelection)
+        self._view.setEditTriggers(QListView.EditTrigger.NoEditTriggers)
+        self._view.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._view.setFrameShape(self._view.Shape.NoFrame)
+        self._view.setFixedWidth(POPUP_WIDTH)
+        self._start = 0
+        self._end = 0
+        self._key_target: QWidget | None = None
+        image_cache.image_ready.connect(self._on_image_ready)
+
+    # -- API ----------------------------------------------------------------------
+
+    def set_key_target(self, widget: QWidget | None) -> None:
+        """The widget that gets the keys typed while the popup is open."""
+        self._key_target = widget
+
+    def event(self, event: QEvent) -> bool:
+        # Catches Tab too, before QWidget turns it into focus navigation.
+        # (getattr: QFrame's constructor already sends events.)
+        target = getattr(self, "_key_target", None)
+        if target is not None and event.type() in (QEvent.Type.KeyPress,
+                                                   QEvent.Type.KeyRelease):
+            QCoreApplication.sendEvent(target, event)
+            return True
+        return super().event(event)
+
+    def set_candidates(self, candidates: list[CompletionCandidate],
+                       start: int, end: int) -> None:
+        """New candidate list for the typed word [start, end); selection resets."""
+        self._start, self._end = start, end
+        self._model.set_items(candidates)
+        self._view.setFixedHeight(min(len(candidates), MAX_VISIBLE_ROWS) * ROW_HEIGHT + 4)
+        if candidates:
+            self._view.setCurrentIndex(self._model.index(0, 0))
+        self.adjustSize()
+
+    def replace_range(self) -> tuple[int, int]:
+        """The (start, end) of the word the selected candidate replaces."""
+        return self._start, self._end
+
+    def current(self) -> CompletionCandidate | None:
+        """The selected candidate, None when there is none."""
+        return self._model.item_at(self._view.currentIndex().row())
+
+    def move_selection(self, delta: int) -> None:
+        """Up/Down with wrap-around (as in Chatterino)."""
+        count = self._model.rowCount()
+        if not count:
+            return
+        row = (self._view.currentIndex().row() + delta) % count
+        self._view.setCurrentIndex(self._model.index(row, 0))
+        self._view.scrollTo(self._view.currentIndex())
+
+    def show_above(self, anchor) -> None:
+        """Floating just above the input, left-aligned to it."""
+        self.adjustSize()
+        pos = anchor.mapToGlobal(QPoint(0, 0))
+        pos -= QPoint(0, self.height() + 2)
+        self.move(pos)
+        self.show()
+
+    # -- internals -------------------------------------------------------------------
+
+    def _on_image_ready(self, url: str) -> None:
+        # Emote thumbnails arrive asynchronously; repaint whatever is visible.
+        self._view.viewport().update()
+
 
 log = logging.getLogger(__name__)
 
@@ -64,6 +254,7 @@ class _Chip(QWidget):
 
 
 class InputWidget(QWidget):
+    """The input bar: text field, a character counter per platform, history, send chips."""
     send_clicked = Signal(str)
     emote_picker_requested = Signal()
 
@@ -134,9 +325,11 @@ class InputWidget(QWidget):
     # -- API ----------------------------------------------------------------------
 
     def text(self) -> str:
+        """The typed text."""
         return self._edit.text()
 
     def set_text(self, text: str) -> None:
+        """Replace the typed text."""
         self._edit.setText(text)
         self._edit.setFocus()
 
@@ -153,9 +346,11 @@ class InputWidget(QWidget):
         self._edit.setFocus()
 
     def set_cursor_position(self, pos: int) -> None:
+        """Move the cursor to `pos`."""
         self._edit.setCursorPosition(pos)
 
     def focus_input(self) -> None:
+        """Put the cursor in the text field."""
         self._edit.setFocus()
 
     def set_completion_source(self, source: Callable[[str, int], CompletionResult | None]) -> None:
@@ -176,11 +371,13 @@ class InputWidget(QWidget):
             self._hide_timer.start(4000)
 
     def hide_send_chip(self, platform: str) -> None:
+        """Hide `platform`'s send chip."""
         chip = self._chips.pop(platform, None)
         if chip is not None:
             chip.deleteLater()
 
     def clear_send_chips(self) -> None:
+        """Hide every send chip."""
         for platform in list(self._chips):
             self.hide_send_chip(platform)
 
@@ -261,7 +458,7 @@ class InputWidget(QWidget):
         if self._completion is None or not self._completion.candidates:
             return False
         if self._completion.end - self._completion.start < 2:
-            return False  # Tab cycling needs word >= 2 chars (parity)
+            return False  # Tab cycling needs word >= 2 chars (as in Chatterino)
         candidate = self._completion.candidates[
             self._tab_cycle_index % len(self._completion.candidates)]
         self._tab_cycle_index += 1

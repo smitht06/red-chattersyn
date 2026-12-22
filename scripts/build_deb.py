@@ -1,20 +1,9 @@
-"""Assemble and build the Linux .deb from the PyInstaller onedir bundle.
-
-Usage::
+"""Build the Linux .deb from the PyInstaller bundle in dist/chattersyn (needs dpkg-deb):
+the bundle in /opt/chattersyn, /usr/bin/chattersyn, a desktop entry and hicolor icons.
 
     uv sync --group build   # once, to install pyinstaller + pillow
     uv run pyinstaller --noconfirm chattersyn.spec
     uv run python scripts/build_deb.py
-
-Requires ``dist/chattersyn`` (the PyInstaller output) and ``dpkg-deb`` on a
-Debian/Ubuntu machine. Mirrors the CI Linux leg.
-
-Package layout::
-
-    /opt/chattersyn/...         the frozen bundle
-    /usr/bin/chattersyn         symlink to /opt/chattersyn/chattersyn
-    /usr/share/applications/    desktop entry
-    /usr/share/icons/hicolor/   sized app icons (from packaging/icon.png)
 """
 
 from __future__ import annotations
@@ -34,13 +23,8 @@ HICOLOR_SIZES = (512, 256, 128, 64, 48)
 NOTICES = "THIRD-PARTY-NOTICES.txt"
 
 def debian_version(version: str) -> str:
-    """PEP 440 pre-release -> Debian form: ``0.7.1rc1`` -> ``0.7.1~rc1``.
-
-    dpkg sorts ``0.7.1rc1`` AFTER ``0.7.1`` (letters beat end-of-string), so
-    APT users on a release candidate would never be offered the final
-    release; ``~`` sorts before everything, so ``0.7.1~rc1`` < ``0.7.1``.
-    Only the control Version changes — file names keep the PEP 440 form
-    (CI derives the GitHub tag/URL from them)."""
+    """PEP 440 pre-release to Debian form (0.7.1rc1 -> 0.7.1~rc1), which dpkg sorts before
+    0.7.1 so rc users get the final release. File names keep the PEP 440 form."""
     return re.sub(r"(\d)(a|b|rc)(\d+)$", r"\1~\2\3", version)
 
 
@@ -96,6 +80,7 @@ def build_staging(dist: Path, version: str, arch: str, staging: Path, *, icons: 
 
 
 def main() -> int:
+    """Command-line entry point; returns the exit code."""
     version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
     dist = ROOT / "dist"
     staging = dist / "deb-staging"

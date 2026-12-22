@@ -154,14 +154,12 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_consent_logo_is_a_render():
-    """GSI-23: the 120x120 consent-screen logo is rendered from the master SVG with the
-    other icons, so the committed-renders test checks its size and fingerprint."""
+    """GSI-23: the 120x120 consent logo is rendered from the master SVG with the other icons."""
     assert (ROOT / "packaging" / "google-consent-logo.png", 120) in replace_logo.OUTPUTS
 
 
 def test_apply_reminds_to_upload_the_consent_logo(tmp_path, scratch_outputs, capsys):
-    """GSI-34: apply ends with the reminder to upload the consent-screen logo, after
-    which Google checks the app again."""
+    """GSI-34: apply ends with the reminder to upload the consent-screen logo."""
     src = _write(tmp_path, CIRCLE, "new.svg")
     assert main(["apply", str(src)]) == 0
     lines = capsys.readouterr().out.strip().splitlines()
@@ -173,8 +171,7 @@ def test_apply_reminds_to_upload_the_consent_logo(tmp_path, scratch_outputs, cap
 
 
 def test_skill_report_repeats_the_reminder():
-    """GSI-34: the /replace-logo skill lists the consent-screen logo and its report
-    repeats the reminder to upload it on the consent screen."""
+    """GSI-34: the skill lists the consent logo and its report repeats the upload reminder."""
     skill = (ROOT / ".claude" / "skills" / "replace-logo" / "SKILL.md").read_text(encoding="utf-8")
     assert "| `packaging/google-consent-logo.png` | 120 px |" in skill
     report = re.sub(r"\s+", " ", skill.split("## 6. Report", 1)[1])

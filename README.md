@@ -130,35 +130,14 @@ uv run chattersyn --demo
 uv run ruff check src/ tests/ && uv run pytest -q
 ```
 
+How the code is organized: [ARCHITECTURE.md](ARCHITECTURE.md).
 Releasing: [docs/releasing.md](docs/releasing.md).
 
 <!-- release-notes:start -->
-## Latest release: v0.10.20 (2026-12-21)
-
-### New
-- **Ignore people:** a user's card (click their name) now has Ignore and Unignore. An ignored person's messages and events disappear from ChatterSyn. On Twitch, ChatterSyn also blocks them on your account, and people you block on twitch.tv are ignored here too. Older sign-ins get a one-time "Grant permission" link for this.
-- **Hidden words:** add words or phrases under Settings → Safety. Messages containing one of them as a whole word don't show. Your own messages always show, and chat logs still keep everything.
-- **Report from the user card:** Report… opens Twitch's or YouTube's own report page for that person.
-- **Stop Using Own Client:** Settings → Accounts can now forget your own Google client and its sign-in on this computer. ChatterSyn's own sign-in is used again.
-- **App Store version (TestFlight):** reads public YouTube chats without signing in. Sending and moderating on YouTube need your own Google client. It asks you to agree to the chat terms on first launch.
+## Latest release: v0.10.21 (2026-12-21)
 
 ### Improved
-- **Contact details:** Settings → About and the website now give a support email next to GitHub Issues.
-- **Clearer client file errors:** picking a file that isn't a Google client_secrets.json now says so.
-- **Own messages in chat logs:** messages you send are now written to the chat log too.
-
-### Fixed
-- **Signed out after quitting:** quitting while ChatterSyn was renewing your Twitch sign-in could sign you out at the next start.
-- **Late update notice:** the daily new-version check could be skipped for a day after the Mac slept.
-- **Dashboard YouTube section:**
-  - Unsaved title or category edits were lost when the panel was hidden or the sign-in dropped.
-  - A new broadcast showed the previous one's category.
-  - Likes and viewer counts were late.
-- **Pins:**
-  - The pin icon on your own new message appeared only after moving the mouse.
-  - A closed tab's pin countdown kept running.
-  - /unpin wrongly said "no pinned message" when Twitch couldn't be reached.
-- **"(N times)" stacking:** follow and redemption rows broke the "(N times)" count on repeated timeouts, and rows you'd switched off still triggered highlights.
+- **Internal cleanup**: ChatterSyn's code was reorganized to make it easier to maintain. Nothing should look or work differently; if something does, please report it.
 
 Older releases and downloads: [GitHub Releases](https://github.com/smitht06/red-chattersyn/releases).
 <!-- release-notes:end -->

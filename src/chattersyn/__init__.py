@@ -3,18 +3,12 @@
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _installed_version
 
-__version__ = "0.10.20"
+__version__ = "0.10.21"
 
 
 def version() -> str:
-    """Running app version.
-
-    Prefers the installed package metadata (pip/uv read [project].version), and
-    falls back to the frozen ``__version__`` constant inside a PyInstaller
-    bundle, where there is no dist-info. scripts/release.sh keeps
-    ``__version__`` in sync with pyproject.toml so the frozen fallback stays
-    correct across releases.
-    """
+    """The running version: package metadata, else ``__version__`` (frozen builds have
+    no dist-info; scripts/release.sh keeps it in step with pyproject.toml)."""
     try:
         return _installed_version("chattersyn")
     except PackageNotFoundError:

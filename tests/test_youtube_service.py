@@ -1,5 +1,6 @@
-"""YouTubeService watch loop: resolution states, reconnect token, chat end,
-REST fallback after gRPC failures, quota waits per pool, cancellation."""
+"""services.youtube.service: the watch loop, and the dashboard texts and rules."""
+
+from __future__ import annotations
 
 import asyncio
 import datetime as dt
@@ -8,25 +9,32 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from fakes import settle, wait_until
 
 from chattersyn import edition
-from chattersyn.config.settings import Settings
-from chattersyn.core.bus import bridge
+from chattersyn.config import Settings
+from chattersyn.core.async_tools import bridge
 from chattersyn.services.youtube import names as names_mod
-from chattersyn.services.youtube import service as service_mod
-from chattersyn.services.youtube.api import BASE_URL, YoutubeApiError
+from chattersyn.services.youtube import watch as watch_mod
+from chattersyn.services.youtube.api import BASE_URL, YoutubeApiError, YoutubeSendError
 from chattersyn.services.youtube.auth import BUILTIN_CLIENT_ID
+from chattersyn.services.youtube.mapper import feed_text, map_item
 from chattersyn.services.youtube.names import YouTubeNames
-from chattersyn.services.youtube.quota import Pool, next_pacific_midnight
+from chattersyn.services.youtube.quota import Pool, QuotaPoolState, next_pacific_midnight
 from chattersyn.services.youtube.reader import ReadQuotaExceeded, ReadRefused, StreamEnded
 from chattersyn.services.youtube.resolver import LiveChatResolver, Resolution, ResolveState
-from chattersyn.services.youtube.sender import YoutubeSendError
 from chattersyn.services.youtube.service import (
-    QuotaPoolState,
-    WatchState,
     YouTubeService,
-    YoutubeState,
+    likes_text,
+    next_editable,
+    region_and_language,
+    state_text,
+    subscribers_text,
 )
+from chattersyn.services.youtube.watch import WatchState, YoutubeState
+
+# -- YouTubeService watch loop: resolution states, reconnect token, chat end, ------------
+# REST fallback after gRPC failures, quota waits per pool, cancellation.
 
 
 def _resolution(state, video_id="vid1", live_chat_id=None):
@@ -158,11 +166,11 @@ def fast(monkeypatch):
     def soon(kind, state, *, last_check, **_):
         return last_check + dt.timedelta(milliseconds=10)
 
-    monkeypatch.setattr(service_mod, "next_check_at", soon)
-    monkeypatch.setattr(service_mod, "RE_RESOLVE_INTERVAL", 0.01)
-    monkeypatch.setattr(service_mod, "UPCOMING_RE_RESOLVE", 0.01)
-    monkeypatch.setattr(service_mod, "BACKOFF_BASE", 0.01)
-    monkeypatch.setattr(service_mod, "BACKOFF_CAP", 0.02)
+    monkeypatch.setattr(watch_mod, "next_check_at", soon)
+    monkeypatch.setattr(watch_mod, "RE_RESOLVE_INTERVAL", 0.01)
+    monkeypatch.setattr(watch_mod, "UPCOMING_RE_RESOLVE", 0.01)
+    monkeypatch.setattr(watch_mod, "BACKOFF_BASE", 0.01)
+    monkeypatch.setattr(watch_mod, "BACKOFF_CAP", 0.02)
 
 
 @pytest.fixture
@@ -171,8 +179,8 @@ def fake_readers(monkeypatch):
     FakeGrpcReader.instances = []
     FakeRestReader.script = []
     FakeRestReader.instances = []
-    monkeypatch.setattr(service_mod, "GrpcReader", FakeGrpcReader)
-    monkeypatch.setattr(service_mod, "RestReader", FakeRestReader)
+    monkeypatch.setattr(watch_mod, "GrpcReader", FakeGrpcReader)
+    monkeypatch.setattr(watch_mod, "RestReader", FakeRestReader)
     yield FakeGrpcReader, FakeRestReader
 
 
@@ -204,21 +212,6 @@ def signals():
     yield events, messages
     bridge.event.disconnect(conn_e)
     bridge.message.disconnect(conn_m)
-
-
-async def wait_until(predicate, timeout=2.0, step=0.005):
-    deadline = asyncio.get_event_loop().time() + timeout
-    while asyncio.get_event_loop().time() < deadline:
-        if predicate():
-            return True
-        await asyncio.sleep(step)
-    return predicate()
-
-
-async def settle(rounds=20):
-    """Let the watch tasks run until they block again."""
-    for _ in range(rounds):
-        await asyncio.sleep(0)
 
 
 # -- schedule-driven time ---------------------------------------------------------------
@@ -678,9 +671,9 @@ async def test_watch_same_key_updates_target(service, signals, fake_readers, fas
 
 
 async def test_stats_loop_emits_live_with_fresh_viewers(monkeypatch, service, signals):
-    monkeypatch.setattr(service_mod, "STREAM_STATS_INTERVAL", 0.01)
+    monkeypatch.setattr(watch_mod, "STREAM_STATS_INTERVAL", 0.01)
     svc = service(api_key="KEY")
-    watch = service_mod._Watch(target=VIDEO_URL, watch_key="k", video_id="vid1",
+    watch = watch_mod.Watch(target=VIDEO_URL, watch_key="k", video_id="vid1",
                                live_chat_id="Cg0KC2Zvbw", channel_id="UC1",
                                title="A stream", channel_title="A channel")
 
@@ -704,11 +697,10 @@ async def test_stats_loop_emits_live_with_fresh_viewers(monkeypatch, service, si
 
 
 async def test_stats_loop_quota_stops_gracefully(monkeypatch, service, signals):
-    """A quota error kills the stats refresh only — chat reading (quota-free
-    gRPC) is unaffected, so no QUOTA_EXHAUSTED emit and no crash."""
-    monkeypatch.setattr(service_mod, "STREAM_STATS_INTERVAL", 0.01)
+    """A quota error stops only the stats refresh: chat reading goes on, no QUOTA_EXHAUSTED, no crash."""
+    monkeypatch.setattr(watch_mod, "STREAM_STATS_INTERVAL", 0.01)
     svc = service(api_key="KEY")
-    watch = service_mod._Watch(target=VIDEO_URL, watch_key="k", video_id="vid1",
+    watch = watch_mod.Watch(target=VIDEO_URL, watch_key="k", video_id="vid1",
                                live_chat_id="Cg0KC2Zvbw")
 
     async def fake_videos(video_id, *, signin=False):
@@ -735,7 +727,7 @@ async def test_api_key_reads_from_secrets_store(service):
 
 async def test_app_store_api_key_from_its_store(tmp_path, app_store):
     """MAS-13: the key saved in the App Store build's own Keychain entries is read."""
-    from chattersyn.config.secrets import SecretsStore
+    from chattersyn.config import SecretsStore
 
     class MemoryKeyring:
         def __init__(self):
@@ -764,8 +756,7 @@ async def test_app_store_api_key_from_its_store(tmp_path, app_store):
 
 
 async def test_legacy_settings_api_key_migrates_to_store(tmp_path):
-    """A pre-keyring plain-text key in settings.json is moved into the store
-    and blanked on disk at first service construction."""
+    """A plain-text key in settings.json moves to the store and is blanked on disk at start."""
     settings = Settings({"youtube": {"api_key": "legacy-key"}},
                         tmp_path / "settings.json")
     store = Store()
@@ -813,7 +804,7 @@ async def test_yqb24_mine_watch_streams_with_signin(service, signals, fake_reade
 
 async def test_yqb24_stats_refresh_asks_for_signin(service, signals, fake_readers, fast,
                                                    monkeypatch):
-    monkeypatch.setattr(service_mod, "STREAM_STATS_INTERVAL", 0.01)
+    monkeypatch.setattr(watch_mod, "STREAM_STATS_INTERVAL", 0.01)
     svc = service(api_key="K")
     svc.tokens = SimpleNamespace(token="tok")
     svc.resolver = FakeResolver([LIVE])
@@ -830,7 +821,7 @@ async def test_yqb24_stats_refresh_asks_for_signin(service, signals, fake_reader
             await asyncio.sleep(0.1)
             raise StreamEnded("done")
 
-    monkeypatch.setattr(service_mod, "GrpcReader", SlowGrpc)
+    monkeypatch.setattr(watch_mod, "GrpcReader", SlowGrpc)
     svc.watch(MINE_URL, "k1")
     assert await wait_until(lambda: calls)
     assert calls[0] is True
@@ -996,7 +987,7 @@ async def test_yqb41_channel_found_later_deep_scans_and_reads(
 
 async def test_yqb20_hidden_live_tab_keeps_chat_and_viewer_count(
         service, signals, fake_readers, monkeypatch):
-    monkeypatch.setattr(service_mod, "STREAM_STATS_INTERVAL", 0.01)
+    monkeypatch.setattr(watch_mod, "STREAM_STATS_INTERVAL", 0.01)
     events, messages = signals
     svc = service(api_key="K")
     svc.resolver = FakeResolver([LIVE])
@@ -1012,7 +1003,7 @@ async def test_yqb20_hidden_live_tab_keeps_chat_and_viewer_count(
             await asyncio.sleep(0.2)  # the stream stays open across stats ticks
             raise StreamEnded("done")
 
-    monkeypatch.setattr(service_mod, "GrpcReader", OpenStream)
+    monkeypatch.setattr(watch_mod, "GrpcReader", OpenStream)
     svc.watch(VIDEO_URL, "k1")
     svc.set_on_screen("k1", False)
     assert await wait_until(lambda: any(m.plain == "still here" for m in messages))
@@ -1030,7 +1021,7 @@ async def test_stream_end_restarts_the_offline_rhythm(service, clock, fake_reade
             on_item(_rest_item("ce1", "chat has ended", kind="chatEndedEvent"))
             return "page-9", None
 
-    monkeypatch.setattr(service_mod, "GrpcReader", TwoHourStream)
+    monkeypatch.setattr(watch_mod, "GrpcReader", TwoHourStream)
     svc.watch(CHANNEL, "k1")
     assert await wait_until(lambda: naps.log)
     # Live was seen until the end: 2-minute rhythm from then, not a catch-up check.
@@ -1296,9 +1287,7 @@ OWN_CLIENT_ID = OWN_CLIENT["installed"]["client_id"]
 
 async def test_yqb28_quota_used_up_during_a_check_waits_for_the_reset(
         service, clock, signals):
-    """YQB-28: the shared pool runs out during a check while the sign-in uses the
-    built-in client: the tab waits for the reset, its wait is the shared limit, and the
-    service adds no chat row (the main window adds the quota rows)."""
+    """YQB-28: the shared pool runs out in a check: the tab waits for the reset, adding no chat row."""
     events, messages = signals
     svc, naps = _scheduled(service, clock, [QUOTA_ERR])
     _sign_in(svc)  # no key: the check uses the shared pool
@@ -1443,7 +1432,7 @@ async def test_yqb46_send_quota_pauses_the_shared_pool_but_key_reads_go_on(
                 return "page-1", None
             raise StreamEnded("done")
 
-    monkeypatch.setattr(service_mod, "GrpcReader", HeldStream)
+    monkeypatch.setattr(watch_mod, "GrpcReader", HeldStream)
     svc.watch(VIDEO_URL, "k1")
     assert await wait_until(lambda: FakeGrpcReader.instances)
     with pytest.raises(YoutubeSendError):
@@ -1477,9 +1466,7 @@ async def test_pool_reset_is_announced_once_and_wakes_waiting_watches(
 
 
 async def test_key_entered_during_a_shared_wait_checks_with_it_at_once(service, clock, signals):
-    """GSI-29: the sign-in's pool is used up; the user adds an API key in Settings: the
-    waiting watch leaves its wait without waiting for the reset and checks (deep) with
-    the key. No reset is announced, so the YouTube send toggles stay off."""
+    """GSI-29: an API key saved during a shared wait ends it and checks with the key at once."""
     events, _ = signals
     svc = service(now=clock)
     naps = Naps(clock)
@@ -1508,9 +1495,7 @@ async def test_key_entered_during_a_shared_wait_checks_with_it_at_once(service, 
 
 
 async def test_gsi32_run_out_keeps_its_client(service, clock, signals):
-    """GSI-32: the shared pool ran out under the built-in client; the user saves an own
-    Google client but completes no sign-in: the wait stays the built-in client's, also
-    for a tab opened now."""
+    """GSI-32: saving an own client without signing in keeps the built-in client's wait."""
     events, _ = signals
     svc, naps = _scheduled(service, clock, [OFFLINE])
     _sign_in(svc)
@@ -1526,8 +1511,7 @@ async def test_gsi32_run_out_keeps_its_client(service, clock, signals):
 
 
 async def test_own_client_run_out_is_not_the_shared_limit(service, clock, signals):
-    """GSI-10: the shared pool runs out while the sign-in uses the user's own Google
-    client: neither the wait nor the pool's run-out is the shared limit."""
+    """GSI-10: a run-out under the user's own Google client isn't the shared limit."""
     events, _ = signals
     svc, naps = _scheduled(service, clock, [QUOTA_ERR])
     svc.auth.set_client_secrets(OWN_CLIENT)
@@ -1543,10 +1527,7 @@ async def test_own_client_run_out_is_not_the_shared_limit(service, clock, signal
 
 
 async def test_gsi28_sign_in_with_another_client_ends_the_wait(service, clock, signals):
-    """GSI-28: the shared pool ran out under the built-in client; a sign-in with an own
-    Google client ends the wait at once: the reset is announced once, the waiting tab
-    checks again (deep) long before the old resume time, the pool's estimate starts
-    from 0 and its reset timer is gone. A later run-out is the own client's."""
+    """GSI-28: a sign-in with another client ends the wait: one reset, a deep check, the pool from 0."""
     events, _ = signals
     svc, naps = _scheduled(service, clock, [OFFLINE])
     _sign_in(svc)
@@ -1576,9 +1557,7 @@ async def test_gsi28_sign_in_with_another_client_ends_the_wait(service, clock, s
 
 
 async def test_gsi31_sign_in_with_the_same_client_keeps_the_wait(service, clock, signals):
-    """GSI-31: the shared pool ran out under the built-in client; the user disconnects
-    YouTube and signs in again with the built-in client: the tabs keep waiting until the
-    resume time they showed."""
+    """GSI-31: signing in again with the built-in client keeps the tabs waiting until their resume time."""
     events, _ = signals
     svc, naps = _scheduled(service, clock, [OFFLINE])
     _sign_in(svc)
@@ -1596,9 +1575,7 @@ async def test_gsi31_sign_in_with_the_same_client_keeps_the_wait(service, clock,
 
 
 async def test_gsi35_saved_own_client_with_the_builtin_sign_in(service, clock, signals):
-    """GSI-35: the user saved an own Google client but cancelled its sign-in, so the
-    sign-in in use is still the built-in client's; the shared pool then runs out
-    during a check: the wait and the pool's run-out are the shared limit."""
+    """GSI-35: an own client saved, sign-in cancelled: a run-out is still the shared limit."""
     events, _ = signals
     svc, naps = _scheduled(service, clock, [QUOTA_ERR])
     svc.auth.set_client_secrets(OWN_CLIENT)
@@ -1614,9 +1591,7 @@ async def test_gsi35_saved_own_client_with_the_builtin_sign_in(service, clock, s
 
 
 async def test_gsi36_finishing_that_sign_in_ends_the_wait(service, clock, signals):
-    """GSI-36: the shared pool ran out under the built-in client's grant while an own
-    Google client was saved; completing that client's sign-in ends the wait at once:
-    the reset is announced once and the waiting tab checks again."""
+    """GSI-36: completing the saved own client's sign-in ends the shared wait at once."""
     events, _ = signals
     svc, naps = _scheduled(service, clock, [OFFLINE])
     svc.auth.set_client_secrets(OWN_CLIENT)
@@ -1636,9 +1611,7 @@ async def test_gsi36_finishing_that_sign_in_ends_the_wait(service, clock, signal
 
 
 async def test_run_out_with_a_failing_client_lookup(service, signals, caplog):
-    """Review Focus 1: recording the run-out's Google client runs inside
-    mark_exhausted (often inside YouTubeApi._parse) and never raises: a grant whose
-    client can't be read records no client, so the run-out counts as an own client's."""
+    """An unreadable grant at a run-out records no client and never raises; it counts as an own client."""
     events, _ = signals
     svc = service()
 
@@ -1657,8 +1630,7 @@ async def test_run_out_with_a_failing_client_lookup(service, signals, caplog):
 
 
 async def test_app_store_reads_public_chats_with_the_key(service, clock, app_store):
-    """GSI-3: in the App Store build, the user's own Data API key reads a public
-    stream's chat: the check goes out with the key and no sign-in."""
+    """GSI-3: the App Store build reads a public chat with the user's own API key, no sign-in."""
     svc = service(api_key="K", now=clock)
     svc._nap = Naps(clock)
     requests = []
@@ -1722,11 +1694,10 @@ async def test_signin_fallback_is_for_that_chat_only(service, clock, signals, fa
 
 
 async def test_stats_emit_carries_likes_and_category(monkeypatch, service, signals):
-    """youtube-dashboard-section 1.1: likes and the category ride on the stats
-    check; a missing like count is None."""
-    monkeypatch.setattr(service_mod, "STREAM_STATS_INTERVAL", 0.01)
+    """The stats check carries likes and the category; a missing like count is None."""
+    monkeypatch.setattr(watch_mod, "STREAM_STATS_INTERVAL", 0.01)
     svc = service(api_key="KEY")
-    watch = service_mod._Watch(target=VIDEO_URL, watch_key="k", video_id="vid1",
+    watch = watch_mod.Watch(target=VIDEO_URL, watch_key="k", video_id="vid1",
                                live_chat_id="Cg0KC2Zvbw", channel_id="UC1",
                                title="A stream", channel_title="A channel")
     likes = ["87"]
@@ -1775,8 +1746,7 @@ def builtin_key(app_store, monkeypatch):
 
 async def test_public_chat_with_builtin_key_AVF_26(
         builtin_key, service, signals, fake_readers, fast):
-    """AVF-26: no sign-in, no own key: a public live chat is read with the built-in
-    key, and the stream connection counts in the App Store pool."""
+    """AVF-26: No sign-in, no own key: a public chat is read with the built-in key, in the App Store pool."""
     events, messages = signals
     svc = service()
     svc.resolver = FakeResolver([LIVE])
@@ -1792,8 +1762,7 @@ async def test_public_chat_with_builtin_key_AVF_26(
 
 async def test_own_client_signin_pays_AVF_27(
         builtin_key, service, signals, fake_readers, fast):
-    """AVF-27: signed in with an own Google client and no own key: the chat is read
-    with the sign-in, not with the built-in key."""
+    """AVF-27: Signed in with an own client and no own key: the chat is read with the sign-in."""
     svc = service()
     _sign_in(svc, client="own.apps.googleusercontent.com")
     svc.resolver = FakeResolver([LIVE])
@@ -1807,8 +1776,7 @@ async def test_own_client_signin_pays_AVF_27(
 
 async def test_other_builds_have_no_key_AVF_28(service, signals, fake_readers, fast,
                                                monkeypatch):
-    """AVF-28: a Homebrew build with no sign-in and no key reads nothing and still
-    says to connect a Google account, even if a key constant were present."""
+    """AVF-28: A non-App Store build with no sign-in or key reads nothing and asks to connect Google."""
     monkeypatch.setattr(edition, "APP_STORE_YOUTUBE_KEY", "BUILTIN")
     events, _ = signals
     hints = []
@@ -1842,9 +1810,7 @@ async def test_app_store_build_with_key_has_no_connect_hint(builtin_key, service
 
 async def test_app_store_pool_runs_out_and_resets_AVF_112(
         builtin_key, service, clock, signals):
-    """AVF-112: the App Store pool runs out while two tabs read with the built-in
-    key: both wait without further calls, then read again after the next midnight
-    Pacific Time without a restart."""
+    """AVF-112: the App Store pool runs out: tabs wait without calls, read after Pacific midnight."""
     events, _ = signals
     svc, naps = _scheduled(service, clock, [OFFLINE, OFFLINE, QUOTA_ERR, OFFLINE])
     svc.watch("@chanone", "k1")
@@ -1879,8 +1845,7 @@ def _key_rejected_response(request):
 
 async def test_own_key_during_pool_wait_AVF_60(
         builtin_key, service, clock, signals, fake_readers):
-    """AVF-60: the App Store pool is used up; saving an own key reads both chats again
-    at once with the key."""
+    """AVF-60: Saving an own key while the App Store pool is used up reads both chats again at once."""
     events, _ = signals
     svc, naps = _scheduled(service, clock, [LIVE])
     FakeGrpcReader.script = [StreamEnded("done"), StreamEnded("done")]
@@ -1896,8 +1861,7 @@ async def test_own_key_during_pool_wait_AVF_60(
 
 
 async def test_builtin_key_rejected_AVF_61(builtin_key, service, signals, fast):
-    """AVF-61: Google rejects the built-in key during a channel check: reading stops
-    (no more calls with it), the tab is paused, and Settings → Accounts explains."""
+    """AVF-61: Google rejects the built-in key: reading stops, the tab pauses, Settings explains."""
     events, _ = signals
     svc = service()
     calls = []
@@ -1924,8 +1888,7 @@ async def test_builtin_key_rejected_AVF_61(builtin_key, service, signals, fast):
 
 async def test_builtin_key_refused_by_the_stream_pauses(
         builtin_key, service, signals, fake_readers, fast):
-    """AVF-61 (stream): the stream refuses the built-in key: the tab is paused, not
-    "chat unavailable"."""
+    """AVF-61: the stream refuses the built-in key: the tab pauses, not "chat unavailable"."""
     events, _ = signals
     svc = service()
     svc.resolver = FakeResolver([LIVE])
@@ -1942,7 +1905,7 @@ async def test_builtin_key_refused_by_the_stream_pauses(
 async def test_own_key_after_key_failed_AVF_124(
         builtin_key, service, signals, fake_readers, monkeypatch, fast):
     """AVF-124: the built-in key was rejected; saving an own key reads at once with it."""
-    monkeypatch.setattr(service_mod, "RE_RESOLVE_INTERVAL", 3600)
+    monkeypatch.setattr(watch_mod, "RE_RESOLVE_INTERVAL", 3600)
     events, _ = signals
     svc = service()
     svc.resolver = FakeResolver([LIVE])
@@ -1959,8 +1922,7 @@ async def test_own_key_after_key_failed_AVF_124(
 
 async def test_own_client_during_pool_wait_AVF_125(
         builtin_key, service, clock, signals, fake_readers):
-    """AVF-125: the App Store pool is used up; a sign-in with an own client reads the
-    waiting tab again at once with that sign-in."""
+    """AVF-125: A sign-in with an own client during the App Store pool wait reads the tab again at once."""
     events, _ = signals
     svc, naps = _scheduled(service, clock, [LIVE])
     FakeGrpcReader.script = [StreamEnded("done")]
@@ -1981,8 +1943,7 @@ def _stored_grant(client_id):
 
 
 async def test_builtin_grant_forgotten_quietly_AVF_32(builtin_key, monkeypatch, signals):
-    """AVF-32: a TestFlight tester's built-in sign-in is deleted at start: nothing goes
-    to Google's revoke address, no dialog or row, and public chats read with the key."""
+    """AVF-32: A tester's built-in sign-in is deleted quietly at start: no revoke, no dialog, no row."""
     from chattersyn.services.youtube import auth as auth_mod
 
     monkeypatch.setattr(auth_mod, "BUILTIN_CLIENT_ID", "builtin.apps.googleusercontent.com")
@@ -2038,8 +1999,7 @@ async def test_own_client_grant_kept_AVF_33(builtin_key, monkeypatch):
 
 
 async def test_new_broadcast_drops_old_category_AVF_80(service, signals, fake_readers, fast):
-    """AVF-80: the Stream tab moves from a finished broadcast in "Gaming" (20) to a new
-    one whose category isn't known yet: no event for the new one says "Gaming"."""
+    """AVF-80: A new broadcast with an unknown category never reports the previous one's "Gaming"."""
     events, _ = signals
     svc = service()
     _sign_in(svc)
@@ -2061,8 +2021,7 @@ async def test_new_broadcast_drops_old_category_AVF_80(service, signals, fake_re
 
 
 async def test_unreadable_grant_at_sign_in_completed(service, clock, signals, caplog):
-    """A sign-in whose grant can't be read at sign_in_completed: nothing raises, and the
-    shared pool's wait is kept (an unknown client never ends it)."""
+    """An unreadable grant at sign_in_completed raises nothing and keeps the shared wait."""
     events, _ = signals
     svc, _naps = _scheduled(service, clock, [OFFLINE])
     _sign_in(svc)
@@ -2083,8 +2042,7 @@ async def test_unreadable_grant_at_sign_in_completed(service, clock, signals, ca
 
 
 async def test_no_runout_time_then_signin(service, clock, signals):
-    """A shared run-out recorded with no sign-in client (None), then a sign-in with the
-    built-in client: today that counts as another client, so the wait ends."""
+    """A run-out with no client (None), then a built-in sign-in: counts as another client, the wait ends."""
     events, _ = signals
     svc, _naps = _scheduled(service, clock, [OFFLINE])
     svc.tokens = None
@@ -2107,3 +2065,131 @@ async def test_signin_when_pool_not_used_up_changes_nothing(service, clock, sign
     svc.sign_in_completed()
     assert _pool_states(events) == []
     assert svc.quota.used_in(Pool.SHARED) == 500
+
+
+# -- Qt-free YouTube dashboard texts and rules (youtube-dashboard-section 1.2). ----------
+
+
+def _api_msg(event_type: str, **snippet):
+    return map_item({
+        "id": "m1",
+        "snippet": {"type": event_type, "liveChatId": "Cg0", "displayMessage": "x",
+                    "publishedAt": "2026-12-04T20:00:05Z", **snippet},
+        "authorDetails": {"channelId": "UCerin", "displayName": "Erin"},
+    })
+
+
+def test_super_chat_text():
+    """YDB-39: the amount, never the comment."""
+    msg = _api_msg("superChatEvent", superChatDetails={
+        "amountDisplayString": "$5.00", "userComment": "great stream!"})
+    assert feed_text(msg) == "sent a Super Chat: $5.00"
+
+
+def test_super_sticker_text():
+    msg = _api_msg("superStickerEvent", superStickerDetails={"amountDisplayString": "$2.00"})
+    assert feed_text(msg) == "sent a Super Sticker: $2.00"
+
+
+def test_new_member_text():
+    msg = _api_msg("newSponsorEvent", newSponsorDetails={"memberLevelName": "Gold"})
+    assert feed_text(msg) == "became a member"
+
+
+def test_upgrade_text():
+    """YDB-55, and the no-level form."""
+    msg = _api_msg("newSponsorEvent", newSponsorDetails={"memberLevelName": "Gold",
+                                                     "isUpgrade": True})
+    assert feed_text(msg) == "upgraded membership to Gold"
+    bare = _api_msg("newSponsorEvent", newSponsorDetails={"isUpgrade": True})
+    assert feed_text(bare) == "upgraded membership"
+
+
+def test_milestone_text():
+    """YDB-40."""
+    six = _api_msg("memberMilestoneChatEvent", memberMilestoneChatDetails={"memberMonth": 6})
+    one = _api_msg("memberMilestoneChatEvent", memberMilestoneChatDetails={"memberMonth": 1})
+    assert feed_text(six) == "member for 6 months"
+    assert feed_text(one) == "member for 1 month"
+
+
+def test_gift_text():
+    """YDB-42: one entry per purchase."""
+    five = _api_msg("membershipGiftingEvent", membershipGiftingDetails={"giftMembershipsCount": 5})
+    one = _api_msg("membershipGiftingEvent", membershipGiftingDetails={"giftMembershipsCount": 1})
+    assert feed_text(five) == "gifted 5 memberships"
+    assert feed_text(one) == "gifted 1 membership"
+
+
+def test_received_gift_has_no_text():
+    """YDB-42: the recipients' rows get no entry."""
+    msg = _api_msg("giftMembershipReceivedEvent",
+               giftMembershipReceivedDetails={"memberLevelName": "Gold"})
+    assert feed_text(msg) is None
+
+
+def test_plain_chat_has_no_text():
+    msg = _api_msg("textMessageEvent", textMessageDetails={"messageText": "hi"})
+    assert feed_text(msg) is None
+
+
+def test_likes_and_subscribers_texts():
+    """YDB-14, YDB-15 texts."""
+    assert likes_text(None) == ""
+    assert likes_text(1) == "1 like"
+    assert likes_text(1234) == "1,234 likes"
+    assert subscribers_text(None, False) == ""
+    assert subscribers_text(1, False) == "1 subscriber"
+    assert subscribers_text(12300, False) == "12,300 subscribers"
+    assert subscribers_text(None, True) == "Subscribers hidden"
+    assert subscribers_text(12300, True) == "Subscribers hidden"
+
+
+@pytest.mark.parametrize("state,kwargs,text", [
+    (WatchState.LIVE, {}, ""),
+    (WatchState.RESOLVING, {}, "Checking…"),
+    (WatchState.UPCOMING, {"scheduled": "05/12/2026 20:00"}, "Scheduled for 05/12/2026 20:00"),
+    (WatchState.OFFLINE, {}, "Offline"),
+    (WatchState.ENDED, {}, "Stream ended"),
+    (WatchState.NOT_FOUND, {}, "Channel not found"),
+    (WatchState.UNAVAILABLE, {}, "Chat unavailable"),
+    (WatchState.QUOTA_EXHAUSTED, {"resume": "09:05"}, "Waiting for YouTube quota until 09:05"),
+    (WatchState.QUOTA_EXHAUSTED, {"resume": "09:05", "shared": True},
+     "Waiting for shared YouTube quota until 09:05"),
+    (WatchState.AUTH_REQUIRED, {}, ""),
+])
+def test_state_texts(state, kwargs, text):
+    """YDB-19, YDB-20, YDB-21, GSI-17 (AUTH_REQUIRED shows the Connect link instead)."""
+    assert state_text(state, **kwargs) == text
+
+
+@pytest.mark.parametrize("name,expected", [
+    ("de_DE", ("DE", "de")),  # YDB-30
+    ("en", ("US", "en")),  # YDB-31: no country
+    ("C", ("US", "en")),
+    ("pt_BR", ("BR", "pt")),
+])
+def test_region_and_language(name, expected):
+    assert region_and_language(name) == expected
+
+
+@pytest.mark.parametrize("own,state,was,expected", [
+    (True, WatchState.LIVE, False, True),
+    (True, WatchState.UPCOMING, False, True),
+    (False, WatchState.LIVE, True, False),
+    (True, WatchState.RESOLVING, True, True),
+    (True, WatchState.RESOLVING, False, False),
+    (True, WatchState.QUOTA_EXHAUSTED, True, True),
+    (True, WatchState.UNAVAILABLE, True, True),
+    (True, WatchState.ENDED, True, False),
+    (True, WatchState.OFFLINE, True, False),
+    (True, WatchState.NOT_FOUND, True, False),
+    (True, WatchState.AUTH_REQUIRED, True, False),
+])
+def test_next_editable(own, state, was, expected):
+    assert next_editable(own, state, was) is expected
+
+
+def test_upcoming_without_time_reads_scheduled():
+    """Final review: a broadcast with no scheduled start shows "Scheduled"."""
+    assert state_text(WatchState.UPCOMING) == "Scheduled"

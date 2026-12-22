@@ -5,10 +5,10 @@ import asyncio
 import httpx
 import pytest
 import respx
-from fakeirc import FakeIrcServer
+from fakes import DictStore, FakeIrcServer
 
-from chattersyn.config.settings import Settings
-from chattersyn.core.bus import bridge
+from chattersyn.config import Settings
+from chattersyn.core.async_tools import bridge
 from chattersyn.services.twitch import service as service_module
 from chattersyn.services.twitch.auth import (
     TOKEN_KEY,
@@ -21,22 +21,6 @@ from chattersyn.services.twitch.helix import BASE, Helix, HelixError
 from chattersyn.services.twitch.irc import TwitchIrc
 from chattersyn.services.twitch.mapper import AuthFailed
 from chattersyn.services.twitch.service import EXPIRED_MESSAGE, REJECTED_MESSAGE, TwitchService
-
-
-class DictStore:
-    def __init__(self, data=None):
-        self.data = dict(data or {})
-        self.deleted = []
-
-    def get(self, key):
-        return self.data.get(key)
-
-    def set(self, key, value):
-        self.data[key] = value
-
-    def delete(self, key):
-        self.data.pop(key, None)
-        self.deleted.append(key)
 
 
 def tokens_json(**overrides):
@@ -67,18 +51,12 @@ def test_client_id_falls_back_to_builtin_default(monkeypatch):
     assert service.auth.client_id == "default-cid"
 
 
-def test_client_id_settings_override_wins(monkeypatch):
+@pytest.mark.parametrize("configured, used", [("override-cid", "override-cid"), ("", "default-cid")])
+def test_client_id_from_settings_or_default(monkeypatch, configured, used):
     monkeypatch.setattr(
         "chattersyn.services.twitch.service.DEFAULT_TWITCH_CLIENT_ID", "default-cid")
-    service = make_service({"twitch": {"client_id": "override-cid"}})
-    assert service.auth.client_id == "override-cid"
-
-
-def test_client_id_empty_settings_falls_back(monkeypatch):
-    monkeypatch.setattr(
-        "chattersyn.services.twitch.service.DEFAULT_TWITCH_CLIENT_ID", "default-cid")
-    service = make_service({"twitch": {"client_id": ""}})
-    assert service.auth.client_id == "default-cid"
+    service = make_service({"twitch": {"client_id": configured}})
+    assert service.auth.client_id == used
 
 
 # -- Helix token provider -------------------------------------------------------------------
@@ -200,9 +178,7 @@ class _FakeHelix:
 
 
 async def test_join_desired_kicks_metadata_for_channels_deferred_pre_start(monkeypatch):
-    """Regression: channels requested before the service started are only in
-    `_desired`; the fresh connection must still load their Twitch emotes, or
-    self-sent emotes resolve as raw text for the whole session."""
+    """Channels requested before start still load their Twitch emotes on connect."""
     service = make_service()
     service._desired.add("alice")
     irc = _RecordingIrc()
@@ -225,8 +201,7 @@ async def test_join_desired_kicks_metadata_for_channels_deferred_pre_start(monke
 
 
 async def test_join_channel_on_existing_desired_channel_kicks_metadata(monkeypatch):
-    """A channel already in `_desired` (deferred pre-start join) must still
-    get its metadata load when join_channel is called again later."""
+    """Joining a channel already waiting to join still loads its metadata."""
     service = make_service()
     service._desired.add("alice")
     service.irc = _RecordingIrc()
@@ -431,8 +406,7 @@ async def test_launch_slow_check_connects_after_10s(launch, monkeypatch):
 
 @respx.mock
 async def test_launch_timeout_lets_refresh_finish_and_save(launch, monkeypatch):
-    """Review focus 1: the launch stops waiting at the limit but never cancels
-    the in-flight refresh - single-use refresh tokens would be lost."""
+    """The launch stops waiting at the limit but never cancels the refresh."""
     make, _, _ = launch
     monkeypatch.setattr(service_module, "LAUNCH_CHECK_TIMEOUT", 0.05)
     service, store = make()
@@ -521,8 +495,7 @@ async def test_launch_without_saved_login_is_silently_anonymous(launch):
 
 
 async def test_irc_reports_reach_state_to_the_bridge(launch):
-    """The callbacks _make_irc hands TwitchIrc drive `unreachable` and the
-    connection_state events."""
+    """_make_irc's callbacks drive `unreachable` and the connection_state events."""
     make, conn, _ = launch
     service, _ = make(DictStore())
     service.tokens = TwitchTokens(**tokens_json(login="saveduser"))
@@ -553,7 +526,9 @@ async def test_irc_reports_reach_state_to_the_bridge(launch):
 @pytest.fixture
 def catch_up_env(launch, monkeypatch):
     """A launched-online service with channel metadata routes whose answers
-    the test controls; third-party emote loads are recorded, not fetched."""
+    the test controls; third-party emote loads are recorded, not fetched.
+    The routes go on respx's global router before the test's mock starts, so
+    its rollback keeps them: teardown clears them for later tests."""
     make, conn, auth = launch
     state = {"badges": 200, "users": 200, "emote_loads": []}
 
@@ -591,7 +566,8 @@ def catch_up_env(launch, monkeypatch):
         monkeypatch.setattr(service.registry, "load_channel", load_channel)
         return service, store
 
-    return make_service_, routes, state, conn, auth
+    yield make_service_, routes, state, conn, auth
+    respx.mock.clear()
 
 
 async def _until(predicate, timeout=5.0):
@@ -725,8 +701,7 @@ async def test_anonymous_welcome_runs_no_catch_up(catch_up_env):
 
 @respx.mock
 async def test_catch_up_rejected_login_goes_read_only(catch_up_env):
-    """A check that was pending at launch ends in a definite rejection (e.g.
-    the background refresh got a 400): the welcome's catch-up falls back."""
+    """A login rejected during the welcome's catch-up falls back to read-only."""
     make, routes, _, _, auth = catch_up_env
     service, store = make()
     routes["validate"].mock(side_effect=httpx.ConnectError("offline"))

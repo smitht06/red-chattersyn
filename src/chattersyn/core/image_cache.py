@@ -1,19 +1,103 @@
-"""Async image cache: fetch via httpx, decode QImage in an executor thread,
-construct QPixmap/QMovie on the GUI thread (thread-affinity rule), LRU with
-byte accounting and a cap on concurrent QMovies."""
+"""Images for chat rows: fetched with httpx, decoded off the GUI thread, kept in memory
+and on disk between runs (DiskCache), and announced on bridge.image_ready."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import hashlib
 import logging
+import os
+import tempfile
+import time
 from collections import OrderedDict
+from pathlib import Path
 
 import httpx
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, Signal
 from PySide6.QtGui import QImage, QImageReader, QMovie, QPixmap
 
-from .disk_cache import DiskCache
 from .sandbox_fix import heal_before_decode
+
+DISK_MAX_BYTES = 256 * 1024 * 1024
+MAX_AGE = 30 * 24 * 3600  # emote/badge/avatar URLs are immutable by id
+
+
+class DiskCache:
+    def __init__(self, root: Path, *, max_bytes: int = DISK_MAX_BYTES, max_age: float = MAX_AGE):
+        self.root = Path(root)
+        self.max_bytes = max_bytes
+        self.max_age = max_age
+
+    def _path(self, url: str) -> Path:
+        return self.root / hashlib.sha256(url.encode("utf-8")).hexdigest()
+
+    def get(self, url: str) -> bytes | None:
+        path = self._path(url)
+        try:
+            if time.time() - path.stat().st_mtime > self.max_age:
+                return None
+            data = path.read_bytes()
+            os.utime(path)  # recently used: keep it through the next prune
+            return data
+        except FileNotFoundError:
+            return None
+
+    def put(self, url: str, data: bytes) -> None:
+        self.root.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=self.root, prefix=".tmp-")
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+            os.replace(tmp, self._path(url))
+        except BaseException:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(tmp)
+            raise
+
+    def _entries(self) -> list[tuple[float, int, Path]]:
+        if not self.root.is_dir():
+            return []
+        entries = []
+        for path in self.root.iterdir():
+            with contextlib.suppress(FileNotFoundError):
+                stat = path.stat()
+                entries.append((stat.st_mtime, stat.st_size, path))
+        return entries
+
+    def prune(self) -> int:
+        """Drop expired files, then the oldest until under max_bytes; returns
+        how many were removed."""
+        now = time.time()
+        removed = 0
+        keep = []
+        for mtime, size, path in sorted(self._entries()):
+            # A .tmp- file under an hour old may be a write still in flight.
+            stale_tmp = path.name.startswith(".tmp-") and now - mtime > 3600
+            if now - mtime > self.max_age or stale_tmp:
+                with contextlib.suppress(FileNotFoundError):
+                    path.unlink()
+                    removed += 1
+            else:
+                keep.append((mtime, size, path))
+        total = sum(size for _, size, _ in keep)
+        for _, size, path in keep:  # oldest first
+            if total <= self.max_bytes:
+                break
+            with contextlib.suppress(FileNotFoundError):
+                path.unlink()
+                removed += 1
+            total -= size
+        return removed
+
+    def clear(self) -> None:
+        for _, _, path in self._entries():
+            with contextlib.suppress(FileNotFoundError):
+                path.unlink()
+
+    def size_bytes(self) -> int:
+        return sum(size for _, size, _ in self._entries())
+
 
 log = logging.getLogger(__name__)
 
@@ -59,12 +143,8 @@ class ImageCache(QObject):
     # -- public ---------------------------------------------------------------
 
     def request(self, url: str, animated: bool = False) -> QPixmap | QMovie | None:
-        """Return the cached object for `url`, or None (a fetch is then in flight).
-
-        With `animated`, multi-frame images come back as a playing QMovie and
-        single-frame ones as a QPixmap. Call again after the `image_ready(url)`
-        signal to get the image.
-        """
+        """The cached image for `url`, or None while it is fetched (ask again after
+        `image_ready(url)`). With `animated`, a multi-frame image is a playing QMovie."""
         key = self._key(url, animated)
         cached = self._cache.get(key)
         if cached is not None:
@@ -141,9 +221,8 @@ class ImageCache(QObject):
             self._inflight.discard(key)
             return
 
-        # Imageformat plugins load lazily at first decode; the sandbox may have
-        # re-hidden them since startup, so dev launchers heal right before
-        # decoding (a no-op in installed builds).
+        # Imageformat plugins load at first decode and the dev sandbox may have
+        # re-hidden them: heal right before decoding (a no-op in installed builds).
         heal_before_decode()
         try:
             image, multi_frame = await loop.run_in_executor(None, _decode_image, data)
@@ -159,10 +238,8 @@ class ImageCache(QObject):
             # Only bytes that decoded are worth keeping for the next run.
             await self._disk_call(loop, "put", url, data)
 
-        # An "animated" request is a request to play the image IF it has
-        # frames: single-frame data is stored as a plain pixmap so it never
-        # takes one of the max_movies slots (Twitch emotes are requested this
-        # way because IRC tags don't say which ones animate).
+        # Single-frame data is kept as a pixmap even when asked as animated, so it
+        # takes no movie slot (IRC tags don't say which Twitch emotes animate).
         if animated and multi_frame:
             buffer = QBuffer()
             buffer.setData(QByteArray(data))

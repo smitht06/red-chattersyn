@@ -1,12 +1,14 @@
 """Highlights/mentions: matcher semantics + ingress controller."""
 
-import datetime as dt
+
+from functools import partial
 
 import pytest
+from fakes import make_message
 
-from chattersyn.config.settings import Settings
-from chattersyn.core.bus import bridge
-from chattersyn.models.message import Author, Message, MessageFlags, Platform
+from chattersyn.config import Settings
+from chattersyn.core.async_tools import bridge
+from chattersyn.models import Author, Message, MessageFlags, Platform
 from chattersyn.services import highlights as highlights_mod
 from chattersyn.services.highlights import (
     PING_PATH,
@@ -14,18 +16,7 @@ from chattersyn.services.highlights import (
     HighlightMatcher,
 )
 
-
-def _msg(text, **kwargs):
-    kw = dict(
-        id="m1",
-        platform=Platform.TWITCH,
-        channel_id="forsen",
-        ts=dt.datetime(2026, 10, 16, 9, 5, 7),
-        author=Author(name="Alice", login="alice"),
-        plain=text,
-    )
-    kw.update(kwargs)
-    return Message(**kw)
+_msg = partial(make_message, msg_id="m1")
 
 
 def _entry(text, **overrides):
@@ -126,7 +117,7 @@ def _mention_settings(**notifications):
 
 def test_mention_matches_login():
     matcher = HighlightMatcher(_mention_settings())
-    hit = matcher.match(_msg("hey forsen what's up", author=Author(name="Bob", login="bob")),
+    hit = matcher.match(_msg("hey forsen what's up", name="Bob", login="bob"),
                         self_login="forsen")
     assert hit is not None and hit.kind == "mention"
     assert hit.color == "#123456"       # global colour for mentions
@@ -152,7 +143,7 @@ def test_mention_without_identity():
 
 def test_own_message_is_not_a_mention():
     matcher = HighlightMatcher(_mention_settings())
-    own = _msg("kappa forsen", author=Author(name="Forsen", login="forsen"))
+    own = _msg("kappa forsen", name="Forsen", login="forsen")
     assert matcher.match(own, self_login="forsen") is None
 
 
@@ -209,7 +200,7 @@ def test_flags_store_and_signal(controller):
 def test_identity_provider_mention(controller):
     controller.set_identity_provider(lambda: Author(name="Tony", login="tony"))
     controller.start()
-    msg = _msg("hello tony", id="m-mention", author=Author(name="Bob", login="bob"))
+    msg = _msg("hello tony", msg_id="m-mention", name="Bob", login="bob")
     bridge.message.emit(msg)
     assert msg.flags & MessageFlags.HIGHLIGHTED
     assert msg.extra.get("highlight_color") == "#123456"  # mention: global colour
@@ -251,7 +242,7 @@ def test_store_bounded_to_scrollback(qapp, monkeypatch):
     inst = HighlightController(Settings({"scrollback": 2, "highlights": [_entry("x")]}))
     inst.start()
     for i in range(3):
-        bridge.message.emit(_msg(f"x {i}", id=f"m{i}"))
+        bridge.message.emit(_msg(f"x {i}", msg_id=f"m{i}"))
     assert [m.id for m in inst.messages()] == ["m2", "m1"]
     inst.stop()
 
@@ -278,15 +269,14 @@ def test_ping_asset_is_a_valid_wav():
 
 
 def test_skipped_message_is_not_highlighted(controller):
-    """chat-safety AVF-20: a message the skip predicate names gets no highlight,
-    store entry or signal."""
+    """AVF-20: a message the skip predicate names gets no highlight, store entry or signal."""
     controller.set_skip(lambda msg: msg.id == "skip")
     controller.start()
     got = []
     controller.highlighted.connect(lambda msg: got.append(msg.id))
-    skipped = _msg("kappa here", id="skip")
+    skipped = _msg("kappa here", msg_id="skip")
     bridge.message.emit(skipped)
-    bridge.message.emit(_msg("kappa too", id="keep"))
+    bridge.message.emit(_msg("kappa too", msg_id="keep"))
     assert got == ["keep"]
     assert not skipped.flags & MessageFlags.HIGHLIGHTED
 

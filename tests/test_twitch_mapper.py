@@ -2,9 +2,10 @@
 
 import datetime as dt
 
-from chattersyn.models.emote import Emote
-from chattersyn.models.message import Badge, ImageRun, MessageFlags, Platform, TextRun
-from chattersyn.services.twitch import parse
+import pytest
+
+from chattersyn.models import Badge, Emote, ImageRun, MessageFlags, Platform, TextRun
+from chattersyn.services.twitch import irc as parse
 from chattersyn.services.twitch.mapper import (
     NOTICE_FRIENDLY,
     AuthFailed,
@@ -221,16 +222,13 @@ def test_usernotice_raid_is_system_row():
 # -- NOTICE / moderation --------------------------------------------------------------
 
 
-def test_notice_auth_failed():
-    msg = _map(":tmi.twitch.tv NOTICE #forsen :Login authentication failed")
-    assert isinstance(msg, AuthFailed)
-
-
-def test_notice_improperly_formatted_auth_is_auth_failed():
-    """A rejected PASS must surface as an auth failure, not a system row
-    with an empty channel that the router silently drops."""
-    msg = _map(":tmi.twitch.tv NOTICE * :Improperly formatted auth")
-    assert isinstance(msg, AuthFailed)
+@pytest.mark.parametrize("line", [
+    ":tmi.twitch.tv NOTICE #forsen :Login authentication failed",
+    ":tmi.twitch.tv NOTICE * :Improperly formatted auth",
+])
+def test_notice_auth_failed(line):
+    """A rejected login or PASS is an auth failure, not a system row with no channel."""
+    assert isinstance(_map(line), AuthFailed)
 
 
 def test_notice_system_row():
@@ -241,9 +239,7 @@ def test_notice_system_row():
 
 
 def test_notice_msg_banned_is_channel_system_row():
-    """A per-channel ban notice (msg_banned) is not a connection failure:
-    it renders as a system row in the channel, never as AuthFailed.
-    (irc.py strips the '#' before calling the mapper.)"""
+    """msg_banned is a system row in its channel, never AuthFailed."""
     msg = _map("@msg-id=msg_banned :tmi.twitch.tv NOTICE #forsen "
                ":You are permanently banned from talking in forsen.",
                channel="forsen")

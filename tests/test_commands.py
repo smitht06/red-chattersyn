@@ -1,12 +1,12 @@
 """Command system: placeholders, user commands, builtins, pass-through, persistence."""
 
-import datetime as dt
 import json
+from functools import partial
 
 import pytest
+from fakes import make_message
 
-from chattersyn.config.settings import Settings
-from chattersyn.models.message import Author, Message, Platform
+from chattersyn.config import Settings
 from chattersyn.services.commands import (
     CommandContext,
     CommandController,
@@ -32,15 +32,7 @@ def _controller(*commands):
     return CommandController(Settings({}), list(commands))
 
 
-def _msg(id="m9", login="bob"):
-    return Message(
-        id=id,
-        platform=Platform.TWITCH,
-        channel_id="forsen",
-        ts=dt.datetime(2026, 10, 16, 9, 5, 7),
-        author=Author(name="Bob", login=login),
-        plain="hi",
-    )
+_msg = partial(make_message, "hi", msg_id="m9", name="Bob")
 
 
 # -- placeholders ------------------------------------------------------------------------
@@ -81,19 +73,13 @@ def test_user_command_shadows_builtin():
     assert outcome.reply_parent_id == ""  # the builtin /reply never ran
 
 
-def test_user_command_typed_with_prefix():
-    ctrl = _controller(UserCommand("hello", "HeyGuys {1+}"))
-    assert ctrl.dispatch("/hello world", _ctx()).send_text == "HeyGuys world"
-
-
-def test_user_command_bare_typing():
-    ctrl = _controller(UserCommand("hello", "HeyGuys {1+}"))
-    assert ctrl.dispatch("hello world", _ctx()).send_text == "HeyGuys world"
-
-
-def test_user_command_own_prefix_in_name():
-    ctrl = _controller(UserCommand("/slashy", "out"))
-    assert ctrl.dispatch("/slashy", _ctx()).send_text == "out"
+@pytest.mark.parametrize("command, typed, sent", [
+    pytest.param(UserCommand("hello", "HeyGuys {1+}"), "/hello world", "HeyGuys world", id="prefix"),
+    pytest.param(UserCommand("hello", "HeyGuys {1+}"), "hello world", "HeyGuys world", id="bare"),
+    pytest.param(UserCommand("/slashy", "out"), "/slashy", "out", id="own-prefix-in-name"),
+])
+def test_user_command_typed(command, typed, sent):
+    assert _controller(command).dispatch(typed, _ctx()).send_text == sent
 
 
 def test_user_command_multi_word_trigger():
@@ -163,10 +149,10 @@ def test_reply_usage():
     assert outcome.system == "Usage: /reply <username> <message>"
 
 
-def test_reply_twitch_only():
-    ctrl = _controller()
-    outcome = ctrl.dispatch("/reply bob hi", _ctx(twitch_channel=""))
-    assert outcome.system == "The /reply command only works in Twitch channels."
+@pytest.mark.parametrize("typed, name", [("/reply bob hi", "reply"), ("/clear", "clear")])
+def test_twitch_only_commands_guarded(typed, name):
+    outcome = _controller().dispatch(typed, _ctx(twitch_channel=""))
+    assert outcome.system == f"The /{name} command only works in Twitch channels."
 
 
 def test_clear_sends_server_command_twitch_only():
@@ -175,12 +161,6 @@ def test_clear_sends_server_command_twitch_only():
     assert outcome.handled
     assert outcome.send_text == ""
     assert outcome.twitch_helix == HelixCommand("clear")
-
-
-def test_clear_twitch_only_guard():
-    ctrl = _controller()
-    outcome = ctrl.dispatch("/clear", _ctx(twitch_channel=""))
-    assert outcome.system == "The /clear command only works in Twitch channels."
 
 
 def test_clearmessages_clears_view():
@@ -217,31 +197,21 @@ def test_openurl_rejects_non_http():
     assert outcome.system == "Usage: /openurl <http(s):// URL>"
 
 
-def test_popout_default_channel():
+@pytest.mark.parametrize("typed, url", [
+    ("/popout", "https://www.twitch.tv/popout/forsen/chat"),
+    ("/popout #foo", "https://www.twitch.tv/popout/foo/chat"),
+    ("/user @bob", "https://www.twitch.tv/bob"),
+])
+def test_commands_open_twitch_pages(typed, url):
     opened = []
-    ctrl = _controller()
-    ctrl.dispatch("/popout", _ctx(open_url=opened.append))
-    assert opened == ["https://www.twitch.tv/popout/forsen/chat"]
-
-
-def test_popout_named_channel():
-    opened = []
-    ctrl = _controller()
-    ctrl.dispatch("/popout #foo", _ctx(open_url=opened.append))
-    assert opened == ["https://www.twitch.tv/popout/foo/chat"]
+    _controller().dispatch(typed, _ctx(open_url=opened.append))
+    assert opened == [url]
 
 
 def test_user_usage():
     ctrl = _controller()
     outcome = ctrl.dispatch("/user", _ctx(open_url=lambda u: None))
     assert outcome.system == "Usage: /user <username>"
-
-
-def test_user_opens_profile():
-    opened = []
-    ctrl = _controller()
-    ctrl.dispatch("/user @bob", _ctx(open_url=opened.append))
-    assert opened == ["https://www.twitch.tv/bob"]
 
 
 @pytest.mark.parametrize("name", ["poll", "prediction", "clip"])
@@ -266,8 +236,7 @@ def test_irc_mod_commands_become_helix(text, expected):
 
 
 def test_irc_mod_commands_accept_mixed_case():
-    """'/Ban' must behave exactly like '/ban' — dispatch lowercases only the
-    registry lookup, and the handler must not KeyError on the raw case."""
+    """'/Ban' behaves exactly like '/ban'."""
     ctrl = _controller()
     for text, expected in (("/Ban bob", ModAction("ban", "bob")),
                            ("/TimeOut bob 10m", ModAction("ban", "bob", duration=600)),
@@ -279,8 +248,7 @@ def test_irc_mod_commands_accept_mixed_case():
 
 
 def test_ban_family_becomes_helix_actions():
-    """ban/banid/unban/untimeout never go out as chat text — Twitch removed
-    the IRC forms, so they'd be posted as plain messages or rejected."""
+    """ban/banid/unban/untimeout become Helix actions, never chat text."""
     ctrl = _controller()
     cases = {
         "/ban bob": ModAction("ban", "bob"),
@@ -305,8 +273,7 @@ def test_timeout_validates_duration_and_strips_at():
 
 
 def test_timeout_defaults_to_10_minutes():
-    """No duration -> Chatterino's default 600s (docs/m4.md); Twitch rejects
-    a duration-less /timeout with a usage NOTICE."""
+    """/timeout without a duration uses 600 s, as Chatterino does."""
     ctrl = _controller()
     outcome = ctrl.dispatch("/timeout bob", _ctx())
     assert outcome.twitch_mod == ModAction("ban", "bob", duration=600)
@@ -315,7 +282,7 @@ def test_timeout_defaults_to_10_minutes():
 
 
 def test_timeout_accepts_combined_durations():
-    """Combos like 1d2h are documented (docs/m4.md) and accepted by Twitch."""
+    """Combined durations like 1d2h are accepted, as Twitch does."""
     ctrl = _controller()
     outcome = ctrl.dispatch("/timeout bob 1d2h", _ctx())
     assert outcome.twitch_mod.duration == 93600
@@ -334,8 +301,7 @@ def test_warn_and_commercial_accept_documented_args():
 
 
 def test_mod_commands_accept_multi_word_reasons():
-    """The reason tail is free text (Twitch joins the remaining words) —
-    the arity cap must not reject it."""
+    """A moderation reason is free text of any number of words."""
     ctrl = _controller()
     assert (ctrl.dispatch("/timeout bob 10m Bad word detected", _ctx()).twitch_mod
             == ModAction("ban", "bob", duration=600, reason="Bad word detected"))
@@ -345,55 +311,33 @@ def test_mod_commands_accept_multi_word_reasons():
             == HelixCommand("warn", user="bob", text="spam spam spam"))
 
 
-def test_timeout_duration_range_validated():
-    """Twitch accepts 1..1209600 s (2 weeks, docs/m4.md): shape-valid but
-    out-of-range durations get a client-side error instead of a NOTICE."""
-    ctrl = _controller()
-    assert ctrl.dispatch("/timeout bob 0", _ctx()).system == \
-        "Invalid timeout duration: 0 (1s – 2w)"
-    assert ctrl.dispatch("/timeout bob 999w", _ctx()).system == \
-        "Invalid timeout duration: 999w (1s – 2w)"
-    assert ctrl.dispatch("/timeout bob 2w", _ctx()).twitch_mod.duration == 1209600
-    assert ctrl.dispatch("/timeout bob 1", _ctx()).twitch_mod.duration == 1
-    assert ctrl.dispatch("/timeout bob 30s", _ctx()).twitch_mod.duration == 30
+_HUGE = "9" * 4301  # past int()'s 4300-digit conversion cap
+_RANGE = " (1s – 2w)"
 
 
-def test_timeout_zero_unit_duration_rejected_not_crash():
-    """A unit-bearing duration summing to zero ('0s') gets the range error,
-    not a ValueError from int('0s') (regression: the bare-digit fallback
-    ran on unit strings whenever the sum was 0)."""
-    ctrl = _controller()
-    assert ctrl.dispatch("/timeout bob 0s", _ctx()).system == \
-        "Invalid timeout duration: 0s (1s – 2w)"
-    assert ctrl.dispatch("/timeout bob 0m0s", _ctx()).system == \
-        "Invalid timeout duration: 0m0s (1s – 2w)"
+@pytest.mark.parametrize("duration, suffix", [
+    pytest.param("0", _RANGE, id="zero"),
+    pytest.param("999w", _RANGE, id="over-two-weeks"),
+    pytest.param("0s", _RANGE, id="zero-with-unit"),
+    pytest.param("0m0s", _RANGE, id="zero-combined"),
+    pytest.param("2w3", "", id="trailing-digit-without-unit"),
+    pytest.param("1s2", "", id="trailing-digit-after-seconds"),
+    pytest.param("١m", "", id="unicode-digit"),
+    pytest.param(_HUGE, _RANGE, id="huge"),
+])
+def test_timeout_rejects_bad_duration(duration, suffix):
+    """Durations outside Twitch's 1 s to 2 w, or malformed, get an error, never a crash."""
+    reply = _controller().dispatch(f"/timeout bob {duration}", _ctx()).system
+    assert reply == f"Invalid timeout duration: {duration}{suffix}"
 
 
-def test_timeout_rejects_trailing_digit_without_unit():
-    """'2w3' is malformed (every number in a combo carries a unit) — reject
-    it instead of silently dropping the '3' from the range check and
-    forwarding the raw text to Twitch."""
-    ctrl = _controller()
-    assert ctrl.dispatch("/timeout bob 2w3", _ctx()).system == \
-        "Invalid timeout duration: 2w3"
-    assert ctrl.dispatch("/timeout bob 1s2", _ctx()).system == \
-        "Invalid timeout duration: 1s2"
-
-
-def test_timeout_rejects_unicode_digits_and_huge_values():
-    """ASCII digits only (Twitch rejects Unicode ones), and pathological
-    digit counts must not crash dispatch on Python's int() cap."""
-    ctrl = _controller()
-    assert ctrl.dispatch("/timeout bob ١m", _ctx()).system == \
-        "Invalid timeout duration: ١m"
-    huge = "9" * 4301  # exceeds int()'s 4300-digit conversion cap
-    assert ctrl.dispatch(f"/timeout bob {huge}", _ctx()).system == \
-        f"Invalid timeout duration: {huge} (1s – 2w)"
+@pytest.mark.parametrize("duration, seconds", [("2w", 1209600), ("1", 1), ("30s", 30)])
+def test_timeout_accepts_duration(duration, seconds):
+    assert _controller().dispatch(f"/timeout bob {duration}", _ctx()).twitch_mod.duration == seconds
 
 
 def test_warn_requires_reason():
-    """docs/m4.md: /warn <username> <reason> — Twitch rejects a reason-less
-    /warn with a usage NOTICE, so the client must require it up front."""
+    """/warn needs a reason, since Twitch rejects one without."""
     ctrl = _controller()
     assert ctrl.dispatch("/warn bob", _ctx()).system == \
         "Usage: /warn <username> <reason>"

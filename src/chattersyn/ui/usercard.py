@@ -1,13 +1,7 @@
-"""UsercardPopup: Chatterino-style user card on username click.
+"""UsercardPopup: the card that opens on a click on a name.
 
-Opens at the cursor with the fields known from the message (Author data),
-then gets Helix/YouTube enrichment pushed in asynchronously by MainWindow
-(set_details): account age, follower/subscriber count, followage. No chat
-badges are rendered (parity). The recent-messages section scans the tab's
-local scrollback and grows live while the popup is open; moderation is
-BUTTONS, not a menu — Ban/Unban + a timeout duration strip + the custom
-moderation_actions templates (Twitch), Ban/Unban/Timeout 5m/Delete (YouTube),
-visible only with mod rights and target != self.
+It shows what the message knows at once; the user card controller adds account age,
+followers and follow date later (set_details). Moderation buttons show only to mods.
 """
 
 from __future__ import annotations
@@ -38,13 +32,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..config.settings import Settings
+from ..config import Settings
 from ..core.image_cache import image_cache
-from ..models.message import Message, Platform
-from ..services.chat_safety import report_url
+from ..models import Message, Platform
+from ..services.moderation import report_url
 from .message_delegate import MessageDelegate
-from .popup import BasePopup
-from .search_popup import ResultsModel
+from .popups import BasePopup, ResultsModel
 
 _TIMEOUT_STRIP = ("1s", "30s", "1m", "5m", "30m", "1h", "1d", "1w")
 
@@ -55,7 +48,7 @@ ACTION_COLUMNS = 3   # custom moderation_actions grid
 
 _SECTION_STYLE = "color: #b0a8e8; font-weight: bold;"
 _KEY_STYLE = "color: #8a8a8a;"
-# The popup is always dark (popup.py), so the buttons are too.
+# The popup is always dark (BasePopup), so the buttons are too.
 _MOD_STYLE = (
     "QPushButton { background: #2d2d2d; color: #dddddd; border: 1px solid #444444;"
     " border-radius: 4px; padding: 4px 6px; }"
@@ -68,6 +61,7 @@ _MOD_STYLE = (
 
 @dataclass
 class UsercardTarget:
+    """Who a user card is about."""
     platform: Platform
     login: str
     display_name: str
@@ -148,6 +142,7 @@ _REPORT_HINTS = {
 
 
 class UsercardPopup(BasePopup):
+    """A user's card: their details, recent messages and the moderation buttons."""
     action_requested = Signal(str)  # moderation command text (placeholders expanded)
     ignore_toggled = Signal(bool)  # chat safety: True to ignore, False to unignore
 
@@ -369,8 +364,7 @@ class UsercardPopup(BasePopup):
                 self._add_caption("Actions")
                 self._add_button_grid(actions, ACTION_COLUMNS)
         else:
-            # YouTube: server ban + local hide for delete + fixed 300s timeout
-            # (milestone decision — docs/m4.md).
+            # YouTube: a server ban, a local hide for Delete and a fixed 300 s timeout.
             self._add_button_grid([("Ban", f"/ban {login}", True),
                                    ("Unban", f"/unban {login}", False),
                                    ("Timeout 5m", f"/timeout {login} 300", False),

@@ -106,8 +106,7 @@ def test_check_flags_universal_and_unsandboxed(tmp_path):
 
 
 def test_check_reads_info_plist(tmp_path):
-    """MAS-1: a wrong or missing declaration is a problem; the two version keys are not
-    checked (they change with every build)."""
+    """MAS-1: a wrong or missing declaration is a problem; the version keys aren't checked."""
     plist = {**info_plist("0.10.17", "0"), "CFBundleIdentifier": "com.chattersyn.app"}
     del plist["LSApplicationCategoryType"]
     app = _bundle(tmp_path, plist=plist)
@@ -138,10 +137,7 @@ def test_entitlements_file():
 
 
 def test_picked_files_are_granted_read_write():
-    """MAS-12 (live check 6.1, D36): Qt's security-scoped file engine bookmarks the
-    file the user picks, and creating that bookmark opens the file read-write. With
-    the read-only entitlement the sandbox refused that open (deny file-write-data),
-    no bookmark was saved, and the picked client_secrets.json could not be read."""
+    """MAS-12: picked files are granted read-write, since Qt's bookmark opens them read-write."""
     entitlements = plistlib.loads(ENTITLEMENTS.read_bytes())
     assert entitlements.get("com.apple.security.files.user-selected.read-write") is True
     assert "com.apple.security.files.user-selected.read-only" not in entitlements
@@ -155,10 +151,7 @@ def test_runtime_hook_turns_on_the_app_store_switch(monkeypatch):
 
 
 def test_runtime_hook_points_tls_at_the_bundled_ca_file(monkeypatch):
-    """MAS-4: Twitch chat connects under the sandbox. websockets (IRC, EventSub) uses
-    OpenSSL's default CA paths, which are the build machine's (Homebrew or python.org
-    folders): unreadable under the sandbox and absent on users' Macs. The hook points
-    them at certifi's CA file, which ships inside the bundle."""
+    """MAS-4: the runtime hook points TLS at certifi's CA file inside the bundle."""
     monkeypatch.setattr(edition, "APP_STORE", False)
     monkeypatch.setenv("SSL_CERT_FILE", "/nonexistent/cert.pem")  # restored afterwards
     runpy.run_path(str(RUNTIME_HOOK))
@@ -167,8 +160,7 @@ def test_runtime_hook_points_tls_at_the_bundled_ca_file(monkeypatch):
 
 
 def test_distribution_entitlements_add_identity():
-    """MAS-1 (D34(e)): the distribution signature adds the profile's app and team
-    identifiers to the four sandbox entitlements, and nothing else from the profile."""
+    """MAS-1: the distribution signature adds only the profile's app and team identifiers."""
     profile = {
         "TeamIdentifier": ["TEAM123456"],
         "Entitlements": {
@@ -185,8 +177,7 @@ def test_distribution_entitlements_add_identity():
 
 
 def test_sign_inside_out(tmp_path):
-    """MAS-1: nested code is signed first, deepest first and without entitlements;
-    symlinks never; the app last, with its entitlements."""
+    """MAS-1: nested code first, deepest first, no entitlements, no symlinks; the app last."""
     app = _bundle(tmp_path)
     frameworks = app / "Contents" / "Frameworks"
     extension = frameworks / "PySide6" / "QtCore.abi3.so"
@@ -242,8 +233,7 @@ def build_script(monkeypatch):
 
 
 def test_build_script_app_store(build_script, monkeypatch):
-    """MAS-34: the local App Store test build has build number 0, goes to dist/appstore,
-    is signed ad hoc with the sandbox entitlements, and uploads nothing."""
+    """MAS-34: the local test build: build 0, dist/appstore, ad hoc with entitlements, no upload."""
     runs, signs = [], []
     monkeypatch.setattr(build_script, "_run", lambda name, cmd, env: runs.append((cmd, env)) or 0)
     monkeypatch.setattr(

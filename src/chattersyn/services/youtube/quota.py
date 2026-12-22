@@ -1,17 +1,16 @@
-"""Per-pool YouTube quota bookkeeping on Pacific time.
-
-Google resets the daily quota at midnight Pacific time, so counts restart there
-(not at local midnight). Two pools are tracked: SHARED (the app's own Google
-project, every sign-in) and KEY (the user's own API key's project).
-"""
+"""YouTube quota per pool: SHARED (ChatterSyn's Google project, used by sign-ins), KEY
+(the user's own API key) and APP_STORE (the App Store build's key). Google resets the
+daily quota at midnight Pacific time, so the counts restart then."""
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import enum
 import logging
 import random
 from collections.abc import Callable
+from dataclasses import dataclass, field
 
 from PySide6.QtCore import QDateTime, QTime, QTimeZone
 
@@ -130,3 +129,34 @@ class QuotaTracker:
         if self.on_exhausted is not None:
             self.on_exhausted(pool, st.resume)
         return st.resume
+
+
+@dataclass
+class QuotaPoolState:
+    """Emitted on bridge.event when a quota pool runs out (resume_at = when it
+    is usable again) and once more with resume_at=None when it is. shared_limit:
+    the run-out is the shared pool's under ChatterSyn's built-in Google client."""
+
+    pool: Pool
+    resume_at: dt.datetime | None
+    shared_limit: bool = False
+
+
+class _QuotaWait(Exception):
+    """Chat reading stopped because `pool` is used up until its reset."""
+
+    def __init__(self, pool: Pool):
+        super().__init__(pool.value)
+        self.pool = pool
+
+
+@dataclass
+class _PoolTimer:
+    """Waits for one pool's reset (like a watch, chunked against the wall
+    clock), so the reset is announced even when no watch waits for it."""
+
+    watch_key: str  # "quota:<pool>" (log/test label)
+    stopped: bool = False
+    next_check: dt.datetime | None = None
+    wake: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
+    task: asyncio.Task | None = field(default=None, repr=False)

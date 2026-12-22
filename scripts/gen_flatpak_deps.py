@@ -1,28 +1,9 @@
 #!/usr/bin/env python3
-"""Generate the Flatpak's Python dependency modules from uv.lock.
-
-    uv run python scripts/gen_flatpak_deps.py [--cache DIR]
-
-writes packaging/flatpak/python3-build-tools.json and
-packaging/flatpak/python3-deps.json, which the manifest
-(packaging/flatpak/net.redcyberdragon.ChatterSyn.yml) includes as modules.
+"""Generate the Flatpak's Python dependency modules (packaging/flatpak/python3-*.json) from
+uv.lock for Linux and CPython 3.13, every source pinned by hash for an offline build.
 Re-run it after every `uv lock` that changes a runtime dependency.
 
-flatpak-builder works offline, so every package — and every Rust crate of a
-package that compiles Rust — has to be a source with a pinned hash.
-flatpak-pip-generator resolves on the machine it runs on, which on macOS
-drops keyring's Linux-only backend (secretstorage, jeepney, cryptography).
-uv.lock is universal, so this evaluates its markers for the Flatpak instead:
-Linux, CPython 3.13 (the KDE 6.11 SDK).
-
-- Runtime packages: the project's dependencies, minus PySide6/shiboken6,
-  which io.qt.PySide.BaseApp provides.
-- Build tools: the `flatpak-build` dependency group, minus what the KDE SDK
-  already ships (pip, setuptools, wheel, Cython, packaging). Their module has
-  `cleanup: ["*"]`, so they don't end up in the app.
-- Each package uses its pure-Python wheel when it has one, else its sdist.
-  sdists are downloaded (hash-checked) to read their build requirements,
-  which order the installs, and their Cargo.lock, whose crates are vendored.
+Usage: uv run python scripts/gen_flatpak_deps.py [--cache DIR]
 """
 
 from __future__ import annotations
@@ -75,6 +56,7 @@ CARGO_CONFIG = ('[source.vendored-sources]\ndirectory = "cargo/vendor"\n\n'
 
 
 def load_lock(path: Path) -> dict[str, dict]:
+    """uv.lock's packages by canonical name."""
     packages: dict[str, dict] = {}
     for package in tomllib.loads(path.read_text(encoding="utf-8"))["package"]:
         name = canonicalize_name(package["name"])
@@ -127,6 +109,7 @@ def _sha256(lock_hash: str) -> str:
 
 
 def fetch(url: str, sha256: str, cache: Path) -> bytes:
+    """A download checked against its sha256, cached in `cache`."""
     path = cache / url.rsplit("/", 1)[-1]
     if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == sha256:
         return path.read_bytes()
@@ -189,6 +172,7 @@ def _build_deps(requires: list[str]) -> set[str]:
 
 def module(name: str, packages: dict[str, dict], names: set[str], cache: Path,
            cleanup: bool = False) -> dict:
+    """One flatpak-builder module installing these packages in build order."""
     wheels, sdists, sources, crates = [], {}, [], {}
     for pkg_name in sorted(names):
         kind, url, sha256 = artifact(packages[pkg_name])
@@ -229,6 +213,7 @@ def module(name: str, packages: dict[str, dict], names: set[str], cache: Path,
 
 
 def generate(lock: Path, cache: Path) -> tuple[dict, dict]:
+    """The build-tools and runtime modules from the lock file."""
     packages = load_lock(lock)
     project = next(p for p in packages.values() if p.get("source", {}).get("editable") == ".")
     runtime = closure(packages, project.get("dependencies", [])) - FROM_BASEAPP
@@ -241,6 +226,7 @@ def generate(lock: Path, cache: Path) -> tuple[dict, dict]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Command-line entry point; returns the exit code."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--lock", type=Path, default=ROOT / "uv.lock")
     parser.add_argument("--out", type=Path, default=OUT)

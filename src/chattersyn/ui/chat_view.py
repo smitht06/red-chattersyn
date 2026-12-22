@@ -1,14 +1,8 @@
-"""ChatView: merged chat feed — QListView with batched appends, auto-scroll,
-pause-on-hover, link/mention click routing and plain-text copy.
+"""ChatView: a chat feed with auto-scroll, pause on hover, link and name clicks and copy.
 
-Auto-scroll keeps an explicit "pinned" intent instead of re-checking "am I at
-the bottom?" on every batch: that check went stale whenever the content grew
-without a scroll (messages arriving under a hovering mouse, zoom, a narrower
-window re-wrapping rows) and the view then never followed again. Now only the
-user scrolling UP unpins; reaching the bottom re-pins; while pinned, any
-growth of the scroll range is followed. A scrolled-up view jumps back to
-the bottom on its own after IDLE_RESUME_MS without user activity in it
-(setting general.jump_to_latest_when_idle, read live, default on).
+Auto-scroll keeps a "pinned" intent rather than asking "am I at the bottom?", which
+goes stale when rows grow without a scroll: only scrolling up unpins, reaching the
+bottom re-pins. A scrolled-up view jumps back after IDLE_RESUME_MS without activity.
 """
 
 from __future__ import annotations
@@ -28,14 +22,14 @@ from PySide6.QtWidgets import (
     QToolTip,
 )
 
-from ..config.settings import Settings
-from ..models.message import Message
+from ..config import Settings
+from ..models import Message
 from .message_delegate import MessageDelegate
 from .message_model import MessageModel
 
 # Hovering pauses auto-scroll so a name/link doesn't slide away under the
 # cursor, but only while the mouse is in use: the pause ends this long after
-# the last mouse movement (a mouse left resting on the chat used to freeze it).
+# the last mouse movement (a mouse resting on the chat would freeze it).
 HOVER_PAUSE_MS = 1500
 PIN_RECHECK_MS = 150  # own row waiting for its id under a resting mouse
 # Scrolled up and then left alone (no mouse movement, clicks, wheel, scrollbar
@@ -52,6 +46,7 @@ _JUMP_STYLE = (
 
 
 class ChatView(QListView):
+    """One chat feed: a list view over a MessageModel, painted by MessageDelegate."""
     usercard_requested = Signal(object, str)  # Message, login
     reply_requested = Signal(object)          # Message
     search_requested = Signal(str, bool)      # selection, all_tabs
@@ -130,6 +125,7 @@ class ChatView(QListView):
 
     @property
     def message_model(self) -> MessageModel:
+        """The model this view shows."""
         return self._model
 
     def scroll_to_bottom_if_pinned(self) -> None:
@@ -148,6 +144,7 @@ class ChatView(QListView):
         self.scrollToBottom()
 
     def refresh_visuals(self) -> None:
+        """Drop the cached row layouts and repaint (theme, scale or settings changed)."""
         self._delegate.clear_cache()
         self.viewport().update()
 

@@ -20,9 +20,7 @@ TLS_HOOK = ROOT / "packaging" / "rthook_tls.py"
 
 
 def test_every_frozen_build_runs_the_tls_hook():
-    """The spec's runtime hooks start with the TLS hook at the top level, outside
-    `if APP_STORE`, so the Homebrew/DMG app, the Windows zip and the Linux builds get
-    it too; Analysis is given that list."""
+    """The TLS hook is a top-level runtime hook, outside `if APP_STORE`, for every frozen build."""
     spec = (ROOT / "chattersyn.spec").read_text(encoding="utf-8")
     assert '\nruntime_hooks = [str(ROOT / "packaging" / "rthook_tls.py")]\n' in spec
     assert "    runtime_hooks=runtime_hooks,\n" in spec
@@ -30,8 +28,7 @@ def test_every_frozen_build_runs_the_tls_hook():
 
 
 def test_tls_hook_points_openssl_at_certifi(monkeypatch):
-    """Without SSL_CERT_FILE, the hook points OpenSSL's default CA file at certifi's,
-    which ships inside the bundle."""
+    """Without SSL_CERT_FILE, the hook points OpenSSL at certifi's CA file in the bundle."""
     monkeypatch.delenv("SSL_CERT_FILE", raising=False)  # restored afterwards
     assert TLS_HOOK.is_file(), "no TLS runtime hook"
     runpy.run_path(str(TLS_HOOK))
@@ -40,8 +37,7 @@ def test_tls_hook_points_openssl_at_certifi(monkeypatch):
 
 
 def test_tls_hook_keeps_a_ca_file_the_user_set(monkeypatch, tmp_path):
-    """A CA file the user or their system already chose (a company proxy's roots, or
-    a distribution that sets SSL_CERT_FILE) stays: the hook only fills the gap."""
+    """An SSL_CERT_FILE the user or system already set stays: the hook only fills the gap."""
     own = tmp_path / "company-roots.pem"
     own.write_text(Path(certifi.where()).read_text(encoding="utf-8"), encoding="utf-8")
     monkeypatch.setenv("SSL_CERT_FILE", str(own))  # restored afterwards

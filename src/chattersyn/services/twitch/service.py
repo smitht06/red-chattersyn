@@ -7,10 +7,9 @@ import asyncio
 import functools
 import logging
 
-from ...config.settings import Settings
-from ...core.bus import bridge
-from ...core.tasks import spawn
-from ...models.message import Author, Message
+from ...config import Settings
+from ...core.async_tools import bridge, spawn
+from ...models import Author, Message
 from ...services.emotes.emote_registry import EmoteRegistry
 from .auth import DEFAULT_TWITCH_CLIENT_ID, TwitchAuth, TwitchUnreachable
 from .helix import Helix
@@ -70,9 +69,8 @@ class TwitchService:
     async def start(self) -> None:
         if self.auth.configured() and self.auth.load_tokens() is not None:
             try:
-                # Stop *waiting* at the limit: wait_for cancels ensure_valid's
-                # waiting, while the shielded refresh inside TwitchAuth keeps
-                # running and saves (its refresh token is single-use).
+                # Stop waiting at the limit; the shielded refresh inside TwitchAuth goes on
+                # and saves (its refresh token is single-use).
                 self.tokens = await asyncio.wait_for(self.auth.ensure_valid(), LAUNCH_CHECK_TIMEOUT)
             except (TimeoutError, TwitchUnreachable) as exc:
                 log.warning("Twitch token check unfinished (%r) — connecting with the saved login", exc)
@@ -120,10 +118,8 @@ class TwitchService:
             bridge.auth_state.emit("twitch", False, message)
 
     async def _cancel_tasks(self) -> None:
-        """Stop every token-work task the service owns - catch-up, re-login,
-        read-only fall-back - but never the calling one. Safe mid-refresh:
-        the token refresh itself is shielded and finishes on its own, and
-        TwitchAuth won't save it over a changed login."""
+        """Stop the service's token tasks (catch-up, re-login, read-only fall-back) except
+        the calling one. A token refresh under way is shielded and finishes on its own."""
         current = asyncio.current_task()
         pending = []
         for name in ("_catch_up_task", "_relogin_task", "_expired_task"):
@@ -155,12 +151,9 @@ class TwitchService:
                 self._catch_up(source if source is not None else self.irc))
 
     async def _catch_up(self, source: TwitchIrc | None) -> None:
-        """Run on each signed-in welcome of `source`: finish everything an
-        outage or an offline launch left undone — the token check, the Helix
-        client, the global badges/emotes and each channel's badges/emotes.
-        Steps that already succeeded are not repeated. Stops as soon as
-        `source` is no longer the live connection (sign-out, reconnect,
-        read-only swap)."""
+        """On each signed-in welcome of `source`, finish what an outage or an offline start
+        left undone (token check, Helix client, global and per-channel badges and emotes).
+        Stops when `source` stops being the live connection."""
         try:
             if self._check_pending:
                 try:
@@ -188,11 +181,9 @@ class TwitchService:
             log.exception("Twitch catch-up failed")
 
     async def reconnect(self) -> bool:
-        """Drop the IRC connection and start a fresh one — the recovery path
-        after OAuth sign-in ("Connect Twitch"): the new token replaces the
-        anonymous/old connection and every desired channel re-joins.
-        False = the swap did not happen (the caller must not report the
-        account as connected)."""
+        """Replace the IRC connection with one using the new token (after Connect Twitch);
+        every channel joins again. False when the swap didn't happen: then the caller
+        must not report the account as connected."""
         await self._cancel_tasks()
         self._relogin_spent = False
         try:
@@ -201,9 +192,8 @@ class TwitchService:
             log.warning("token refresh unreachable after sign-in (%r) — keeping the current connection", exc)
             tokens = None
         if tokens is None:
-            # A refresh failure right after sign-in must not silently swap
-            # the connection for an anonymous justinfan one while the UI
-            # reports the account as connected — keep what we have.
+            # Keep the connection: a failed refresh right after sign-in must not swap in
+            # an anonymous one while the UI says the account is connected.
             log.warning("token refresh failed after sign-in — keeping the current connection")
             bridge.auth_state.emit(
                 "twitch", False,
@@ -247,13 +237,9 @@ class TwitchService:
         self._join_desired()
 
     async def _user_token(self) -> str | None:
-        """Validated/refreshed access token for Helix's TokenProvider; None
-        when re-authorization is needed. Syncs self.tokens so the IRC
-        mapper's self_user_id follows a Helix-triggered refresh.
-
-        TwitchUnreachable propagates: only that Helix action fails, the saved
-        login and self.tokens stay as they are. A definite rejection also
-        drops the signed-in connection (once, however many calls see it)."""
+        """A valid access token for Helix, or None when the user must sign in again;
+        keeps self.tokens in step. TwitchUnreachable fails only that call; a definite
+        rejection also drops the signed-in connection, once."""
         tokens = await self.auth.ensure_valid()
         if tokens is None:
             if self.tokens is not None and (self._expired_task is None or self._expired_task.done()):
@@ -294,9 +280,7 @@ class TwitchService:
         born: list[TwitchIrc] = []  # the client this callback belongs to
         irc = TwitchIrc(
             mapper,
-            # Twitch requires the NICK to be the authenticated login, and
-            # self_author() reports it — a justinfan nick on a token'd
-            # connection would surface as "you".
+            # Twitch requires NICK to be the signed-in login, and self_author() reports it.
             nick=(self.tokens.login if self.tokens else None),
             token=token,
             on_message=self._on_message,
@@ -343,10 +327,8 @@ class TwitchService:
         return True
 
     def _join_desired(self) -> None:
-        """Join every desired channel on a fresh connection. Channels that
-        were requested before the service started (join_channel with no live
-        IRC) are only in `_desired` — their metadata load was deferred, so
-        kick it here or the channel keeps a bare join with no Twitch emotes."""
+        """Join every wanted channel on a fresh connection, and start the emote loads that
+        waited for it (channels asked for before the service started)."""
         for name in list(self._desired):
             self.irc.join(name)
             self._kick_metadata(name)
@@ -398,10 +380,8 @@ class TwitchService:
         self._global_badges_loaded = True
 
     async def _load_channel_metadata(self, name: str) -> None:
-        """Badges + Twitch emotes + third-party emotes for one channel. A Helix
-        failure takes the channel out of `_metadata_loaded` so the next
-        catch-up (chat welcome) redoes it; a channel Twitch reports as missing
-        counts as loaded."""
+        """Badges and emotes for one channel. After a Helix failure the next catch-up
+        loads them again; a channel Twitch reports as missing counts as loaded."""
         broadcaster_id: str | None = None
         try:
             user = await self.helix.user_by_login(name)

@@ -48,9 +48,8 @@ HYPE_TRAIN_SCOPE = "channel:read:hype_train"
 # Chat safety: mirror the user's Twitch block list, and block or unblock from ChatterSyn.
 BLOCKS_READ_SCOPE = "user:read:blocked_users"
 BLOCKS_MANAGE_SCOPE = "user:manage:blocked_users"
-# Sign-in asks for one of three cumulative permission levels (the chooser in
-# ui/twitch_permissions.py); a command that needs more offers "Grant permission",
-# which signs in again at the lowest level that has the missing scope.
+# Sign-in asks for one of three cumulative permission levels; a command that needs more
+# offers "Grant permission", which signs in again at the lowest level with the scope.
 _CHAT_SCOPES = ["chat:read", "chat:edit", BLOCKS_READ_SCOPE, BLOCKS_MANAGE_SCOPE]
 _MODERATE_SCOPES = [
     MODERATION_SCOPE, FOLLOWERS_SCOPE, WARNINGS_SCOPE, ANNOUNCEMENTS_SCOPE,
@@ -105,9 +104,8 @@ TIMEOUT = httpx.Timeout(connect=10.0, read=20.0, write=20.0, pool=10.0)
 
 UNREACHABLE_TEXT = "can't reach Twitch"  # user-facing; the details go to the log
 
-# _refresh_and_save's answer when the saved login changed while the refresh
-# was in flight (sign-out, or a new login): nothing was saved or deleted and
-# the caller must look at the store again. Never None - None means rejected.
+# _refresh_and_save's answer when the saved login changed during the refresh: nothing
+# was saved, look at the store again (None would mean rejected).
 _STORE_CHANGED = object()
 
 
@@ -193,16 +191,14 @@ class TwitchAuth:
         self._state = ""
         self._lock = asyncio.Lock()
         self._refresh_task: asyncio.Future | None = None
-        # Bumped whenever the saved login is replaced from outside token
-        # checks (sign-out, a new sign-in): in-flight token work started
-        # before it must not write its result back.
+        # Bumped when the saved login is replaced (sign-out, a new sign-in): token work
+        # started before must not write its result back.
         self._generation = 0
 
     async def close(self) -> None:
-        """Stop the sign-in server and close the HTTP client. A renewal still waiting
-        for Twitch finishes and saves first: closing the client fails the waiting
-        request, and Twitch may already have spent the single-use refresh token, so
-        the next start would be signed out (AVF-90). The quit deadline bounds it."""
+        """Stop the sign-in server and close the HTTP client. A renewal under way finishes
+        and saves first: Twitch may already have spent the single-use refresh token, so
+        failing it would sign the next start out. The quit deadline bounds the wait."""
         await self._stop_server()
         pending = self.pending_refresh()
         if pending is not None:
@@ -248,11 +244,8 @@ class TwitchAuth:
     # -- token lifecycle --------------------------------------------------------
 
     async def validate(self, access_token: str) -> dict | None:
-        """Twitch user info for a token; None if the token is rejected (401).
-
-        Raises TwitchUnreachable for every other outcome (network error,
-        timeout, any answer but 200/401, a 200 that isn't a JSON object) -
-        the token's state is unknown, not rejected."""
+        """Twitch's user info for a token, or None when it is rejected (401). Any other
+        outcome raises TwitchUnreachable: the token's state is unknown, not rejected."""
         try:
             response = await self._client.get(
                 VALIDATE_URL, headers={"Authorization": f"OAuth {access_token}"}
@@ -305,21 +298,9 @@ class TwitchAuth:
         return tokens
 
     async def ensure_valid(self, *, rejected_token: str | None = None) -> TwitchTokens | None:
-        """Valid tokens for the stored session, refreshing if needed.
-
-        Returns None on a definite rejection (refresh answered 400/401, or the
-        token expired with no refresh token); the saved login is deleted so the
-        UI can offer a fresh flow. Raises TwitchUnreachable when Twitch can't be
-        reached - the saved login is left untouched. Checks run one at a time.
-
-        rejected_token is an access token IRC refused: if it is still the saved
-        one, refresh without validating first; if it was already replaced, just
-        validate and return the current tokens.
-
-        Nothing is written back when the saved login changed meanwhile: after
-        a sign-out this returns None (deleting nothing), after a new login it
-        checks that one instead.
-        """
+        """Valid tokens for the saved login, renewed if needed; None (and the login
+        deleted) on a definite rejection; TwitchUnreachable leaves the login alone. A
+        `rejected_token` IRC refused is renewed at once; a login changed meanwhile wins."""
         async with self._lock:
             while True:
                 generation = self._generation
@@ -375,13 +356,9 @@ class TwitchAuth:
             self.clear()
 
     async def _refresh_shielded(self, tokens: TwitchTokens) -> TwitchTokens | object | None:
-        """Refresh and save in a task the caller's cancellation can't stop.
-
-        Public-client refresh tokens are single-use: cancelling the request
-        mid-flight could lose the new token and the next refresh would be
-        rejected. A caller that stops waiting leaves the task to finish and
-        save; a later check joins it instead of spending the token again.
-        Answers like _refresh_and_save."""
+        """Refresh and save in a task the caller can't cancel: the refresh token is
+        single-use, so a cancelled request could lose the new one. A later check joins
+        the task instead of spending the token again."""
         task = self._refresh_task
         if task is None or task.done():
             task = asyncio.ensure_future(self._refresh_and_save(tokens))
@@ -447,11 +424,8 @@ class TwitchAuth:
         return f"{AUTHORIZE_URL}?{urllib.parse.urlencode(params)}"
 
     async def wait_for_code(self, timeout: float = FLOW_TIMEOUT) -> TwitchTokens | None:
-        """Wait for the browser redirect, exchange the code, save tokens.
-
-        Returns None on timeout or a failed/mismatched callback; raises
-        TwitchAuthError on exchange failure.
-        """
+        """Wait for the browser redirect, exchange the code and save the tokens. None on a
+        timeout or a bad callback; TwitchAuthError when the exchange fails."""
         if self._code_future is None:
             raise TwitchAuthError("begin_flow() must be called first")
         try:

@@ -1,17 +1,6 @@
-"""YouTube display-name resolution for chat authors.
-
-gRPC streamList carries only snippet.authorChannelId, so the mapper
-synthesizes an author named after the channel id. This component resolves
-those ids to display names via channels.list (1 quota unit per 50 ids).
-
-Messages from uncached ids are held for FLUSH_DELAY so one API call covers
-a burst of first-time chatters — the first message from a new chatter
-appears ~300 ms late, every later one is a cache hit. A failed fetch or
-exhausted quota falls back to emitting with the channel id as the name, so
-chat never stalls on cosmetics. Held messages can land behind messages
-that arrived after them (the sub-second batch window); ordering within a
-batch is preserved.
-"""
+"""Display names for YouTube chat authors (gRPC carries only the channel id): a new
+author's message waits FLUSH_DELAY so one channels.list call covers a burst; a failed
+call shows the channel id instead of holding chat."""
 
 from __future__ import annotations
 
@@ -19,8 +8,8 @@ import asyncio
 import contextlib
 import logging
 
-from ...core.bus import bridge
-from ...models.message import Message
+from ...core.async_tools import bridge
+from ...models import Message
 from .api import YouTubeApi
 
 log = logging.getLogger(__name__)

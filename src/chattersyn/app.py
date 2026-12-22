@@ -1,4 +1,5 @@
-"""Application bootstrap: QApplication + qasync event loop, clean shutdown."""
+"""Startup and shutdown: the QApplication, the qasync event loop, one running copy per
+user, the terms window, the main window and a quit that always finishes."""
 
 from __future__ import annotations
 
@@ -15,27 +16,31 @@ from collections.abc import Callable
 from pathlib import Path
 
 import qasync
-from PySide6.QtCore import QCoreApplication, QStandardPaths, Qt, qVersion
+from PySide6.QtCore import (
+    QCoreApplication,
+    QFileSystemWatcher,
+    QLockFile,
+    QObject,
+    QStandardPaths,
+    Qt,
+    Signal,
+    qVersion,
+)
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 
 from . import version
-from .config.paths import cache_dir, config_dir, diagnostics_dir
-from .config.settings import Settings
-from .core import tasks as background_jobs
-from .core.applog import setup_logging
-from .core.disk_cache import DiskCache
-from .core.errors import ErrorReporter
-from .core.image_cache import image_cache
-from .core.single_instance import SingleInstance, raise_window
-from .ui import terms_window, theme
+from .config import Settings, cache_dir, config_dir, diagnostics_dir
+from .core import async_tools as background_jobs
+from .core.applog import ErrorReporter, setup_logging
+from .core.image_cache import DiskCache, image_cache
+from .ui import notices, theme
 from .ui.main_window import MainWindow
 
 log = logging.getLogger("chattersyn")
 
-# v0.1.x used org "ChatterSync"; the rename moves the config dir, so carry
-# the user's files over once. Keyring entries are unaffected (service name
-# "red-chattersyn" did not change).
+# The config folder of the old organization name; its files are copied over once.
+# Keyring entries keep the service name "red-chattersyn".
 _LEGACY_ORG = "ChatterSync"
 
 # Rendered from packaging/icon.svg by scripts/replace_logo.py (/replace-logo).
@@ -84,11 +89,9 @@ def _event_loop_running() -> bool:
 
 
 def _show_crash_box(text: str) -> None:
-    """The session's first unhandled error (PRF-39). While the event loop runs, the
-    error can come from a slot that a task's emit() called, inside that task. A modal
-    box's own event loop would resume other tasks there; asyncio refuses them, they
-    never run again, chat stops and quitting hangs (MAS-74). So the box opens without
-    one. Before or after the loop nothing else runs, and the box waits to be read."""
+    """The session's first unhandled error. While the event loop runs, the box opens
+    without its own event loop: one inside a task would wedge every other task, so
+    chat would stop and quitting would hang."""
     if not _event_loop_running():
         QMessageBox.critical(None, "ChatterSyn", text)
         return
@@ -127,13 +130,9 @@ def _prune_disk_cache(disk: DiskCache) -> None:
 
 
 class _QuitWatchdog:
-    """The quit deadline, on a thread of its own. Quitting ends the process at most
-    `deadline_s` after it began, so it always finishes instead of leaving a ChatterSyn
-    with no windows that only Force Quit can end (MAS-74): even while the event loop is
-    stuck, and while asyncio.run joins executor threads after the loop has stopped,
-    when a loop timer can't fire. Firing writes out what is still waiting
-    (`before_exit`: the chat logs' tail, AVF-91), then the diagnostics log, then ends
-    the process with status 0 (the user asked to quit)."""
+    """The quit deadline, on its own thread so it fires even when the event loop is
+    stuck: `deadline_s` after quitting began it runs `before_exit` (the chat logs'
+    tail), flushes the diagnostic log and ends the process with status 0."""
 
     def __init__(self, deadline_s: float, before_exit: Callable[[], None]) -> None:
         self._deadline_s = deadline_s
@@ -193,17 +192,13 @@ async def _main(app: QApplication, settings: Settings, demo: bool,
     image_cache.disk = DiskCache(cache_dir() / "images")
     loop.run_in_executor(None, _prune_disk_cache, image_cache.disk)
 
-    # The default quitOnLastWindowClosed stops the Qt event loop the moment
-    # the last window closes, before the async shutdown below can run — qasync's
-    # run_until_complete then aborts with "Event loop stopped before Future
-    # completed". Take over quitting instead (also while the terms window, the only
-    # window then, closes): wait on lastWindowClosed (which fires WITHOUT stopping
-    # the loop), stop the services while it still runs, then return — the future's
-    # completion callback stops the loop for real.
+    # Qt's default would stop the event loop when the last window closes, before the
+    # async shutdown can run. Instead wait for lastWindowClosed, stop the services
+    # while the loop runs, then return: the finished future stops the loop.
     app.setQuitOnLastWindowClosed(False)
 
     # The App Store build asks for the terms first (App Review 1.2); Quit ends here.
-    if terms_window.needs_agreement(settings) and not await terms_window.ask(settings):
+    if notices.needs_agreement(settings) and not await notices.ask_terms(settings):
         log.info("terms not agreed: quitting without the main window")
         return None
 
@@ -231,8 +226,8 @@ def run(argv: list[str] | None = None) -> int:
 
     app = QApplication.instance() or QApplication(sys.argv[:1] if argv else sys.argv)
     QApplication.setDesktopFileName(_desktop_file_name())
-    # v0.1.x settings move over while the new config folder doesn't exist yet:
-    # before the lock below, which creates that folder. Copying is idempotent.
+    # Old-name settings move over while the new folder doesn't exist yet: before the
+    # lock below, which creates it.
     new_dir = Path(QStandardPaths.writableLocation(
         QStandardPaths.StandardLocation.AppConfigLocation))
     QCoreApplication.setOrganizationName(_LEGACY_ORG)  # resolve the old dir…
@@ -265,3 +260,90 @@ def run(argv: list[str] | None = None) -> int:
             watchdog.cancel()  # asyncio.run has joined the executor: the quit is done
         guard.release()
     return 0
+
+
+# Its own name, so the diagnostic log tells these lines apart from startup.
+instance_log = logging.getLogger("chattersyn.core.single_instance")
+
+
+def raise_window(window: QWidget) -> None:
+    """Bring `window` to the front, restoring it when minimized."""
+    if window.windowState() & Qt.WindowState.WindowMinimized:
+        window.setWindowState(window.windowState() & ~Qt.WindowState.WindowMinimized)
+        window.showNormal()
+    window.show()
+    window.raise_()
+    window.activateWindow()
+
+
+class SingleInstance(QObject):
+    """One running copy per user: a lock file, plus a request file that a second launch
+    writes so this copy raises its window (a file watcher: QtNetwork fails to load in
+    some environments)."""
+
+    activation_requested = Signal()
+
+    def __init__(self, lock_path: Path, parent: QObject | None = None):
+        super().__init__(parent)
+        self._lock_path = Path(lock_path)
+        self._request = self._lock_path.with_suffix(".raise")
+        self._lock = QLockFile(str(self._lock_path))
+        self._lock.setStaleLockTime(0)
+        self._watcher: QFileSystemWatcher | None = None
+        self._unlocked = False  # True when running without a usable lock
+
+    def acquire(self) -> bool:
+        """True when this is the only running copy (the lock is ours)."""
+        try:
+            self._lock_path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            instance_log.warning("single-instance lock folder unavailable: %s", exc)
+            return True  # never stop the app over the lock itself
+        if not self._lock.tryLock(0):
+            if self._lock.error() != QLockFile.LockError.LockFailedError:
+                # Can't write the lock (permissions, full disk): that is not
+                # "another copy runs" — start without it rather than silently quit.
+                instance_log.warning("single-instance lock unavailable (%s); starting without it",
+                            self._lock.error())
+                self._unlocked = True
+                return True
+            # Held, or left by a crash whose PID looks alive: every Flatpak
+            # sandbox runs the app as the same PID, so Qt's PID check can't tell.
+            # removeStaleLockFile refuses a lock a live process still holds.
+            if not (self._lock.removeStaleLockFile() and self._lock.tryLock(0)):
+                return False
+        with contextlib.suppress(OSError):
+            self._request.unlink()  # a request nobody answered before
+        self._watcher = QFileSystemWatcher([str(self._lock_path.parent)], self)
+        self._watcher.directoryChanged.connect(self._check_request)
+        return True
+
+    def notify_running(self) -> bool:
+        """Ask the running copy to come to the front. True when the request was written."""
+        if sys.platform == "win32":
+            # Windows lets only the process the user just launched take the
+            # foreground; hand that right to the running copy (ASFW_ANY).
+            with contextlib.suppress(Exception):
+                import ctypes
+
+                ctypes.windll.user32.AllowSetForegroundWindow(-1)
+        try:
+            self._request.write_text("raise", encoding="utf-8")
+        except OSError as exc:
+            instance_log.warning("could not reach the running copy: %s", exc)
+            return False
+        return True
+
+    def release(self) -> None:
+        if self._watcher is not None:
+            self._watcher.deleteLater()
+            self._watcher = None
+        if not self._unlocked:
+            self._lock.unlock()
+
+    def _check_request(self, _path: str = "") -> None:
+        if not self._request.exists():
+            return  # another file in the folder changed (settings, logs …)
+        with contextlib.suppress(OSError):
+            self._request.unlink()
+        self.activation_requested.emit()

@@ -3,12 +3,10 @@
 import httpx
 import respx
 
-from chattersyn.config.settings import Settings
-from chattersyn.models.emote import Emote
-from chattersyn.services.emotes.bttv import BttvProvider
+from chattersyn.config import Settings
+from chattersyn.models import Emote
 from chattersyn.services.emotes.emote_registry import EmoteRegistry
-from chattersyn.services.emotes.ffz import FfzProvider
-from chattersyn.services.emotes.seventv import SevenTvProvider
+from chattersyn.services.emotes.providers import BttvProvider, FfzProvider, SevenTvProvider
 
 # -- 7TV ------------------------------------------------------------------------------
 
@@ -357,8 +355,7 @@ def test_registry_split_emote_text():
 
 
 def test_registry_per_channel_twitch_emotes_independent():
-    """Parallel Twitch tabs each keep their own channel emotes: joining a
-    second channel no longer overwrites the first one's sets."""
+    """Each Twitch tab keeps its own channel emotes."""
     registry = EmoteRegistry(Settings())
     registry.set_twitch_emotes("#Alice", {"25": "Kappa"})
     registry.set_twitch_emotes("bob", {"25": "Dedhed"})
@@ -388,8 +385,7 @@ def test_registry_channel_lookup_falls_back_to_global():
 
 
 def test_registry_split_emote_text_is_channel_aware():
-    """Optimistic sends scope to their own channel: a channel emote of one
-    tab must not render as an emote in another tab."""
+    """One tab's channel emote doesn't render as an emote in another tab."""
     registry = EmoteRegistry(Settings())
     registry.set_twitch_emotes("alice", {"25": "Dedhed"})
 
@@ -407,8 +403,7 @@ def test_registry_split_emote_text_is_channel_aware():
 
 
 def test_registry_space_twitch_emotes():
-    """Outbound Twitch sends insert spaces between adjacent emote names so
-    twitch.tv's whole-word parser renders them."""
+    """Twitch sends put spaces between adjacent emote names so twitch.tv renders them."""
     registry = EmoteRegistry(Settings())
     registry.set_twitch_global_emotes({"1": "Kappa"})
     registry.set_twitch_emotes("alice", {"25": "Dedhed"})

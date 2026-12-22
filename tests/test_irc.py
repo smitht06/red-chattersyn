@@ -1,16 +1,21 @@
-"""TwitchIrc against the in-process fake IRC server: connect/join, send with
-own-message ids, ACTION/reply tags, PING, reconnect + rejoin, backoff, caps."""
+"""services.twitch.irc and mapper: the IRC client and IRCv3 parsing and mapping."""
 
 import asyncio
 import re
 import time
+from pathlib import Path
 
 import pytest
-from fakeirc import FakeIrcServer
+from fakes import FakeIrcServer, wait_until
 
-from chattersyn.models.message import Author, Message, MessageFlags, Platform
+from chattersyn.models import Author, Message, MessageFlags, Platform
+from chattersyn.services.twitch import irc as parse
 from chattersyn.services.twitch.irc import NotAuthenticated, TwitchIrc
 from chattersyn.services.twitch.mapper import AuthFailed, TwitchMapper
+
+# -- TwitchIrc against the in-process fake IRC server: connect/join, send with -----------
+# own-message ids, ACTION/reply tags, PING, reconnect + rejoin, backoff, caps.
+
 
 NONCE_RE = re.compile(r"client-nonce=([0-9a-f]{32})")
 
@@ -38,12 +43,6 @@ def make_client(server, **kwargs):
         **kwargs,
     )
     return client, msgs, events, auths
-
-
-async def wait_until(pred, timeout=5.0):
-    async with asyncio.timeout(timeout):
-        while not pred():
-            await asyncio.sleep(0.01)
 
 
 async def welcome(server, nick):
@@ -264,8 +263,7 @@ async def test_userstate_id_lands_on_the_shown_row():
 
 
 async def test_dropped_connection_clears_waiting_sends():
-    """A send whose answer died with the old connection must not take the id
-    of a later message (final review, Important 1)."""
+    """A send whose answer died with the old connection doesn't take a later message's id."""
     server, client, _ = await _signed_in()
     try:
         a = await _sent(server, client, "alice", "a")
@@ -285,8 +283,7 @@ async def test_dropped_connection_clears_waiting_sends():
 
 
 async def test_server_command_is_not_queued():
-    """/help gets a NOTICE (cmds_available), never a message id: a later
-    send must still get its own id (final review, Important 2)."""
+    """/help gets a NOTICE, never an id: a later send still gets its own id."""
     server, client, _ = await _signed_in()
     try:
         await _sent(server, client, "alice", "/help")
@@ -545,8 +542,7 @@ async def test_on_connect_failed_when_server_unreachable():
 
 
 async def test_no_connect_failed_after_auth_notice():
-    """A refused login is the service's re-login to handle, not an
-    unreachable Twitch."""
+    """A refused login is the service's re-login to handle, not an unreachable Twitch."""
     server = FakeIrcServer()
     await server.start()
     connected, failed = [], []
@@ -592,8 +588,7 @@ async def test_no_connect_failed_when_connection_drops_after_welcome():
 
 
 async def test_backoff_grows_after_a_long_session_ends(monkeypatch, caplog):
-    """A session that lasted > 30 s resets the backoff once - the failed
-    attempts after it must grow again, not retry every second forever."""
+    """A session over 30 s resets the backoff once; failures after it grow it again."""
     import logging
 
     from chattersyn.services.twitch import irc as irc_module
@@ -640,3 +635,95 @@ async def test_raising_connect_failed_callback_keeps_retrying():
         assert not client._run_task.done()
     finally:
         await client.stop()
+
+
+# -- IRCv3 line/tag parsing + event mapping against the fixture corpus. ------------------
+
+
+FIXTURES = Path(__file__).parent / "fixtures" / "twitch_irc_lines.txt"
+
+
+def _corpus_lines():
+    lines = []
+    for raw in FIXTURES.read_text(encoding="utf-8").splitlines():
+        if not raw or raw.startswith("#"):
+            continue
+        # The corpus stores CTCP control chars as \x01 escapes so it stays
+        # readable in git; unescape before parsing.
+        lines.append(raw.replace("\\x01", "\x01"))
+    return lines
+
+
+# -- tag unescaping -------------------------------------------------------------
+
+
+def test_unescape_tag():
+    assert parse.unescape_tag(r"Hello\sworld") == "Hello world"
+    assert parse.unescape_tag(r"a\:b\sc\\d") == "a;b c\\d"
+
+
+def test_parse_tags_escaped_spaces():
+    tags = parse.parse_tags(r"display-name=Forsen\s;color=#FF0000")
+    # Trailing escaped space is kept (only stripped for the LAST tag).
+    assert tags["display-name"] == "Forsen "
+    tags = parse.parse_tags(r"color=#FF0000;display-name=Forsen\s")
+    assert tags["display-name"] == "Forsen"
+
+
+def test_parse_tags_empty_and_valueless():
+    tags = parse.parse_tags("badge-info=;badges=;flags=")
+    assert tags == {"badge-info": "", "badges": "", "flags": ""}
+
+
+# -- line splitting ---------------------------------------------------------------
+
+
+def test_parse_privmsg():
+    msg = parse.parse_irc_line(
+        "@badges=moderator/1;color=#00FF7F :moduser!moduser@moduser.tmi.twitch.tv "
+        "PRIVMSG #forsen :hello :world"
+    )
+    assert msg.command == "PRIVMSG"
+    assert msg.params == ["#forsen", "hello :world"]  # internal ':' kept
+    assert msg.prefix == "moduser!moduser@moduser.tmi.twitch.tv"
+    assert msg.tags["badges"] == "moderator/1"
+
+
+def test_parse_ping_pong():
+    assert parse.parse_irc_line("PING :tmi.twitch.tv").params == ["tmi.twitch.tv"]
+    assert parse.parse_irc_line("PONG :tmi.twitch.tv").params == ["tmi.twitch.tv"]
+
+
+def test_parse_no_params_command():
+    msg = parse.parse_irc_line("CAP LS 302")
+    assert msg.command == "CAP"
+    assert msg.params == ["LS", "302"]
+
+
+def test_parse_353():
+    msg = parse.parse_irc_line(":tmi.twitch.tv 353 justinfan12345 = #forsen :a b c")
+    assert msg.command == "353"
+    assert msg.params == ["justinfan12345", "=", "#forsen", "a b c"]
+
+
+def test_parse_empty_line():
+    assert parse.parse_irc_line("") is None
+
+
+# -- corpus smoke: every line parses ----------------------------------------------
+
+
+def test_corpus_all_lines_parse():
+    for line in _corpus_lines():
+        parsed = parse.parse_irc_line(line)
+        assert parsed is not None, line
+        assert parsed.command, line
+
+
+def test_corpus_all_lines_map_without_exceptions():
+    mapper = TwitchMapper()
+    for line in _corpus_lines():
+        parsed = parse.parse_irc_line(line)
+        assert parsed is not None
+        # Mapping must never raise, regardless of lookups being absent.
+        mapper.map(parsed, "#forsen")

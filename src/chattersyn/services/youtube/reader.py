@@ -1,17 +1,6 @@
-"""YouTube live chat readers: gRPC liveChatMessages.streamList (primary) and
-REST liveChatMessages.list (fallback).
-
-gRPC facts (verified against the official Streaming Live Chat guide):
-- one server-streaming RPC per liveChatId; 5 quota units per (re)connection
-- resume after a drop by passing the last next_page_token as page_token
-- auth: x-goog-api-key (API key) or authorization Bearer (OAuth) metadata
-- FAILED_PRECONDITION means chat ended OR disabled (indistinguishable);
-  RESOURCE_EXHAUSTED fires when reconnecting faster than YouTube's refresh
-  rates — hence the caller's backoff matters.
-
-REST fallback facts: OAuth only, 5 units/poll, pace by pollingIntervalMillis
-(floor 12 s), drain up to a few nextPageToken pages per cycle.
-"""
+"""Live chat readers: gRPC streamList (5 units per connection, resumes by page token;
+FAILED_PRECONDITION = chat ended or disabled) and the REST list fallback (sign-in only,
+5 units a poll, paced by pollingIntervalMillis)."""
 
 from __future__ import annotations
 
@@ -116,11 +105,8 @@ class RestReader:
         stop_event: asyncio.Event | None = None,
         min_interval: float = MIN_POLL_INTERVAL,
     ) -> str | None:
-        """Poll until stop_event is set (long-lived fallback loop).
-
-        Returns the last page token seen, so the caller can persist it and
-        resume mid-chat instead of re-reading the backlog on the next cycle.
-        """
+        """Poll until stop_event is set; returns the last page token, so the next cycle
+        resumes instead of re-reading the backlog."""
         token = page_token
         while stop_event is None or not stop_event.is_set():
             page = await self._api.live_chat_list(live_chat_id, page_token=token)

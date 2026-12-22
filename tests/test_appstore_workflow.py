@@ -54,8 +54,7 @@ def test_app_store_job_runs_on_every_ci_run():
 
 
 def test_upload_only_on_pushed_tags():
-    """MAS-18, MAS-19, MAS-21: every Apple step runs only on a pushed v* tag; all but the
-    secrets check and the clean-up also need every secret; only stable tags prepare."""
+    """MAS-18, MAS-19, MAS-21: Apple steps run only on pushed tags with every secret; stable ones prepare."""
     found = set()
     for step in _steps(_app_store()):
         hits = [word for word in TAG_ONLY if word in step]
@@ -113,8 +112,7 @@ def test_build_number_from_the_run():
 
 
 def test_listing_push_not_in_ci():
-    """ALP-2: the listing push runs only by hand on the developer's Mac; no job runs it,
-    so CI still writes only What's New."""
+    """ALP-2: the listing push runs only by hand; CI writes only What's New."""
     assert "appstore_listing" not in WORKFLOW.read_text(encoding="utf-8")
 
 
@@ -204,9 +202,7 @@ def _imports(state: Path) -> list[str]:
 
 
 def test_keychain_takes_certificates_that_share_a_key(tmp_path):
-    """Both certificates made from one certificate request hold the same private key. macOS
-    15 refuses the installer .p12's copy of it (run 48976391827); the step goes on and
-    imports the installer certificate on its own, so the keychain has both certificates."""
+    """Certificates sharing a key: the installer certificate is imported on its own."""
     result, state = _keychain_step(tmp_path, installer_key="K1")
     assert result.returncode == 0, result.stderr
     assert _imports(state) == ["dist.p12", "installer.p12", "installer.cer", "AppleWWDRCAG3.cer"]
@@ -218,8 +214,7 @@ def test_keychain_takes_certificates_that_share_a_key(tmp_path):
 
 
 def test_keychain_takes_certificates_with_their_own_keys(tmp_path):
-    """With two keys the installer .p12 brings its certificate, and importing it again on
-    its own finds it already there: that's fine."""
+    """With two keys, importing the installer certificate again finds it there: fine."""
     result, state = _keychain_step(tmp_path, installer_key="K2")
     assert result.returncode == 0, result.stderr
     assert (state / "keys").read_text().split() == ["K1", "K2"]
@@ -228,8 +223,7 @@ def test_keychain_takes_certificates_with_their_own_keys(tmp_path):
 
 
 def test_keychain_stops_on_other_import_errors(tmp_path):
-    """Only "already exists" is accepted: a wrong password still fails the step, with
-    security's message in the log."""
+    """Only "already exists" is accepted; a wrong password fails with security's message."""
     result, state = _keychain_step(tmp_path, installer_key="K2", fail="installer.p12")
     assert result.returncode != 0
     assert "MAC verification failed" in result.stderr

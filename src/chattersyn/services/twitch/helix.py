@@ -1,13 +1,18 @@
-"""Twitch Helix API client: user OAuth token, badges, channel emotes, users."""
+"""Twitch Helix API client (badges, emotes, users, moderation, streams) and pinned chat
+messages. Only the broadcaster or a moderator may read or set a pin, and no event
+says it changed, so the app checks for it."""
 
 from __future__ import annotations
 
+import datetime as dt
 import logging
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Literal
 
 import httpx
 
-from ...models.message import Badge
+from ...models import Badge
 
 log = logging.getLogger(__name__)
 
@@ -23,12 +28,9 @@ class HelixError(Exception):
 
 
 class Helix:
-    """Minimal Helix client for the metadata the chat needs.
-
-    Uses the signed-in user's OAuth token, pulled lazily through `get_token`
-    (the service validates/refreshes transparently). A rejected token forces
-    one re-pull and retry; no token means no request is attempted.
-    """
+    """Helix client with the signed-in user's token, read through `get_token` on each
+    call. A rejected token is pulled again once and the call retried; without a token
+    no request is made."""
 
     def __init__(self, client_id: str, get_token: TokenProvider,
                  client: httpx.AsyncClient | None = None):
@@ -414,3 +416,69 @@ class Helix:
             "viewer_count": int(row.get("viewer_count") or 0),
             "started_at": row.get("started_at") or "",
         }
+
+
+# One-click pin = until the stream ends (None); right-click offers the rest.
+PIN_LENGTHS: tuple[int | None, ...] = (None, 60, 300, 600, 1800)
+
+_REASONS = {
+    403: "you're not allowed to pin in this channel",
+    404: "the message is gone",
+    409: "it's already pinned",
+    429: "too many pins, try again in a moment",
+}
+
+
+@dataclass
+class ChatPin:
+    message_id: str
+    sender_login: str
+    sender_name: str
+    pinned_by_name: str
+    text: str
+    emote_ranges: list[tuple[str, int, int]] = field(default_factory=list)
+    ends_at: dt.datetime | None = None  # None = until the stream ends
+
+
+def _parse_time(value) -> dt.datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def pin_from_helix(entry: dict) -> ChatPin | None:
+    """One `data[]` entry of Get Pinned Chat Message; None when unusable."""
+    if not isinstance(entry, dict) or not entry.get("message_id"):
+        return None
+    message = entry.get("message")
+    message = message if isinstance(message, dict) else {}
+    text, ranges = "", []
+    for fragment in message.get("fragments") or []:
+        if not isinstance(fragment, dict):
+            continue
+        piece = str(fragment.get("text") or "")
+        emote = fragment.get("emote")
+        emote = emote if isinstance(emote, dict) else {}
+        if fragment.get("type") == "emote" and emote.get("id"):
+            ranges.append((str(emote["id"]), len(text), len(text) + len(piece)))
+        text += piece
+    if not text:
+        text = str(message.get("text") or "")
+    return ChatPin(
+        message_id=str(entry["message_id"]),
+        sender_login=str(entry.get("sender_user_login") or ""),
+        sender_name=str(entry.get("sender_user_name") or entry.get("sender_user_login") or ""),
+        pinned_by_name=str(entry.get("pinned_by_user_name")
+                           or entry.get("pinned_by_user_login") or ""),
+        text=text,
+        emote_ranges=ranges,
+        ends_at=_parse_time(entry.get("ends_at")),
+    )
+
+
+def failure_row(action: Literal["pin", "unpin"], status: int | None) -> str:
+    reason = _REASONS.get(status) or f"Twitch said {status if status else 'no answer'}"
+    return f"Couldn't {action} the message: {reason}."

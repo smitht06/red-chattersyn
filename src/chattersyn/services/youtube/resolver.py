@@ -1,11 +1,6 @@
-"""liveChatId resolution: video id/URL -> videos.list; channel handle ->
-uploads playlist scan. All paths verified against the Data API docs (2026-10).
-
-Key facts: activeLiveChatId exists only while the broadcast is LIVE (removed
-at end — there is no replay chat API); snippet.liveBroadcastContent is
-live/upcoming/none; playlistItems.list has no live filter, so the newest
-upload is picked by snippet.publishedAt. videos.list batches: 50 ids max.
-"""
+"""Finds a live chat: a video via videos.list (≤ 50 ids a call), a channel by scanning
+its uploads, newest first. activeLiveChatId exists only while the stream is live; there
+is no replay chat."""
 
 from __future__ import annotations
 
@@ -123,10 +118,9 @@ class LiveChatResolver:
             self._cache.pop(parsed, None)
 
     async def resolve(self, target: str, *, deep: bool = False) -> Resolution:
-        """Resolve a video URL/id, a channel handle/id, or MINE_TARGET (the
-        authorized account's own live broadcast) to a live chat. A channel
-        resolve is a full scan when deep or not yet cached; otherwise it reads
-        only the newest uploads page."""
+        """Resolve a video, a channel or MINE_TARGET (the signed-in account's stream) to a
+        live chat. A channel gets a full scan when `deep` or not cached, else only the
+        newest uploads page."""
         parsed = parse_target(target)
         if parsed is None:
             return Resolution(ResolveState.NOT_FOUND)

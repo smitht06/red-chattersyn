@@ -1,16 +1,6 @@
-"""EmoteRegistry: merges Twitch + 7TV + BTTV + FFZ emotes with configurable
-priority, and serves the lookup callables TwitchMapper needs plus the scoped
-queries the emote picker/completer need (Subs/Channel/Global tabs).
-
-Emotes live in per-provider maps split by scope: channel-scoped (7TV user
-sets, BTTV channel/shared, FFZ room, Helix chat/emotes) vs global (7TV global
-set, BTTV global, FFZ global, Helix chat/emotes/global). Channel-scoped maps
-are kept PER CHANNEL so parallel Twitch tabs each resolve their own emotes;
-``lookup``/``lookup_by_name`` take an optional channel and check that
-channel's map before the global one, so a channel emote still shadows a
-same-named global emote (BTTV parity). Without a channel they use the active
-(last-loaded) channel, which is also what the picker/completer views.
-"""
+"""Emotes by name across Twitch, 7TV, BTTV and FFZ for chat rows, the picker and
+completion; and the YouTube copy of a message, which is plain text (emote names
+dropped or turned into emoji)."""
 
 from __future__ import annotations
 
@@ -18,14 +8,11 @@ import asyncio
 import logging
 import re
 
-from ...config.settings import Settings
+from ...config import Settings
 from ...core.text import PUNCT_STRIP
-from ...models.emote import Emote
-from ...services.twitch.mapper import twitch_emote_urls
-from .bttv import BttvProvider
-from .ffz import FfzProvider
-from .provider import EmoteProvider
-from .seventv import SevenTvProvider
+from ...models import Emote, ImageRun, TextRun
+from ..twitch.mapper import twitch_emote_urls
+from .providers import BttvProvider, EmoteProvider, FfzProvider, SevenTvProvider
 
 # Emote names are [A-Za-z0-9_]+; everything else in a message is a separator.
 _WORD_RE = re.compile(r"[A-Za-z0-9_]+")
@@ -34,7 +21,9 @@ log = logging.getLogger(__name__)
 
 
 class EmoteRegistry:
-    """Token → Emote resolution across providers, scope-aware for the picker."""
+    """Emotes by name across providers, in priority order. Channel emotes are kept per
+    channel, so parallel tabs resolve their own and a channel emote shadows a global
+    one; without a channel, lookups use the last-loaded channel."""
 
     def __init__(self, settings: Settings, theme: str = "dark"):
         self._settings = settings
@@ -113,10 +102,8 @@ class EmoteRegistry:
         }
 
     async def load_channel(self, channel_name: str, twitch_id: str) -> None:
-        """Fetch all enabled third-party providers for a channel (best-effort)
-        into its per-channel store and make it the active channel. Global sets
-        are fetched once on the first load and kept — they don't change per
-        channel."""
+        """Fetch the enabled providers' emotes for a channel (best effort) and make it the
+        active channel. Global sets are fetched once, on the first load."""
         channel_name = self._normalize_channel(channel_name)
         tasks: list[tuple[str, str, object]] = []
         for name, provider in self._providers.items():
@@ -184,10 +171,8 @@ class EmoteRegistry:
         return self._channels.get(channel, {}), self._twitch_channels.get(channel, {})
 
     def lookup(self, token: str, channel: str | None = None) -> Emote | None:
-        """First match in priority order (Twitch excluded — IRC emote tags are
-        authoritative for Twitch emotes; third-party tokens only). A provider's
-        channel map wins over its global map; `channel` picks which channel's
-        scoped maps to prefer (active channel when None)."""
+        """The third-party emote named `token`, first in priority order (IRC tags decide
+        Twitch emotes). `channel` picks the channel maps (default: the active channel)."""
         scoped, _ = self._scoped_maps(channel)
         for provider in self._priority:
             if provider == "twitch" or not self.enabled(provider):
@@ -205,10 +190,8 @@ class EmoteRegistry:
         return self._twitch_ids.get(self._normalize_channel(channel), {}).get(emote_id)
 
     def lookup_by_name(self, token: str, channel: str | None = None) -> Emote | None:
-        """Name lookup across every provider in priority order — for messages
-        without IRC emote tags (self-sent optimistic rows, where Twitch's tag
-        is never present). A provider's channel map wins over its global map;
-        `channel` picks which channel's scoped maps to prefer."""
+        """The emote named `name` across every provider, Twitch included: for own rows,
+        which carry no IRC emote tags. A channel map wins over the global one."""
         scoped, twitch_scoped = self._scoped_maps(channel)
         for provider in self._priority:
             if not self.enabled(provider):
@@ -224,15 +207,9 @@ class EmoteRegistry:
     def split_emote_text(
         self, text: str, channel: str | None = None
     ) -> list[tuple[str, Emote | None]]:
-        """Split a self-sent message into (text, emote) pieces the way
-        Twitch's parser would, for optimistic rows (which carry no IRC emote
-        tags). A token matches a known name whole (raw or trailing-
-        punctuation-stripped, so `KEKW,` and `;P` work); otherwise the token
-        is split on punctuation and each word-chunk matches a name whole —
-        Twitch does NOT split adjacent emote names (`KappaKappa` stays text
-        on twitch.tv), so the optimistic row must not either. `channel`
-        restricts scoped matches to that channel's emotes.
-        """
+        """Split an own message into (text, emote) pieces the way Twitch does: a token
+        matches a name whole (also without trailing punctuation, so `KEKW,` works);
+        adjacent names (`KappaKappa`) stay text, as on twitch.tv."""
         pieces: list[tuple[str, Emote | None]] = []
         for token in re.split(r"(\s+)", text):
             if not token:
@@ -264,15 +241,9 @@ class EmoteRegistry:
         return pieces
 
     def space_twitch_emotes(self, text: str, channel: str | None = None) -> str:
-        """Insert spaces between adjacent Twitch emote names in `text` so
-        twitch.tv's whole-word parser renders them (`KappaKappa` shows as
-        letters there otherwise). A word-chunk is respaced only when it
-        decomposes entirely into two or more known Twitch names; mixed words
-        like `KappaX` and third-party names (7TV/BTTV/FFZ — never rendered by
-        twitch.tv) are left untouched, so the message only changes when the
-        change makes twitch.tv render an emote. Used to normalize outbound
-        Twitch sends; the optimistic row then splits the same text.
-        """
+        """Space out glued Twitch emote names (`KappaKappa`) so twitch.tv renders them.
+        Only words made entirely of two or more Twitch names change; mixed words and
+        third-party names, which twitch.tv never renders, stay as typed."""
         if not self.enabled("twitch"):
             return text
         _, twitch_scoped = self._scoped_maps(channel)
@@ -358,3 +329,82 @@ class EmoteRegistry:
                 continue
             out.extend(self._global.get(provider, {}).values())
         return out
+
+
+# Common global Twitch/BTTV/7TV names. Case-sensitive, matched as whole words.
+DEFAULT_EMOJI: dict[str, str] = {
+    "Kappa": "😏", "LUL": "😂", "KEKW": "🤣", "OMEGALUL": "🤣", "PogChamp": "😮",
+    "Pog": "😮", "PogU": "😮", "POGGERS": "😮", "PepeHands": "😢", "BibleThump": "😢",
+    "Sadge": "😔", "monkaS": "😰", "4Head": "😄", "EZ": "😎", "Clap": "👏",
+    "<3": "❤️", "HeyGuys": "👋", "catJAM": "🐱", "PepeLaugh": "😆", "Kreygasm": "😩",
+    "NotLikeThis": "🤦", "ResidentSleeper": "😴", "SeemsGood": "👍",
+    "FeelsGoodMan": "😊", "FeelsBadMan": "😞", "WutFace": "😨", "Jebaited": "😜",
+    "HYPERS": "🤩", "peepoHappy": "😊", "LULW": "😂",
+}
+
+
+def emoji_map(settings) -> dict[str, str]:
+    """The user's table (a full replacement once edited), else the defaults."""
+    custom = settings.get("youtube_emotes.map")
+    if isinstance(custom, dict):
+        return {str(k): str(v) for k, v in custom.items() if k and v}
+    return dict(DEFAULT_EMOJI)
+
+
+def youtube_emote_text(text: str, registry: EmoteRegistry | None, channel: str | None,
+                       settings) -> str:
+    """The YouTube copy of `text`: emote names removed, or turned into emoji when
+    `youtube_emotes.emoji` is on. A gap a removal leaves is collapsed; without a
+    registry only the emoji table applies."""
+    mapping = emoji_map(settings) if settings.get("youtube_emotes.emoji", False) else {}
+    if registry is not None:
+        # Respace glued names as the Twitch copy is: three picker clicks insert one
+        # word that Twitch renders as three emotes and YouTube must not get.
+        text = registry.space_twitch_emotes(text, channel=channel)
+    punct = "".join(PUNCT_STRIP)
+    out: list[str] = []
+    removed = False
+    for token in re.split(r"(\s+)", text):
+        if not token or token.isspace():
+            out.append(token)
+            continue
+        # Whole word first: covers table names the registry splitter would
+        # break up (`<3` splits into `<` + `3`) and works with no registry.
+        if token in mapping:
+            out.append(mapping[token])
+            continue
+        stripped = token.rstrip(punct)
+        if stripped != token and stripped in mapping:
+            out.append(mapping[stripped] + token[len(stripped):])
+            continue
+        if registry is None:
+            out.append(token)
+            continue
+        for piece, emote in registry.split_emote_text(token, channel=channel):
+            if piece in mapping:
+                out.append(mapping[piece])
+            elif emote is not None:
+                removed = True  # emotes go to Twitch only
+            else:
+                out.append(piece)
+    result = "".join(out)
+    if removed:
+        result = re.sub(r"\s{2,}", " ", result).strip()
+    return result
+
+
+def has_youtube_text(text: str, registry: EmoteRegistry | None, channel: str | None,
+                     settings) -> bool:
+    """False when the YouTube copy would be empty (an emote-only message):
+    such a message goes to Twitch only."""
+    return bool(youtube_emote_text(text, registry, channel, settings).strip())
+
+
+def emote_runs(text: str, registry: EmoteRegistry | None, channel: str | None) -> list:
+    """TextRun/ImageRun pieces for `text`, rendering every known emote name."""
+    if registry is None:
+        return [TextRun(text)]
+    return [
+        ImageRun(emote, emote.name) if emote is not None else TextRun(piece)
+        for piece, emote in registry.split_emote_text(text, channel=channel)
+    ]

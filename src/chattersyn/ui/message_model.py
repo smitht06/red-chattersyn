@@ -7,10 +7,11 @@ from collections.abc import Callable
 
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QSortFilterProxyModel, Qt
 
-from ..models.message import Message, MessageFlags, Platform
+from ..models import Message, MessageFlags, Platform
 
 
 class MessageModel(QAbstractListModel):
+    """A tab's messages, appended in batches and capped at the scrollback setting."""
     MessageRole = Qt.ItemDataRole.UserRole + 1
     PlatformRole = Qt.ItemDataRole.UserRole + 2
     PlainRole = Qt.ItemDataRole.UserRole + 3
@@ -95,17 +96,20 @@ class MessageModel(QAbstractListModel):
         return removed
 
     def clear(self) -> None:
+        """Remove every message."""
         self._pending.clear()
         self.beginResetModel()
         self._messages.clear()
         self.endResetModel()
 
     def message_at(self, row: int) -> Message | None:
+        """The message in `row`, or None."""
         if 0 <= row < len(self._messages):
             return self._messages[row]
         return None
 
     def message_by_id(self, msg_id: str) -> Message | None:
+        """The message with `msg_id`, or None."""
         for msg in self._messages:
             if msg.id == msg_id:
                 return msg
@@ -178,6 +182,7 @@ class MessageModel(QAbstractListModel):
         return touched
 
     def all_messages(self) -> list[Message]:
+        """A copy of every message, oldest first."""
         return list(self._messages)
 
     def row_of(self, msg_id: str) -> int | None:
@@ -188,14 +193,13 @@ class MessageModel(QAbstractListModel):
         return None
 
     def platforms_in_view(self) -> set[Platform]:
+        """The platforms that have at least one message here."""
         return {msg.platform for msg in self._messages}
 
 
 class PlatformProxyModel(QSortFilterProxyModel):
-    """Read-only view of a MessageModel filtered to one platform. Backs the
-    side-by-side panes: both panes read the same canonical MessageModel, so
-    mutations (delete/flag/clear) reflect in both automatically and no
-    message state is duplicated."""
+    """One platform's rows of a MessageModel, for the side-by-side panes: both read
+    the same model, so a delete, flag or clear shows in both."""
 
     MessageRole = MessageModel.MessageRole
     PlatformRole = MessageModel.PlatformRole

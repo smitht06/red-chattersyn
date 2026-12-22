@@ -12,8 +12,7 @@ def _names(dists):
 
 
 def test_runtime_packages_have_licence_texts():
-    """PRF-50 / PRF-52 on this environment: every runtime package has a licence text,
-    Qt for Python carries the LGPL-3.0 and GPL-3.0 texts, dev-only tools are left out."""
+    """PRF-50 / PRF-52: every runtime package has a licence text, Qt for Python both GPL texts."""
     dists = runtime_distributions()
     names = _names(dists)
     assert {"httpx", "keyring", "qasync"} <= names
@@ -85,8 +84,7 @@ def test_builds_ship_the_notices():
 
 
 def test_fails_when_chattersyn_itself_is_missing(tmp_path, monkeypatch, capsys):
-    """Final review: without ChatterSyn's own metadata the list would hold only the
-    Qt entry and still pass — e.g. a wrong PYTHONPATH in the Flatpak build."""
+    """Without ChatterSyn's own metadata the notices fail instead of listing Qt alone."""
     import gen_notices
 
     real = gen_notices.metadata.distribution

@@ -11,7 +11,7 @@ import screenshot
 from PySide6.QtCore import QSettings
 
 from chattersyn import edition
-from chattersyn.config.settings import Settings
+from chattersyn.config import Settings
 from chattersyn.services.youtube.service import NO_ACCOUNT_HINT
 from chattersyn.ui.main_window import MainWindow
 
@@ -25,11 +25,11 @@ async def test_store_scene_hides_menu_bar_AVF_50(qapp, monkeypatch, scene):
     scratch = QSettings(str(Path(tempfile.mkdtemp()) / "s.ini"), QSettings.Format.IniFormat)
     window = MainWindow(Settings(), demo=True, qsettings=scratch)
     try:
-        for feed in list(window._feeds):
+        for feed in list(window.feeds):
             feed.stop()
         screenshot.setup_scene(window, scene, app_store=True)
         assert not window.menuBar().isVisible()
-        for tab in window._tabs:
+        for tab in window.notebook.tabs:
             texts = [m.plain for m in tab.view.message_model.all_messages()]
             assert NO_ACCOUNT_HINT not in texts
             assert "Connect your Google account" not in tab.header._status_label.text()

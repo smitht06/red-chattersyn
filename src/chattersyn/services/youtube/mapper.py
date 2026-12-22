@@ -1,15 +1,6 @@
-"""YouTube live chat events -> Message.
-
-Both sources map through the same REST-shaped dict shape: the gRPC reader
-normalizes protobuf LiveChatMessage objects into it, the REST fallback
-produces it from response JSON directly, and map_item() builds the render
-model. Type strings are the REST snakeCase names (textMessageEvent, ...).
-
-Author badges: the API has no badge image set, so owner/moderator/verified/
-member render as url-less Badge objects the delegate draws as text chips.
-gRPC streamList omits authorDetails (only snippet.authorChannelId is sent),
-so map_item synthesizes an author from the channel id in that case.
-"""
+"""YouTube chat items to Messages (gRPC and REST items share the REST dict shape;
+badges are text chips, as the API has no badge images), and the Activity feed texts
+of YouTube events."""
 
 from __future__ import annotations
 
@@ -17,7 +8,7 @@ import datetime as dt
 import logging
 from typing import Any
 
-from ...models.message import Author, Badge, Message, MessageFlags, Platform, TextRun
+from ...models import Author, Badge, Message, MessageFlags, Platform, TextRun
 from . import stream_list_pb2 as pb
 
 log = logging.getLogger(__name__)
@@ -140,14 +131,8 @@ def _author(author_details: dict | None, fallback_name: str = "") -> Author | No
 
 
 def _channel_author(channel_id: str) -> Author | None:
-    """Synthesize an author from a bare channel id.
-
-    The gRPC streamList API omits authorDetails entirely (it carries only
-    snippet.authorChannelId — the REST liveChatMessages.list is the one that
-    fills authorDetails in). Without a fallback every live message would
-    render as a centered grey system row, and moderation would have no
-    user id to act on.
-    """
+    """An author made from a bare channel id: gRPC items carry no authorDetails, and
+    without an author a row would draw as a system row with no one to moderate."""
     channel_id = (channel_id or "").strip()
     if not channel_id:
         return None
@@ -251,3 +236,37 @@ def _parse_dt(value: str | None) -> dt.datetime | None:
         return dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
+
+
+def count_text(n: int, word: str) -> str:
+    """`n` and `word`, plural unless `n` is 1 ("1 like", "1,200 likes")."""
+    return f"{n:,} {word}" if n == 1 else f"{n:,} {word}s"
+
+
+def _int(value) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def feed_text(msg: Message) -> str | None:
+    """The Activity feed text of a YouTube chat item; None for items that get
+    no entry (chat, received gifted memberships, anything else)."""
+    extra = msg.extra
+    kind = extra.get("youtube_type", "")
+    if kind in ("superChatEvent", "superStickerEvent"):
+        amount = (extra.get("superchat") or {}).get("amountDisplayString", "")
+        what = "Super Chat" if kind == "superChatEvent" else "Super Sticker"
+        return f"sent a {what}: {amount}"
+    details = extra.get("membership") or {}
+    if kind == "newSponsorEvent":
+        if details.get("isUpgrade"):
+            level = details.get("memberLevelName") or ""
+            return f"upgraded membership to {level}" if level else "upgraded membership"
+        return "became a member"
+    if kind == "memberMilestoneChatEvent":
+        return f"member for {count_text(_int(details.get('memberMonth')), 'month')}"
+    if kind == "membershipGiftingEvent":
+        return f"gifted {count_text(_int(details.get('giftMembershipsCount')), 'membership')}"
+    return None

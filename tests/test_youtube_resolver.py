@@ -580,8 +580,7 @@ async def test_deep_scan_without_public_uploads_is_offline():
 
 
 async def test_resolution_carries_category_likes_and_schedule():
-    """youtube-dashboard-section 1.1: the video read's categoryId, likeCount and
-    scheduled start reach the Resolution."""
+    """The video read's categoryId, likeCount and scheduled start reach the Resolution."""
     def handler(request):
         video = _video("dQw4w9WgXcQ", live="upcoming")
         video["snippet"]["categoryId"] = "20"
@@ -608,8 +607,7 @@ async def test_resolution_without_likes_is_none():
 
 
 async def test_channel_live_stream_has_likes_at_once_AVF_81():
-    """AVF-81: a channel tab's first resolution of its live stream carries the likes
-    (the batched video read asks for statistics, at no extra cost)."""
+    """AVF-81: a channel tab's first live resolution carries the likes."""
     parts = []
 
     def handler(request):

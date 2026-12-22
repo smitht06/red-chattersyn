@@ -1,20 +1,6 @@
-"""Chatterino-style command system: builtins + commands.json user commands.
-
-Dispatch order (mirrors Chatterino's CommandController::execCommand):
-  1. (emoji shortcodes are expanded at send time — SendCoordinator.send)
-  2. split on spaces
-  3. if the first word(s) match a USER command trigger, substitute its func
-     and re-run the whole pipeline (custom commands can emit builtins)
-  4. match builtins by first word (skipped when dry_run=True)
-  5. multi-word user triggers are matched in step 3 already
-  6. otherwise: unknown '/'- or '.'-prefixed input is blocked with a system
-     row (Chatterino's unknown-command send guard), EXCEPT /me and .me which
-     pass through to Twitch (the server renders the ACTION).
-
-The engine is UI-agnostic: dispatch() returns a CommandOutcome and the UI
-layer (MainWindow) executes it — callbacks in CommandContext reach into the
-tab's message model / clipboard / browser.
-"""
+"""Chat commands, as in Chatterino: user commands from commands.json (expanded first,
+and may call builtins), then builtins; other `/` input is refused except /me. No UI:
+dispatch() returns a CommandOutcome and CommandContext's callbacks reach the tab."""
 
 from __future__ import annotations
 
@@ -26,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..models.message import Message, Platform
+from ..models import Message, Platform
 from .twitch.mod_commands import HelixCommand
 
 log = logging.getLogger(__name__)
@@ -37,16 +23,12 @@ _RECURSION_LIMIT = 5
 # ACTION, /help /disconnect are answered by a server NOTICE.
 _PASSTHROUGH_COMMANDS = ("me", "help", "disconnect")
 
-# Placeholder grammar, exact Chatterino regex:
-# {N} = word N after the trigger; {N+} = words N..end; {var;fallback} used
-# when the value is empty; {{1} escapes to literal {1}; unknown names stay
-# literal; out-of-range {N} produces the empty string.
+# Placeholders (Chatterino's regex): {N} = word N, {N+} = words N to the end,
+# {var;fallback} when empty, {{1} = a literal {1}; unknown names stay as written.
 _PLACEHOLDER_RE = re.compile(r"(^|[^{])({{)*{(\d+\+?|([a-zA-Z.-]+)(?:;(.+?))?)}")
 
-# Brace escape: a run of 2+ braces directly before a placeholder strips one
-# brace and protects the placeholder from expansion. The exact Chatterino
-# regex cannot match "{{1}" (the [^{] guard rejects the preceding brace), so
-# the escape is applied in a separate pass with a sentinel for the opener.
+# Two or more braces before a placeholder lose one and protect it. Chatterino's
+# regex can't match "{{1}", so the escape is a separate pass with a sentinel.
 _ESCAPED_RE = re.compile(r"({+)({\d+\+?}|{[a-zA-Z.-]+(?:;[^}]*)?})")
 _ESCAPE_SENTINEL = "\x00"
 
@@ -76,13 +58,10 @@ _MOD_STUB_COMMANDS = (
     "requests", "lowtrust", "raw",
 )
 
-# (min_args, max_args) per IRC mod command; max None = unbounded.
-# docs/m4.md arg syntax: /ban <user> [reason], /timeout <user> [dur][unit]
-# [reason], /warn <user> <reason>, /commercial <30|60|90|120|150|180>.
+# (min_args, max_args) per mod command; max None = unbounded. /ban <user> [reason],
+# /timeout <user> [dur][unit] [reason], /warn <user> <reason>, /commercial <seconds>.
 _IRC_MOD_SIG: dict[str, tuple[int, int | None]] = {
-    # ban/timeout take an optional free-text reason tail (Twitch joins the
-    # remaining words; Chatterino sends them through) — unbounded max.
-    # /warn REQUIRES the reason (docs/m4.md), so it starts at 2.
+    # ban and timeout take any number of reason words; /warn requires a reason.
     "ban": (1, None), "banid": (1, 1), "unban": (1, 1), "untimeout": (1, 1),
     "timeout": (1, None), "warn": (2, None), "mod": (1, 1), "unmod": (1, 1),
     "vip": (1, 1), "unvip": (1, 1), "shoutout": (1, 1), "raid": (1, 1),
@@ -133,14 +112,12 @@ FOLLOWERS_MAX_MINUTES = 129600  # Twitch's 3-month cap
 _IRC_MOD_USER_ARGS = {"ban", "unban", "timeout", "untimeout", "warn",
                       "mod", "unmod", "vip", "unvip", "shoutout", "raid"}
 
-# 300 / 300s / 10m / 1d2h / 1w2d3h4m5s — combos are documented (docs/m4.md).
-# ASCII digits only (Twitch rejects Unicode digits) and every number in a
-# combo carries a unit — a trailing bare number like '2w3' is malformed,
-# not a silent extra.
+# 300 / 300s / 10m / 1d2h / 1w2d3h4m5s. ASCII digits only (Twitch rejects others), and
+# every number in a combo needs a unit ('2w3' is malformed).
 _DURATION_RE = re.compile(r"^(?:[0-9]+[smhdw])+$")
 _DURATION_PART = re.compile(r"([0-9]+)([smhdw])")
 _DURATION_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
-TIMEOUT_MAX_SECONDS = 1209600  # Twitch's 2-week cap (docs/m4.md)
+TIMEOUT_MAX_SECONDS = 1209600  # Twitch's 2-week cap
 
 
 def _duration_seconds(text: str) -> int:
@@ -356,9 +333,8 @@ class CommandController:
         return None
 
     def _variables(self, ctx: CommandContext) -> dict[str, str]:
-        # msg.id/msg.text/user.name resolve only in context-menu runs
-        # (moderation actions) via extra_variables — absent for typed
-        # commands, as in Chatterino.
+        # msg.id/msg.text/user.name exist only in context-menu runs (extra_variables),
+        # as in Chatterino.
         variables = {
             "channel.name": ctx.twitch_channel,
             "channel": ctx.twitch_channel,  # deprecated alias
@@ -428,10 +404,8 @@ class CommandController:
         return CommandOutcome(True)
 
     def _cmd_irc_mod(self, ctx: CommandContext, args: list[str], raw: str) -> CommandOutcome:
-        """One of the server-side moderation commands: validate the user's
-        arguments, then either hand ban/timeout/unban to the UI as a Helix
-        ModAction, or a Helix command (every other Twitch mod/broadcaster
-        command), after validating the user's arguments (Twitch-only)."""
+        """A Twitch moderation command: check its arguments, then hand ban, timeout and
+        unban to the UI as a ModAction and every other one as a HelixCommand."""
         # Lowercase: the registry lookup lowercases, so "/Ban" must behave
         # exactly like "/ban" (all _IRC_MOD_* tables are keyed lowercase).
         name = raw.split()[0].lstrip("/.").lower()
@@ -445,7 +419,7 @@ class CommandController:
         if name in _IRC_MOD_USER_ARGS:
             out_args[0] = out_args[0].lstrip("@")
         if name == "timeout" and len(out_args) == 1:
-            # Chatterino sends 600 when no duration is given (docs/m4.md).
+            # 600 s when no duration is given, as Chatterino does.
             out_args.append("600")
         if name == "timeout" and len(out_args) >= 2:
             duration = out_args[1]

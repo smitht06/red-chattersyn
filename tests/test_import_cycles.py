@@ -58,8 +58,7 @@ def _reaches(start: str) -> set[str]:
 
 
 def test_no_import_cycles():
-    """The Twitch dashboard rules don't pull in the YouTube service, and the three
-    dashboard controllers don't import each other in a circle."""
+    """Twitch dashboard rules don't import the YouTube service; the controllers import no cycle."""
     problems = []
     if "chattersyn.services.youtube.service" in _reaches("chattersyn.services.twitch.dashboard"):
         problems.append("services.twitch.dashboard reaches services.youtube.service")

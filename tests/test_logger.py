@@ -4,12 +4,14 @@ import asyncio
 import datetime as dt
 import logging
 import threading
+from functools import partial
 
 import pytest
+from fakes import make_message, wait_until
 
-from chattersyn.config.settings import Settings
-from chattersyn.core.bus import bridge
-from chattersyn.models.message import Author, Message, Platform
+from chattersyn.config import Settings
+from chattersyn.core.async_tools import bridge
+from chattersyn.models import Message, Platform
 from chattersyn.services.logger import ChatLogger, log_channel_key, prune_youtube_logs
 
 
@@ -30,30 +32,11 @@ def test_youtube_logs_older_than_30_days_are_deleted_twitch_logs_kept(tmp_path):
     assert (tmp_path / "youtube-vid1/notes.txt").exists()
 
 
-def _msg(**kwargs):
-    kw = dict(
-        id="m1",
-        platform=Platform.TWITCH,
-        channel_id="forsen",
-        ts=dt.datetime(2026, 10, 16, 9, 5, 7),
-        author=Author(name="Alice"),
-        plain="hello world",
-    )
-    kw.update(kwargs)
-    return Message(**kw)
+_msg = partial(make_message, text="hello world", msg_id="m1", login="")
 
 
 def _settings(tmp_path, **logging):
     return Settings({"logging": {"path": str(tmp_path), **logging}})
-
-
-async def wait_until(predicate, timeout=2.0, step=0.005):
-    deadline = asyncio.get_event_loop().time() + timeout
-    while asyncio.get_event_loop().time() < deadline:
-        if predicate():
-            return True
-        await asyncio.sleep(step)
-    return predicate()
 
 
 @pytest.fixture
@@ -78,13 +61,13 @@ def logger(tmp_path):
 
 def test_log_channel_key():
     assert log_channel_key(_msg()) == "twitch-forsen"
-    assert log_channel_key(_msg(channel_id="a/b c")) == "twitch-a_b_c"
-    assert log_channel_key(_msg(channel_id="")) == "twitch-unknown"
-    yt = _msg(platform=Platform.YOUTUBE, channel_id="Cg0K", extra={"video_id": "vid1"})
+    assert log_channel_key(_msg(channel="a/b c")) == "twitch-a_b_c"
+    assert log_channel_key(_msg(channel="")) == "twitch-unknown"
+    yt = _msg(platform=Platform.YOUTUBE, channel="Cg0K", extra={"video_id": "vid1"})
     assert log_channel_key(yt) == "youtube-vid1"
-    yt_no_video = _msg(platform=Platform.YOUTUBE, channel_id="Cg0K")
+    yt_no_video = _msg(platform=Platform.YOUTUBE, channel="Cg0K")
     assert log_channel_key(yt_no_video) == "youtube-Cg0K"
-    sys_msg = _msg(platform=Platform.SYSTEM, channel_id="forsen")
+    sys_msg = _msg(platform=Platform.SYSTEM, channel="forsen")
     assert log_channel_key(sys_msg) == "twitch-forsen"
 
 
@@ -96,10 +79,12 @@ def test_format_default(tmp_path):
     assert logger_inst._format_line(_msg()) == "[09:05:07] Alice: hello world"
 
 
-def test_format_custom_tokens(tmp_path):
-    logger_inst = ChatLogger(
-        _settings(tmp_path, format="{platform}/{channel} {name}: {msg} ({id})"))
-    assert logger_inst._format_line(_msg()) == "twitch/forsen Alice: hello world (m1)"
+@pytest.mark.parametrize("fmt, line", [
+    ("{platform}/{channel} {name}: {msg} ({id})", "twitch/forsen Alice: hello world (m1)"),
+    ("[hh:mm] {msg}", "[09:05] hello world"),
+])
+def test_format_tokens(tmp_path, fmt, line):
+    assert ChatLogger(_settings(tmp_path, format=fmt))._format_line(_msg()) == line
 
 
 def test_format_system_row(tmp_path):
@@ -110,15 +95,10 @@ def test_format_system_row(tmp_path):
     assert logger_inst._format_line(sys_msg) == "[09:05:07] : *x was banned*"
 
 
-def test_format_12h_token(tmp_path):
-    logger_inst = ChatLogger(_settings(tmp_path, format="[hh:mm] {msg}"))
-    assert logger_inst._format_line(_msg()) == "[09:05] hello world"
-
-
 def test_format_missing_author(tmp_path):
     logger_inst = ChatLogger(_settings(tmp_path))
     # an empty author name is NOT a system row — no stars, just an empty name
-    assert logger_inst._format_line(_msg(author=Author(name=""))) == "[09:05:07] : hello world"
+    assert logger_inst._format_line(_msg(name="")) == "[09:05:07] : hello world"
 
 
 def test_logs_root_default_is_config_dir(tmp_path, monkeypatch):
@@ -160,8 +140,7 @@ async def test_writes_per_channel_file(tmp_path, logger):
     log_inst._today = lambda: "2026-10-16"
     log_inst.start()
     bridge.message.emit(_msg())
-    bridge.message.emit(_msg(platform=Platform.YOUTUBE, channel_id="Cg0K",
-                             extra={"video_id": "vid1"}))
+    bridge.message.emit(_msg(platform=Platform.YOUTUBE, channel="Cg0K", extra={"video_id": "vid1"}))
     await log_inst.stop()
     assert (tmp_path / "twitch-forsen" / "2026-10-16.log").read_text(
         encoding="utf-8") == "[09:05:07] Alice: hello world\n"
@@ -202,7 +181,7 @@ async def test_date_rollover(tmp_path, logger):
     first = tmp_path / "twitch-forsen" / "2026-10-16.log"
     assert await wait_until(first.exists)
     log_inst._today = lambda: "2026-10-17"
-    bridge.message.emit(_msg(plain="next day"))
+    bridge.message.emit(_msg(text="next day"))
     await log_inst.stop()
     assert (tmp_path / "twitch-forsen" / "2026-10-17.log").read_text(
         encoding="utf-8") == "[09:05:07] Alice: next day\n"
@@ -230,21 +209,19 @@ async def test_queue_overflow_drops_lines(tmp_path, logger, monkeypatch):
         await log_inst._writer_task
     log_inst._writer_task = None
     for i in range(8):  # > queue limit with the writer dead: lines are dropped
-        log_inst._on_message(_msg(id=str(i), plain=f"msg {i}"))
+        log_inst._on_message(_msg(msg_id=str(i), text=f"msg {i}"))
     await log_inst.stop()
     assert not list(tmp_path.iterdir())
 
 
 async def test_flush_now_twice_writes_once(logger, tmp_path):
-    """MAS-74/AVF-91: the quit watchdog writes the queued lines from its own thread
-    just before the process ends. A second call writes nothing again, and lines the
-    writer already handled aren't written twice."""
+    """MAS-74/AVF-91: the watchdog's flush writes queued lines once; a second call writes nothing."""
     log_inst = logger()
     log_inst._today = lambda: "2026-10-16"
     log_inst.start()
-    bridge.message.emit(_msg(id="a", plain="first"))
+    bridge.message.emit(_msg(msg_id="a", text="first"))
     await wait_until(lambda: log_inst._queue.empty())  # the writer has it, unflushed
-    bridge.message.emit(_msg(id="b", plain="second"))  # still queued
+    bridge.message.emit(_msg(msg_id="b", text="second"))  # still queued
     other = threading.Thread(target=log_inst.flush_now)
     other.start()
     other.join()  # the event loop waits: the writer can't run meanwhile
@@ -261,37 +238,35 @@ async def test_log_row_writes_a_row_that_never_passed_the_bridge(tmp_path, logge
     log_inst = logger()
     log_inst._today = lambda: "2026-10-16"
     log_inst.start()
-    log_inst.log_row(_msg(platform=Platform.YOUTUBE, channel_id="Cg0K",
-                          extra={"video_id": "vid1"}))
+    log_inst.log_row(_msg(platform=Platform.YOUTUBE, channel="Cg0K", extra={"video_id": "vid1"}))
     await log_inst.stop()
     assert (tmp_path / "youtube-vid1" / "2026-10-16.log").read_text(
         encoding="utf-8") == "[09:05:07] Alice: hello world\n"
     off = logger(enabled=False)
     off._today = lambda: "2026-10-17"
     off.start()
-    off.log_row(_msg(platform=Platform.YOUTUBE, channel_id="Cg0K", extra={"video_id": "v2"}))
+    off.log_row(_msg(platform=Platform.YOUTUBE, channel="Cg0K", extra={"video_id": "v2"}))
     await off.stop()
     assert not (tmp_path / "youtube-v2").exists()
 
 
 async def test_own_message_logged_once_AVF_106(qapp, tmp_path, logger):
-    """AVF-106: an own message sent to Twitch is in its chat log once; a YouTube
-    send reaches the log through its echo, so it isn't logged twice."""
+    """AVF-106: an own Twitch message is logged once; a YouTube send is logged through its echo."""
     from PySide6.QtCore import QSettings
 
     from chattersyn.ui.main_window import MainWindow
     win = MainWindow(Settings({"tabs": [{"twitch_channel": "forsen"}]}), demo=True,
                      qsettings=QSettings(str(tmp_path / "qt.ini"), QSettings.Format.IniFormat))
-    for feed in list(win._feeds):
+    for feed in list(win.feeds):
         feed.stop()
-    win._feeds.clear()
+    win.feeds.clear()
     log_inst = logger()
     log_inst._today = lambda: "2026-10-16"
     log_inst.start()
-    win._logger = log_inst
-    twitch_row = _msg(id="optimistic-1", author=Author(name="Me"), plain="hello")
-    youtube_row = _msg(id="optimistic-2", platform=Platform.YOUTUBE, channel_id="Cg0K",
-                       author=Author(name="Me"), plain="hello", extra={"video_id": "vid1"})
+    win.logger = log_inst
+    twitch_row = _msg(msg_id="optimistic-1", name="Me", text="hello")
+    youtube_row = _msg(msg_id="optimistic-2", platform=Platform.YOUTUBE, channel="Cg0K",
+                       name="Me", text="hello", extra={"video_id": "vid1"})
 
     class FakeSend:
         def discard_request(self, key):
@@ -303,15 +278,15 @@ async def test_own_message_logged_once_AVF_106(qapp, tmp_path, logger):
         def note_echo(self, msg):
             return True
 
-    tab = win._tabs[0]
+    tab = win.notebook.tabs[0]
     tab.youtube_live_chat_id = "Cg0K"
-    win._send = FakeSend()
-    win._send_text(tab, "hello")
-    echo = _msg(id="yt-1", platform=Platform.YOUTUBE, channel_id="Cg0K",
-                author=Author(name="Me"), plain="hello", extra={"video_id": "vid1"})
+    win.send = FakeSend()
+    win.input.send_text(tab, "hello")
+    echo = _msg(msg_id="yt-1", platform=Platform.YOUTUBE, channel="Cg0K", name="Me",
+                text="hello", extra={"video_id": "vid1"})
     bridge.message.emit(echo)  # the reader delivers the YouTube echo
     await log_inst.stop()
-    win._logger = None
+    win.logger = None
     win.close()
     assert (tmp_path / "twitch-forsen" / "2026-10-16.log").read_text(
         encoding="utf-8") == "[09:05:07] Me: hello\n"

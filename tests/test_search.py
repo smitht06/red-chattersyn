@@ -1,27 +1,22 @@
 """Search engine: tokenizer, predicates, negation, AND/OR semantics."""
 
-import datetime as dt
+
+from functools import partial
 
 import pytest
+from fakes import make_message
 
-from chattersyn.models.message import Author, Badge, Message, MessageFlags, Platform
+from chattersyn.models import Badge, MessageFlags, Platform
 from chattersyn.services.search import SearchEngine
 
 ENGINE = SearchEngine()
 
 
-def _msg(text="hello world", platform=Platform.TWITCH, channel="forsen",
-         name="Alice", login="alice", flags=MessageFlags.NONE,
-         badges=None, msg_id="m1", extra=None, author=None, version="1") -> Message:
-    if author is None and name is not None:
-        author = Author(name=name, login=login,
-                        badges=badges if badges is not None else [
-                            Badge("subscriber", version, "Subscriber")])
-    return Message(
-        id=msg_id, platform=platform, channel_id=channel,
-        ts=dt.datetime(2026, 10, 16, 9, 5, 7),
-        author=author, plain=text, flags=flags, extra=extra or {},
-    )
+_msg = partial(make_message, msg_id="m1", badges=[Badge("subscriber", "1", "Subscriber")])
+
+
+def _sub(version: str) -> Badge:
+    return Badge("subscriber", version, "Subscriber")
 
 
 # -- tokenizer ------------------------------------------------------------------------
@@ -65,7 +60,7 @@ def test_tokenize_quoted_value_keeps_comma():
 
 
 def test_bare_word_matches_name_login_and_content():
-    assert ENGINE._matches(_msg(text="Kappa", name="xXaliceXx"), ENGINE.tokenize("xXaliceXx"))
+    assert ENGINE._matches(_msg("Kappa", name="xXaliceXx"), ENGINE.tokenize("xXaliceXx"))
     assert ENGINE._matches(_msg(), ENGINE.tokenize("HELLO"))  # ci
     assert not ENGINE._matches(_msg(), ENGINE.tokenize("absent"))
 
@@ -116,11 +111,11 @@ def test_badge_checks_merged_list():
 
 
 def test_subtier_first_char_of_version():
-    assert ENGINE._matches(_msg(version="302569465"), ENGINE.tokenize("subtier:3"))
-    assert not ENGINE._matches(_msg(version="302569465"), ENGINE.tokenize("subtier:1"))
-    assert ENGINE._matches(_msg(version="1"), ENGINE.tokenize("subtier:1"))
+    assert ENGINE._matches(_msg(badges=[_sub("302569465")]), ENGINE.tokenize("subtier:3"))
+    assert not ENGINE._matches(_msg(badges=[_sub("302569465")]), ENGINE.tokenize("subtier:1"))
+    assert ENGINE._matches(_msg(badges=[_sub("1")]), ENGINE.tokenize("subtier:1"))
     # case-SENSITIVE: "3" matches, but no uppercase variant exists to invert
-    assert not ENGINE._matches(_msg(version="1"), ENGINE.tokenize("subtier:3"))
+    assert not ENGINE._matches(_msg(badges=[_sub("1")]), ENGINE.tokenize("subtier:3"))
 
 
 def test_subtier_without_badge():
@@ -137,23 +132,23 @@ def test_regex_ci_unanchored():
     assert not ENGINE._matches(_msg("hello"), ENGINE.tokenize("regex:^world"))
 
 
-def test_regex_invalid_matches_nothing():
-    assert not ENGINE._matches(_msg(), ENGINE.tokenize("regex:([unclosed"))
-    # negated invalid matches everything (uniform negation semantics)
-    assert ENGINE._matches(_msg(), ENGINE.tokenize("!regex:([unclosed"))
+@pytest.mark.parametrize("query", ["regex:([unclosed", "is:nonsense"])
+def test_invalid_filter_matches_nothing_negated_everything(query):
+    assert not ENGINE._matches(_msg(), ENGINE.tokenize(query))
+    assert ENGINE._matches(_msg(), ENGINE.tokenize("!" + query))
 
 
 def test_regex_timeout_retires_pattern(monkeypatch):
     from chattersyn.services import search as search_mod
 
     monkeypatch.setattr(search_mod, "_REGEX_TIMEOUT", 0.001)
-    msg = _msg(text="a" * 300)
+    msg = _msg("a" * 300)
     # (a+)+b is catastrophic on a run of a's with no b
     assert not ENGINE._matches(msg, ENGINE.tokenize("regex:(a+)+b"))
 
 
 def test_regex_plain_text_only():
-    msg = _msg(text="hello", name="regexword")
+    msg = _msg("hello", name="regexword")
     assert not ENGINE._matches(msg, ENGINE.tokenize("regex:^regexword"))
 
 
@@ -203,20 +198,13 @@ def test_is_flags(value, flags, expected):
 
 
 def test_is_system_and_timeout():
-    sys_msg = _msg(text="alice has been timed out for 10 minutes",
-                   author=None, flags=MessageFlags.SYSTEM, badges=[])
+    sys_msg = _msg("alice has been timed out for 10 minutes", name=None, flags=MessageFlags.SYSTEM, badges=[])
     assert ENGINE._matches(sys_msg, ENGINE.tokenize("is:system"))
     assert ENGINE._matches(sys_msg, ENGINE.tokenize("is:timeout"))
-    ban_msg = _msg(text="bob has been permanently banned",
-                   author=None, flags=MessageFlags.SYSTEM, badges=[])
+    ban_msg = _msg("bob has been permanently banned", name=None, flags=MessageFlags.SYSTEM, badges=[])
     assert ENGINE._matches(ban_msg, ENGINE.tokenize("is:ban"))
     # a regular message is not a timeout row
     assert not ENGINE._matches(_msg(), ENGINE.tokenize("is:timeout"))
-
-
-def test_is_unknown_matches_nothing_negated_everything():
-    assert not ENGINE._matches(_msg(), ENGINE.tokenize("is:nonsense"))
-    assert ENGINE._matches(_msg(), ENGINE.tokenize("!is:nonsense"))
 
 
 def test_is_comma_values_or():
@@ -234,7 +222,7 @@ def test_predicates_are_and():
 
 
 def test_unknown_name_value_is_literal_substring():
-    assert ENGINE._matches(_msg(text="see foo:bar here"), ENGINE.tokenize("foo:bar"))
+    assert ENGINE._matches(_msg("see foo:bar here"), ENGINE.tokenize("foo:bar"))
     assert not ENGINE._matches(_msg(), ENGINE.tokenize("foo:bar"))
 
 
@@ -250,5 +238,5 @@ def test_search_returns_matching_in_order():
 
 
 def test_search_system_rows_excluded_from_from():
-    sys_msg = _msg(name=None, author=None, flags=MessageFlags.SYSTEM, badges=[])
+    sys_msg = _msg(name=None, flags=MessageFlags.SYSTEM, badges=[])
     assert ENGINE.search([sys_msg], "from:alice") == []

@@ -1,5 +1,6 @@
-"""Twitch IRC over WebSocket: connect/caps/join pacing, reconnect with backoff,
-rate-limited send; own messages take their real id from Twitch's USERSTATE."""
+"""Twitch chat over IRC on a WebSocket: connect, join pacing, reconnects with backoff
+and rate-limited sends (own messages take their real id from USERSTATE), and the
+IRCv3 line parser."""
 
 from __future__ import annotations
 
@@ -11,24 +12,87 @@ import logging
 import random
 import time
 import uuid
+from dataclasses import dataclass, field
 
 from websockets.asyncio.client import connect
 
-from ...core.ratelimit import MinInterval, TokenBucket
-from ...core.tasks import spawn
+from ...core.async_tools import MinInterval, TokenBucket, spawn
 from ...core.text import prepare_twitch_send
-from ...models.message import Author, Message, MessageFlags, Platform, TextRun
-from . import parse
-from .mapper import (
-    AuthFailed,
-    ClearChat,
-    ClearMsg,
-    Names,
-    Reconnect,
-    RoomState,
-    TwitchMapper,
-    UserState,
-)
+from ...models import Author, Message, MessageFlags, Platform, TextRun
+from .mapper import AuthFailed, ClearChat, ClearMsg, Names, Reconnect, RoomState, TwitchMapper, UserState
+
+
+@dataclass
+class IrcMessage:
+    command: str
+    params: list[str] = field(default_factory=list)  # middle params + trailing
+    prefix: str | None = None  # e.g. "forsen!forsen@forsen.tmi.twitch.tv"
+    tags: dict[str, str] = field(default_factory=dict)
+    raw: str = ""
+
+
+def unescape_tag(value: str) -> str:
+    """Unescape IRCv3 tag value sequences."""
+    return (
+        value.replace("\\:", ";")
+        .replace("\\s", " ")
+        .replace("\\n", "\n")
+        .replace("\\r", "\r")
+        .replace("\\\\", "\\")
+    )
+
+
+def parse_tags(raw: str) -> dict[str, str]:
+    """Parse the tag section of a message (without the leading '@')."""
+    tags: dict[str, str] = {}
+    pairs = raw.split(";")
+    for index, pair in enumerate(pairs):
+        key, sep, value = pair.partition("=")
+        if not key:
+            continue
+        if not sep:
+            tags[key] = ""
+            continue
+        value = unescape_tag(value)
+        # IRCv3: if the last tag value ends with an escaped space, the
+        # trailing space is stripped.
+        if index == len(pairs) - 1 and value.endswith(" ") and raw.endswith("\\s"):
+            value = value[:-1]
+        tags[key] = value
+    return tags
+
+
+def parse_irc_line(line: str) -> IrcMessage | None:
+    """Split a raw IRC line into an IrcMessage. Returns None for empty lines."""
+    raw = line.rstrip("\r\n")
+    if not raw:
+        return None
+
+    rest = raw
+    tags: dict[str, str] = {}
+    if rest.startswith("@"):
+        tag_part, _, rest = rest[1:].partition(" ")
+        tags = parse_tags(tag_part)
+
+    prefix: str | None = None
+    if rest.startswith(":"):
+        prefix, _, rest = rest[1:].partition(" ")
+
+    params: list[str] = []
+    if rest:
+        command, _, middle = rest.partition(" ")
+        if middle.startswith(":"):
+            params = [middle[1:]]
+        elif middle:
+            head, sep, trailing = middle.partition(" :")
+            params = head.split(" ")
+            if sep:
+                params.append(trailing)
+    else:
+        command = rest
+
+    return IrcMessage(command=command, params=params, prefix=prefix, tags=tags, raw=raw)
+
 
 log = logging.getLogger(__name__)
 
@@ -115,10 +179,8 @@ class TwitchIrc:
 
         self._bucket = TokenBucket(SEND_CAPACITY, SEND_REFILL)
         self._send_spacing = MinInterval(send_spacing)
-        # Sent messages waiting for their real id, per channel in send order.
-        # Twitch never echoes our own PRIVMSG; it answers each accepted one
-        # with USERSTATE carrying `id`, and each refused one with a msg_*
-        # NOTICE (both in send order).
+        # Sent messages waiting for their real id, per channel in send order: Twitch
+        # never echoes our PRIVMSG but answers each with USERSTATE `id` or a msg_* NOTICE.
         self._waiting: dict[str, collections.deque[tuple[float, Message]]] = {}
 
         # Self identity from GLOBALUSERSTATE (for optimistic send rows).
@@ -194,9 +256,8 @@ class TwitchIrc:
                 log.warning("IRC connection error", exc_info=True)
             self._report_attempt_end()
 
-            # A connection that survived a while gets the short backoff. Only
-            # the attempt that just ended counts: an old session's welcome
-            # must not reset the backoff of every failed attempt after it.
+            # Only the attempt that just ended counts toward the short backoff, not an
+            # older session's welcome.
             if (
                 self._attempt_welcomed
                 and self._welcome_time is not None
@@ -290,7 +351,7 @@ class TwitchIrc:
     # -- inbound ---------------------------------------------------------------
 
     def _handle_line(self, line: str) -> None:
-        irc = parse.parse_irc_line(line)
+        irc = parse_irc_line(line)
         if irc is None:
             return
         cmd = irc.command
@@ -405,17 +466,9 @@ class TwitchIrc:
         optimistic: Message | None = None,
         action: bool | None = None,
     ) -> Message:
-        """Rate-limited PRIVMSG; returns the optimistic Message (already shown
-        by the caller). ``/me`` sends an ACTION. The Message waits for
-        Twitch's USERSTATE answer, which replaces its placeholder id with the
-        real one.
-
-        `optimistic`: when given, THAT Message object is the one that waits
-        (and gets the real id) and is returned — callers show it instantly
-        instead of waiting for the rate bucket.
-        `action`: override the /me detection — the coordinator already
-        stripped the prefix, so re-parsing would lose it.
-        """
+        """Rate-limited PRIVMSG; returns the own row (`optimistic` when given, which the
+        caller already shows), whose placeholder id USERSTATE's answer replaces. `action`
+        overrides /me detection when the caller already stripped the prefix."""
         if not self._token:
             raise NotAuthenticated("anonymous (justinfan) connections cannot send")
         body, is_action = prepare_twitch_send(text)
@@ -449,10 +502,8 @@ class TwitchIrc:
             plain=body,
             flags=MessageFlags.ACTION if is_action else MessageFlags.NONE,
         )
-        # Queue it BEFORE the line goes out: Twitch's USERSTATE answer can be
-        # read while ws.send is still awaiting.
-        # A server command (/help, /disconnect, …) creates no chat message:
-        # Twitch answers it with its own NOTICE, never a message id.
+        # Queue before sending: USERSTATE can arrive while ws.send awaits. Server
+        # commands (/help, …) get a NOTICE, never a message id.
         key = channel.lstrip("#").lower()
         entry = (self._now(), msg)
         if is_action or not _is_server_command(body):

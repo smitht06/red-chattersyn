@@ -1,23 +1,9 @@
 #!/usr/bin/env python3
-"""Assemble a flat APT repo index for one .deb.
+"""Write a flat, unsigned APT index for one .deb: Packages, Packages.gz and Release under
+<out-dir>. <filename> is the .deb's path inside the published tree (apt prepends the base
+URI); a [control-file] stands in for `dpkg-deb -f` where dpkg-deb is missing.
 
 Usage: gen_apt_index.py <deb> <filename> <out-dir> [control-file]
-
-Writes, under <out-dir>:
-  dists/stable/main/binary-amd64/Packages       (stanza + control)
-  dists/stable/main/binary-amd64/Packages.gz
-  dists/stable/Release                          (MD5Sum/SHA1/SHA256/SHA512)
-
-<filename> is the pool-relative path of the .deb, e.g.
-``pool/main/c/chattersyn/chattersyn-0.3.0-linux-x86_64.deb``. apt treats
-Filename as relative to the repository base URI, so this must be a path
-*inside* the published tree — an absolute URL would be prepended with the
-base and 404. Control fields come from `dpkg-deb -f`; pass <control-file>
-to use a pre-substituted control template instead (dpkg-deb is not
-available everywhere, e.g. macOS manual publishes).
-
-Signing (Release.gpg / InRelease) is done by the caller with gpg —
-this script only writes the unsigned index.
 """
 import gzip
 import hashlib
@@ -28,6 +14,7 @@ import time
 
 
 def main() -> int:
+    """Command-line entry point; returns the exit code."""
     if not 4 <= len(sys.argv) <= 5:
         print(__doc__, file=sys.stderr)
         return 2

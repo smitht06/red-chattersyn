@@ -32,9 +32,11 @@ class FoldSection(QWidget):
 
     @property
     def folded(self) -> bool:
+        """Whether the body is hidden."""
         return self._folded
 
     def set_folded(self, folded: bool) -> None:
+        """Hide or show the body."""
         if folded == self._folded:
             return
         self._folded = folded
@@ -70,21 +72,25 @@ class StatusLine(QWidget):
         self.hide()
 
     def text(self) -> str:
+        """The shown text."""
         return self._label.text()
 
     def show_success(self, text: str) -> None:
+        """Show `text` for a few seconds."""
         self._label.setText(text)
         self.dismiss_button.hide()
         self.show()
         self._timer.start()
 
     def show_error(self, text: str) -> None:
+        """Show `text` until dismissed or cleared."""
         self._timer.stop()
         self._label.setText(text)
         self.dismiss_button.show()
         self.show()
 
     def clear(self) -> None:
+        """Hide the line."""
         self._timer.stop()
         self._label.clear()
         self.hide()

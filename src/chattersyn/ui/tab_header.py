@@ -8,9 +8,9 @@ import html
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
 
-from ..config.settings import Settings
-from ..models.message import Platform
-from .platform_logos import platform_logo
+from ..config import Settings
+from ..models import Platform
+from .theme import platform_logo
 
 VIEWER_LOGO_SIZE = 14
 _PLATFORM_NAMES = {Platform.TWITCH: "Twitch", Platform.YOUTUBE: "YouTube"}
@@ -84,6 +84,7 @@ class ViewerCount(QWidget):
             self.setToolTip(f"{count:,} viewer{'s' if count != 1 else ''} on {name}")
 
     def count_text(self) -> str:
+        """The shown count."""
         return self._count.text()
 
     def showEvent(self, event) -> None:  # noqa: N802 — Qt override
@@ -96,6 +97,7 @@ class ViewerCount(QWidget):
 
 
 class TabHeader(QWidget):
+    """The bar above a tab's chat: channel names, live dots, send chips, viewers and chat modes."""
     send_toggle_changed = Signal(str, bool)  # platform, enabled
     side_by_side_toggled = Signal(bool)  # split Twitch | YouTube into two panes
     dashboard_clicked = Signal()  # the Twitch dashboard button was pressed
@@ -189,22 +191,27 @@ class TabHeader(QWidget):
     # -- API ----------------------------------------------------------------------
 
     def set_twitch(self, channel: str, live: bool = False) -> None:
+        """Show the Twitch channel and whether it's live."""
         dot = TWITCH_DOT if live else GRAY_DOT
         name = html.escape(channel or "—")  # shown as written, never as markup
         self._twitch_label.setText(f'{dot} Twitch: <b>{name}</b>')
 
     def set_youtube(self, title: str, live: bool = False) -> None:
+        """Show the YouTube title and whether it's live."""
         dot = YOUTUBE_DOT if live else GRAY_DOT
         label = html.escape(title or "—")
         self._youtube_label.setText(f"{dot} YouTube: <i>{label}</i>")
 
     def set_status(self, text: str) -> None:
+        """Set the status text."""
         self._status_label.setText(text)
 
     def show_viewer_counts(self, visible: bool) -> None:
+        """Show or hide the viewer counts."""
         self._viewers_box.setVisible(visible)
 
     def viewer_counts_visible(self) -> bool:
+        """Whether the viewer counts show."""
         return not self._viewers_box.isHidden()
 
     def set_viewer_count(self, platform: Platform, count: int | None) -> None:
@@ -212,19 +219,22 @@ class TabHeader(QWidget):
         self._viewers[platform].set_count(count)
 
     def viewer_count_text(self, platform: Platform) -> str:
+        """The viewer count shown for `platform`."""
         return self._viewers[platform].count_text()
 
     def set_chat_modes(self, text: str) -> None:
         """Compact ROOMSTATE summary ("slow 30s · subs-only") next to the
-        channel labels; empty text hides the indicator. YouTube has no
-        in-feed chat-mode signal (docs/m4.md), so this stays Twitch-only."""
+        channel labels; empty text hides it. Twitch only: YouTube's chat
+        reports no chat modes."""
         self._modes_label.setText(text)
         self._modes_label.setVisible(bool(text))
 
     def twitch_enabled(self) -> bool:
+        """Whether sending to Twitch is on."""
         return self._twitch_chip.isChecked()
 
     def youtube_enabled(self) -> bool:
+        """Whether sending to YouTube is on."""
         return self._youtube_chip.isChecked()
 
     def set_youtube_send_enabled(self, enabled: bool, reason: str = "") -> None:
@@ -248,6 +258,7 @@ class TabHeader(QWidget):
             chip.setToolTip("Send to YouTube (toggle)")
 
     def youtube_send_blocked(self) -> bool:
+        """Whether YouTube sending is blocked (quota or sign-in)."""
         return self._youtube_blocked
 
     def _on_chip(self, platform: str, checked: bool) -> None:

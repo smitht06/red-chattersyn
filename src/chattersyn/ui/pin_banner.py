@@ -1,11 +1,6 @@
-"""PinBanner: the pins above a tab's chat — the channel's Twitch pin first, then
-the user's local pin (only they see it). Each row: platform icon, the author's
-name in its colour, the message with emotes as images (at most two lines, cut
-with "…"), a grey "pinned by …" line and a × button.
-
-The Twitch row counts down each second and goes away at 0:00. Its × only asks
-to unpin (twitch_unpin_requested); the pin controller removes the row once
-Twitch accepts.
+"""PinBanner: the pins above a tab's chat, the channel's Twitch pin first, then the
+user's local pin. The Twitch row counts down and goes at 0:00; its × only asks to
+unpin, and the pin controller removes the row once Twitch accepts.
 """
 
 from __future__ import annotations
@@ -28,11 +23,11 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QToolButton, QVBoxLayout, QWidget
 
 from ..core.image_cache import image_cache
-from ..models.message import ImageRun, Message, Platform, TextRun
+from ..models import ImageRun, Message, Platform, TextRun
+from ..services.twitch.helix import ChatPin
 from ..services.twitch.mapper import build_runs, twitch_emote_urls
-from ..services.twitch.pins import ChatPin
 from .message_delegate import _EmoteDocument
-from .platform_logos import platform_logo
+from .theme import platform_logo
 
 MAX_LINES = 2
 # The banner is always dark, whatever the theme: names without a colour of
@@ -192,29 +187,37 @@ class PinRow(QFrame):
         self._body.update()
 
     def uses_image(self, url: str) -> bool:
+        """Whether the row shows the image at `url`."""
         return any(entry[0] == url for entry in self._body.doc.emotes)
 
     def set_meta(self, text: str) -> None:
+        """Set the grey "pinned by …" line."""
         self._meta.setText(text)
 
     # -- read back (tests, accessibility) ------------------------------------------
 
     def name_text(self) -> str:
+        """The author's name as shown."""
         return self._name
 
     def name_color(self) -> QColor:
+        """The author's name colour."""
         return QColor(self._color)
 
     def meta_text(self) -> str:
+        """The grey line's text."""
         return self._meta.text()
 
     def body_plain(self) -> str:
+        """The message text without the name."""
         return self._body.doc.toPlainText()[self._prefix:]
 
     def image_count(self) -> int:
+        """How many emote images the message shows."""
         return len(self._body.doc.emotes)
 
     def line_count(self) -> int:
+        """How many lines the message takes."""
         doc = self._body.doc
         doc.size()  # forces the layout
         count, block = 0, doc.begin()
@@ -225,6 +228,7 @@ class PinRow(QFrame):
 
 
 class PinBanner(QFrame):
+    """The pins above a tab's chat: the channel's Twitch pin, then the user's local pin."""
     twitch_unpin_requested = Signal(str)  # message id
     local_closed = Signal()
 
@@ -249,12 +253,15 @@ class PinBanner(QFrame):
     # -- API -----------------------------------------------------------------------
 
     def rows(self) -> list[PinRow]:
+        """The rows shown, Twitch pin first."""
         return [row for row in (self._twitch, self._local) if row is not None]
 
     def twitch_pin(self) -> ChatPin | None:
+        """The Twitch pin shown, or None."""
         return self._twitch_pin
 
     def timer_active(self) -> bool:
+        """Whether the Twitch pin's countdown runs."""
         return self._timer.isActive()
 
     def stop(self) -> None:
@@ -285,6 +292,7 @@ class PinBanner(QFrame):
         self._refresh()
 
     def set_local_pin(self, msg: Message | None) -> None:
+        """Show the user's local pin (None removes it)."""
         if self._local is not None:
             self._local.deleteLater()
             self._layout.removeWidget(self._local)

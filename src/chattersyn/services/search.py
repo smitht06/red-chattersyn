@@ -1,32 +1,6 @@
-"""Chatterino-style search engine: tokenizer + predicates over a message snapshot.
-
-Tokenizer grammar (Chatterino):
-    (negation[!-])?(name\\w+):(value "..."|[^\\s]+) | [^\\s]+?(?=$|\\s)
-
-Semantics (verified against chatterino2 master, see docs/m4.md):
-- predicates AND; comma-separated values inside one predicate OR
-- `!`/`-` immediately before a predicate NAME negates it; a bare `!word`
-  is NOT a negation
-- `from:` display OR login, case-insensitive contains
-- `in:` channel name (platform-namespaced here: `in:twitch:x` / `in:youtube:x`
-  to avoid merged-feed collisions — a documented divergence)
-- `badge:` ci keys with short forms mod->moderator sub->subscriber
-  prime->premium, checked against the merged Twitch+YouTube badge list
-- `subtier:` first char of `subscriber/<value>` when len>3 else '1',
-  case-SENSITIVE contains
-- `regex:` ci unanchored match against plain text ONLY; invalid -> matches
-  nothing. Divergence: a match timeout (Chatterino has none and a
-  pathological pattern freezes the UI thread) — a pattern that times out on
-  one message stops being applied.
-- `has:link` TLD/IPv4 word parse (not regex); `has:` with any other name is
-  an unknown predicate -> literal substring
-- `is:` any-of flag set; unknown names match nothing (negated: everything)
-- unknown `name:value` -> literal substring of the whole token
-- quoted values strip quotes; bare words match ci over a searchText of
-  username variants + content
-
-The engine is UI-agnostic and pure — the popup owns the snapshot.
-"""
+"""Chatterino-style search: `[!-]name:value` predicates (from, in, badge, subtier, regex,
+has, is) AND together, commas inside one OR; anything else matches as text. `in:` takes
+`twitch:x` or `youtube:x`, and a regex that times out stops being applied."""
 
 from __future__ import annotations
 
@@ -34,7 +8,7 @@ import ipaddress
 import re
 from dataclasses import dataclass
 
-from ..models.message import Message, MessageFlags, Platform
+from ..models import Message, MessageFlags, Platform
 
 try:
     import regex as _regex  # timeout-capable matcher (declared dependency)

@@ -1,18 +1,11 @@
-"""The Mac App Store bundle (app-store spec): Info.plist values, version numbers,
-entitlements, inside-out signing, and the checks run on every build.
-
-chattersyn.spec builds dist/appstore/ChatterSyn.app when CHATTERSYN_APP_STORE=1, with
-the build number in CHATTERSYN_BUILD_NUMBER (scripts/build.py --app-store sets 0; CI
-sets <run number>.<run attempt>). Then, on macOS::
+"""The Mac App Store bundle: Info.plist values, version numbers, entitlements, inside-out
+signing and the checks run on every build. The ad hoc signature carries only the sandbox
+entitlements: the app and team identifiers need the provisioning profile. On macOS::
 
     uv run python scripts/appstore_bundle.py sign-adhoc dist/appstore/ChatterSyn.app
     uv run python scripts/appstore_bundle.py sign-distribution dist/appstore/ChatterSyn.app \\
         --identity "Apple Distribution: …" --profile ChatterSyn.provisionprofile
     uv run python scripts/appstore_bundle.py check dist/appstore/ChatterSyn.app
-
-The ad-hoc signature (local and CI test builds) carries only the sandbox entitlements:
-the app and team identifiers need the provisioning profile, which only the
-distribution signature has. No hardened runtime: the App Store doesn't use it.
 """
 
 from __future__ import annotations
@@ -48,10 +41,8 @@ YOUTUBE_KEY_HOOK = "rthook_appstore_youtube_key.py"
 
 
 def youtube_key_hook(workpath: Path, key: str, *, app_store: bool) -> Path | None:
-    """Write the runtime hook that gives the App Store build its built-in YouTube key
-    (chattersyn.edition.APP_STORE_YOUTUBE_KEY) into PyInstaller's work folder, never the
-    repo, and return its path. None, writing nothing, for any other build or an empty
-    key: CI takes the key only from the APPSTORE_YOUTUBE_API_KEY secret."""
+    """Write the hook that sets the App Store build's YouTube key into PyInstaller's work
+    folder, never the repo, and return its path; None for other builds or an empty key."""
     if not app_store or not key:
         return None
     workpath = Path(workpath)
@@ -198,6 +189,7 @@ def _sign_distribution(app: Path, identity: str, profile: Path, run=subprocess.r
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Command-line entry point; returns the exit code."""
     parser = argparse.ArgumentParser(description="Sign and check the Mac App Store bundle.")
     commands = parser.add_subparsers(dest="command", required=True)
     adhoc = commands.add_parser("sign-adhoc", help="sign ad hoc with the sandbox entitlements")

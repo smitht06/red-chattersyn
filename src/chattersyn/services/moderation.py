@@ -1,32 +1,17 @@
-"""ModerationState: per-channel mod rights and moderation bookkeeping.
-
-Decides when the user card shows its moderation actions:
-
-- Twitch: hasModRights = the channel's USERSTATE mod flag, own USERSTATE
-  badges (moderator/lead_moderator/staff/admin/global_mod), or being the
-  broadcaster (display name == channel). Identity comes from
-  GLOBALUSERSTATE via ``set_self_identity``.
-- YouTube: moderation (server ban + local delete) is allowed when the
-  connected account owns the stream's channel (``mine=true`` identity) —
-  while ownership is unknown the card's mod actions stay hidden.
-- ClearChat bookkeeping: timed-out/banned users are registered so their
-  rows can be grayed (MessageFlags.DISABLED), and repeated timeouts on the
-  same user within a short window fold into "(N times)".
-- YouTube bans: liveChatBans.insert returns a ban id per (live_chat_id,
-  channel_id); it is remembered here so Unban can delete it.
-
-The class is pure bookkeeping (no Qt, no I/O); MainWindow feeds it from
-bridge events and reads it back when rendering rows.
-"""
+"""Moderation bookkeeping (who may moderate where, timed-out users, YouTube ban ids)
+and chat safety (the ignore list and hidden words). Pure: no Qt, no I/O."""
 
 from __future__ import annotations
 
+import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
+
+from ..config import Settings
+from ..models import Message, Platform
 
 # Badge sets that carry moderator powers anywhere (own USERSTATE badges).
-# docs/m4.md: moderator/lead_moderator/mod=1; staff/admin/global_mod hold
-# platform-wide powers. twitchbot is a bot badge, not a mod right.
+# staff/admin/global_mod hold platform-wide powers; twitchbot is a bot badge, not a mod right.
 MOD_BADGE_SETS = {"moderator", "lead_moderator", "staff", "admin", "global_mod"}
 
 # Fold repeated ClearChat rows for the same user within this window.
@@ -42,6 +27,10 @@ class _DisabledUser:
 
 
 class ModerationState:
+    """Per-channel mod rights (Twitch USERSTATE and badges, or owning the YouTube
+    stream), timed-out and banned users whose rows turn gray, repeated timeouts
+    folded into "(N times)", and YouTube ban ids for Unban."""
+
     def __init__(self) -> None:
         self._display_name: str | None = None
         self._twitch_mod: set[str] = set()  # channels with USERSTATE mod=1
@@ -82,12 +71,8 @@ class ModerationState:
         return channel in self._twitch_mod or channel in self._twitch_badge_mod
 
     def note_clearchat(self, channel: str, login: str, duration: int | None) -> int:
-        """Register a timeout/ban. Returns the stacked count (1 = first).
-
-        Repeated ClearChats for the same user within STACK_WINDOW seconds
-        fold onto the previous row ("(N times)"); MainWindow also prunes
-        stacks older than the window.
-        """
+        """Register a timeout or ban; returns the stacked count (1 = first). Repeats for
+        the same user within STACK_WINDOW seconds fold onto the previous row."""
         channel = channel.lstrip("#").lower()
         login = login.lower()
         users = self._disabled.setdefault(channel, {})
@@ -129,10 +114,8 @@ class ModerationState:
             users.pop(login.lower(), None)
 
     def clear_stacks_for_channel(self, channel: str) -> None:
-        """A full CLEARCHAT breaks every "(N times)" stack in the channel —
-        a later timeout for the same user starts a fresh row below the clear
-        marker instead of folding onto the pre-clear one. Active timeouts
-        and bans stay registered."""
+        """A full CLEARCHAT ends every "(N times)" stack in the channel, so a later timeout
+        starts a fresh row below the clear marker. Active timeouts and bans stay."""
         channel = channel.lstrip("#").lower()
         for entry in (self._disabled.get(channel) or {}).values():
             entry.stacked.clear()
@@ -187,3 +170,102 @@ class ModerationState:
 
     def clear_youtube_ban(self, live_chat_id: str, channel_id: str) -> None:
         self._youtube_bans.pop((live_chat_id, channel_id), None)
+
+
+IGNORED_KEY = "safety.ignored"
+HIDDEN_WORDS_KEY = "safety.hidden_words"
+
+
+@dataclass(frozen=True)
+class IgnoredPerson:
+    platform: Platform
+    user_id: str
+    name: str
+    # The Twitch user id of the account this person is blocked for on Twitch;
+    # "" when the ignore stays in ChatterSyn.
+    blocked_for: str = ""
+
+
+def actor_id(msg: Message) -> str:
+    """Who a row is from: an event row's actor id (a gift row's author is its
+    recipient, a raid row has none), else the author's id, else ""."""
+    actor = msg.extra.get("actor_id")
+    if actor:
+        return str(actor)
+    return msg.author.user_id if msg.author is not None else ""
+
+
+def report_url(platform: Platform, login: str, user_id: str) -> str:
+    """Where to report someone: their channel page, which has the platform's Report."""
+    if platform is Platform.YOUTUBE:
+        return f"https://www.youtube.com/channel/{user_id}"
+    return f"https://www.twitch.tv/{login}"
+
+
+def _person(entry: dict) -> IgnoredPerson | None:
+    try:
+        return IgnoredPerson(Platform(entry["platform"]), str(entry["user_id"]),
+                             str(entry.get("name", "")), str(entry.get("blocked_for", "")))
+    except (KeyError, TypeError, ValueError):
+        return None  # a hand-edited or damaged entry
+
+
+class ChatSafety:
+    """The ignore list and hidden words, kept in settings.json. People are ignored by
+    account id, so a renamed account stays ignored; rows without an actor id (system
+    rows, an own row before its id arrives) are never hidden."""
+
+    def __init__(self, settings: Settings) -> None:
+        self._settings = settings
+
+    # -- the ignore list -------------------------------------------------------------
+
+    def people(self) -> list[IgnoredPerson]:
+        entries = self._settings.get(IGNORED_KEY) or []
+        people = [_person(e) for e in entries if isinstance(e, dict)]
+        return [p for p in people if p is not None]
+
+    def is_ignored(self, platform: Platform, user_id: str) -> bool:
+        if not user_id:
+            return False
+        return any(p.platform is platform and p.user_id == user_id for p in self.people())
+
+    def ignore(self, person: IgnoredPerson) -> None:
+        """Add `person`, replacing an entry with the same platform and id."""
+        people = [p for p in self.people()
+                  if not (p.platform is person.platform and p.user_id == person.user_id)]
+        self._save_people([*people, person])
+
+    def unignore(self, platform: Platform, user_id: str) -> IgnoredPerson | None:
+        """Remove and return the entry, or None when there was none."""
+        people = self.people()
+        found = next((p for p in people if p.platform is platform and p.user_id == user_id),
+                     None)
+        if found is not None:
+            self._save_people([p for p in people if p is not found])
+        return found
+
+    def _save_people(self, people: list[IgnoredPerson]) -> None:
+        self._settings.set_batch({IGNORED_KEY: [
+            {**asdict(p), "platform": p.platform.value} for p in people]})
+
+    # -- hidden words ----------------------------------------------------------------
+
+    def hidden_words(self) -> list[str]:
+        return [str(w) for w in self._settings.get(HIDDEN_WORDS_KEY) or [] if str(w).strip()]
+
+    def set_hidden_words(self, words: list[str]) -> None:
+        self._settings.set_batch({HIDDEN_WORDS_KEY: [w.strip() for w in words if w.strip()]})
+
+    # -- matching --------------------------------------------------------------------
+
+    def hides(self, msg: Message, *, own: bool = False) -> bool:
+        """True when the row's actor is ignored, or its text holds a hidden word as a
+        whole word in any case. Never for the user's own messages."""
+        if own:
+            return False
+        if self.is_ignored(msg.platform, actor_id(msg)):
+            return True
+        text = msg.plain or ""
+        return any(re.search(rf"(?<!\w){re.escape(word)}(?!\w)", text, re.IGNORECASE)
+                   for word in self.hidden_words())

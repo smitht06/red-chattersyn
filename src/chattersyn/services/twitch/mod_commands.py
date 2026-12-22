@@ -1,9 +1,5 @@
-"""Twitch moderation and broadcaster commands, run through Helix.
-
-`run_helix_command` makes the Helix call(s) for one parsed command and returns
-the confirmation row (or a name list for /mods and /vips). Twitch failures and
-unknown users raise `HelixError`; the caller formats them.
-"""
+"""Twitch moderation and broadcaster commands over Helix: `run_helix_command` returns the
+confirmation (or the /mods and /vips list) and raises `HelixError` on failure."""
 
 from __future__ import annotations
 
