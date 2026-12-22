@@ -750,3 +750,15 @@ def test_download_page_mentions_signpath():
     flat = re.sub(r" ([,.:])", r"\1", " ".join(re.sub(r"<[^>]+>", " ", install).split()))
     assert CREDIT in flat
     assert '<a href="code-signing">Code signing policy</a>' in install
+
+
+SIGNING_STATUS = "The Windows download isn't signed yet"
+
+
+def test_site_says_windows_is_not_signed_yet():
+    """Until SignPath approves the project, the home page and the policy page say the
+    Windows download is unsigned and that ChatterSyn is waiting for SignPath Foundation."""
+    for path in ("site/index.html", POLICY):
+        flat = _flat_page(path)
+        assert SIGNING_STATUS in flat, path
+        assert "waiting for SignPath Foundation" in flat, path
