@@ -1,5 +1,6 @@
 """Developer scripts that write files answer --help without writing anything."""
 
+import importlib.util
 import subprocess
 import sys
 from pathlib import Path
@@ -16,14 +17,21 @@ OUTPUTS = {
 }
 
 
+def _mtime(path: Path) -> int | None:
+    """The file's modification time; None when it doesn't exist (the icons are git-ignored)."""
+    return path.stat().st_mtime_ns if path.exists() else None
+
+
 @pytest.mark.parametrize("script", sorted(OUTPUTS))
 def test_help_prints_usage_and_writes_nothing(script, tmp_path):
     """--help prints the script's docstring, exits 0 and leaves its outputs alone."""
+    if script == "make_icon" and importlib.util.find_spec("PIL") is None:
+        pytest.skip("Pillow is installed only for builds")
     outputs = [ROOT / name for name in OUTPUTS[script]]
-    before = [path.stat().st_mtime_ns for path in outputs]
+    before = [_mtime(path) for path in outputs]
     result = subprocess.run([sys.executable, str(ROOT / "scripts" / f"{script}.py"), "--help"],
                             cwd=tmp_path, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
     assert "usage" in result.stdout.lower()
     assert list(tmp_path.iterdir()) == []
-    assert [path.stat().st_mtime_ns for path in outputs] == before
+    assert [_mtime(path) for path in outputs] == before

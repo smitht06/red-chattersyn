@@ -134,10 +134,10 @@ How the code is organized: [ARCHITECTURE.md](ARCHITECTURE.md).
 Releasing: [docs/releasing.md](docs/releasing.md).
 
 <!-- release-notes:start -->
-## Latest release: v0.10.21 (2026-12-21)
+## Latest release: v0.10.22 (2026-12-21)
 
-### Improved
-- **Internal cleanup**: ChatterSyn's code was reorganized to make it easier to maintain. Nothing should look or work differently; if something does, please report it.
+### Fixed
+- **Automated checks**: no changes to the app; this release fixes one of ChatterSyn's own tests, which failed on GitHub after v0.10.21.
 
 Older releases and downloads: [GitHub Releases](https://github.com/smitht06/red-chattersyn/releases).
 <!-- release-notes:end -->
