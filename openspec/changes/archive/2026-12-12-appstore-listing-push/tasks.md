@@ -39,7 +39,7 @@ openspec/changes/appstore-listing-push/design.md.
 - English (U.S.) (`en-US`) only. The listing push never submits a version for review.
   CI and .github/workflows/build.yml stay unchanged.
 - Commit or push only when the user explicitly asks. Never add a Co-Authored-By
-  trailer (CLAUDE.md).
+  trailer.
 - A task is done only when `QT_QPA_PLATFORM=offscreen env -u VIRTUAL_ENV uv run pytest -q`
   and `env -u VIRTUAL_ENV uv run ruff check src/ tests/ scripts/` pass. No test touches
   the network: every HTTP request goes through `httpx.MockTransport`.

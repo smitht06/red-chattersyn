@@ -1,6 +1,6 @@
 # Releasing ChatterSyn
 
-Maintainer notes, moved from the README. In Claude Code, `/release` does all of this for you.
+Maintainer notes, moved from the README. The `/release` skill does all of this for you.
 
 Every push builds all three platforms; a pushed `v*` tag additionally runs a
 `release` job that publishes a GitHub Release with the binaries attached
@@ -18,7 +18,7 @@ Developer ID and has Apple notarize them, which needs the secrets in
 fails. Runs started by hand never publish, so a rebuilt, ad hoc signed DMG never
 replaces a notarized one.
 
-The easy way, in Claude Code, is `/release` (skill in
+The easy way is the `/release` skill (in
 `.claude/skills/release/`). It defaults to the last tag + 0.0.1 and asks you
 about the version, the files and dependency updates as it goes. It writes the
 release notes (via `/release-notes`), bumps the version, gets your final
@@ -55,7 +55,7 @@ To cut a release by hand:
    repository, so Linux users get the new version on their next
    `apt update && apt upgrade`), and `homebrew` (pushes the new cask, so
    macOS users get it on their next `brew upgrade --cask chattersyn`).
-   Then write the release notes: in Claude Code, `/release-notes` (skill in
+   Then write the release notes: the `/release-notes` skill (in
    `.claude/skills/release-notes/`) drafts them from the diff since the
    previous tag and refreshes the "Latest release" section at the bottom of
    this README; paste the same notes into the release page.

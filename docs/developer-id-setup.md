@@ -71,7 +71,7 @@ already once step 8 of the App Store setup is done.
 
 ### 5. Try it with a release candidate
 
-Cut a release candidate (`/prerelease` in Claude Code). Its macOS build signs,
+Cut a release candidate (the `/prerelease` skill). Its macOS build signs,
 notarizes and checks the DMG. Apple's notary service can take a while, so the macOS
 build may now run up to two hours. When the pre-release is out, download
 `chattersyn-X.Y.ZrcN-macos-arm64.dmg` from it with a browser, open it, drag chattersyn

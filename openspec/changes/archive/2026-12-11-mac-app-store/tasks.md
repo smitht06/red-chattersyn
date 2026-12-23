@@ -35,7 +35,7 @@ distribution, public-docs); decisions in openspec/changes/mac-app-store/design.m
   only in GitHub Actions secrets, and App Review credentials only in App Store Connect.
   Never print any of them.
 - Commit or push only when the user explicitly asks. Never add a Co-Authored-By
-  trailer (CLAUDE.md).
+  trailer.
 - A task is done only when `QT_QPA_PLATFORM=offscreen env -u VIRTUAL_ENV uv run pytest -q`
   and `env -u VIRTUAL_ENV uv run ruff check src/ tests/ scripts/` pass. CI runs the
   tests on Linux, with Qt offscreen on an 800×800 screen, so a test never calls a
@@ -862,7 +862,7 @@ Interfaces:
 
 Covers: — · Test: none: needs the developer's Mac, real Twitch and Google sign-ins and Keychain prompts; tasks 1.1–3.3 pin the automated parts
 
-Files: modify CLAUDE.md (handoff section only)
+Files: modify the local handoff notes
 
 1. Run `uv run --group build python scripts/build.py --app-store`. With the Homebrew
    build installed and signed in, open dist/appstore/ChatterSyn.app. Expected: the
@@ -883,5 +883,5 @@ Files: modify CLAUDE.md (handoff section only)
    chattersyn.redcyberdragon.net (MAS-14).
 6. Settings → General has no update switch (MAS-64). Settings → About shows the Ko-fi
    link only when the Mac's App Store country is the US (MAS-68, MAS-69).
-7. Record the results in the CLAUDE.md handoff. A failed check goes back to the task
+7. Record the results in the local handoff notes. A failed check goes back to the task
    that owns it.

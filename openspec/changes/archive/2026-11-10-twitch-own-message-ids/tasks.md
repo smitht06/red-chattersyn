@@ -16,7 +16,7 @@ mapped and dispatched as today. The dead echo path in `_handle_message` goes.
 
 ## Global Constraints
 
-- Commit or push only when the user asks; never add a `Co-Authored-By` trailer (CLAUDE.md).
+- Commit or push only when the user asks; never add a `Co-Authored-By` trailer.
 - Tests use tests/fakeirc.py (in-process IRC server); no network.
 - `client-nonce` stays on the PRIVMSG (Twitch accepts it); the optimistic id stays the nonce until the real id arrives.
 - `uv run ruff check src/ tests/` and `uv run pytest -q` stay green.

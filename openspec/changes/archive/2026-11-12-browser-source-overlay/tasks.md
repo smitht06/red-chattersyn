@@ -19,7 +19,7 @@ JS; all chat text goes in with `textContent`.
 
 ## Global Constraints
 
-- Commit or push only when the user asks; never add a `Co-Authored-By` trailer (CLAUDE.md).
+- Commit or push only when the user asks; never add a `Co-Authored-By` trailer.
 - Listen on 127.0.0.1 only; GET only; no new dependencies; tests use `127.0.0.1:0` and a raw asyncio client (pattern: `browser_get` in tests/test_twitch_auth.py).
 - Exact texts: checkbox "Show chat as a browser source for OBS"; status "Off.", "Running — add it in OBS as a Browser Source.", "Port <port> is in use — choose another."; URL `http://localhost:<port>/chat`.
 - Settings block `browser_source`: enabled False, port 17830 (1024–65535), font_family "", font_size 20 (10–72), text_color "#ffffff", background "#00000000", outline True, show_platform_icons True, show_badges True, show_emotes True, show_timestamps False, fade_seconds 30 (0–600), max_messages 50 (5–200).

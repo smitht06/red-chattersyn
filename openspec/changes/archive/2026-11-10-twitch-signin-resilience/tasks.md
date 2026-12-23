@@ -21,7 +21,7 @@ signal and real rejections on `bridge.auth_state`; MainWindow renders both.
 
 ## Global Constraints
 
-- Commit or push only when the user asks; never add a `Co-Authored-By` trailer (CLAUDE.md).
+- Commit or push only when the user asks; never add a `Co-Authored-By` trailer.
 - Tests use no credentials and no network: respx for HTTP, `tests/fakeirc.py` for IRC, fake services for MainWindow.
 - User-facing texts exactly as the spec: "Twitch: can't reach Twitch — retrying…", "Twitch connected", "Twitch sign-in expired — reconnect your account", "Twitch rejected the sign-in — reconnect your account", Settings row "Not connected — <message>".
 - Definite rejection = refresh answered 400 or 401, or an expired token (validate 401) with no refresh token. Unreachable = network error, timeout, 5xx, 429 (and any other non-200 refresh answer). Only a definite rejection deletes the saved login.

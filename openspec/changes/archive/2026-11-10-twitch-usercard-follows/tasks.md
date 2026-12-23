@@ -17,7 +17,7 @@ its label from the card's channel.
 
 ## Global Constraints
 
-- Commit or push only when the user asks; never add a `Co-Authored-By` trailer (CLAUDE.md).
+- Commit or push only when the user asks; never add a `Co-Authored-By` trailer.
 - Tests use no credentials and no network: respx for Helix, fakes for MainWindow.
 - Exact texts: follow row label "Followed <channel> since:" (date shown as YYYY-MM-DD); scope string `moderator:read:followers`.
 - No reconnect prompt for the new scope; YouTube cards unchanged.

@@ -19,7 +19,7 @@ MainWindow reports which tab is on screen and renders the quota-wait state.
 
 ## Global Constraints
 
-- Commit or push only when the user asks; never add a `Co-Authored-By` trailer (CLAUDE.md).
+- Commit or push only when the user asks; never add a `Co-Authored-By` trailer.
 - No new runtime dependency: Pacific time comes from `PySide6.QtCore.QTimeZone(b"America/Los_Angeles")` (A1; checked to work, 23:00 PST → next midnight 08:00Z).
 - Tests use no credentials and no network: respx for REST, fakes for gRPC, an injected clock for time.
 - User-facing texts exactly as the spec: "YouTube quota used up · resumes at HH:MM", "YouTube quota used up — resumes at HH:MM", "API key not working — using your Google sign-in", "API key not working — YouTube reading paused", "not found — check the URL/handle", "chat unavailable".

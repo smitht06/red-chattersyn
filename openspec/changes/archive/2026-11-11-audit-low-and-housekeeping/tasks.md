@@ -19,7 +19,7 @@ methods.
 
 ## Global Constraints
 
-- Commit or push only when the user asks; never add a `Co-Authored-By` trailer (CLAUDE.md). The user approved (D7) deleting the remote branch `twitch-usercard-follows` and committing this change's work.
+- Commit or push only when the user asks; never add a `Co-Authored-By` trailer. The user approved (D7) deleting the remote branch `twitch-usercard-follows` and committing this change's work.
 - Tests need no credentials and no network; the keyring is faked in tests (never touch the real OS keyring).
 - Exact texts: "Your settings file was damaged — restored the last good copy."; "Your settings file was damaged and no backup could be read — started with default settings."; file names `settings.json.bak`, `settings.json.corrupt-<YYYYmmdd-HHMMSS>`; cap `8 * 1024 * 1024` bytes.
 - The refactor (3.1) changes no behaviour: existing tests pass without edits other than import paths.

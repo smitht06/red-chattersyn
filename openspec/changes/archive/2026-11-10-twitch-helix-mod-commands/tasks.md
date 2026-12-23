@@ -20,7 +20,7 @@ The user card's "Delete message" button sends "/delete <id>" through the same pa
 
 ## Global Constraints
 
-- Commit or push only when the user asks; never add a `Co-Authored-By` trailer (CLAUDE.md).
+- Commit or push only when the user asks; never add a `Co-Authored-By` trailer.
 - Tests use no credentials and no network: respx for Helix, fakes for MainWindow.
 - Exact texts as the spec: the confirmation rows listed under its Terms; "Reconnect your Twitch account (Connect Twitch Account…) to grant ChatterSyn permission for /<command>."; "Connect a Twitch account to moderate."; "Twitch /<command> failed: <reason>"; "Twitch retired hosting — use /raid <channel> instead."; "No Twitch category matches <name>."; "<channel> has been live for <duration>" / "<channel> is offline"; "Moderators (<n>)", "VIPs (<n>)", "No moderators.", "No VIPs."; usage rows "Usage: /settitle <title>", "Usage: /setgame <category>", "Usage: /delete <message-id>".
 - Scope strings exactly: moderator:manage:warnings, moderator:manage:announcements, moderator:manage:chat_settings, moderator:manage:shoutouts, moderator:manage:shield_mode, moderator:manage:chat_messages, channel:manage:moderators, channel:manage:vips, channel:manage:raids, channel:edit:commercial, channel:manage:broadcast.

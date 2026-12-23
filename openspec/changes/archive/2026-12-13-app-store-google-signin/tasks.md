@@ -38,7 +38,7 @@ openspec/changes/app-store-google-signin/design.md.
   v0.10.17 is tagged (D2), because a release squashes every local main commit and
   `scripts/release.sh` stages untracked files with `git add -A`.
 - Execution commits each task locally on that branch, since review ranges are cut from
-  commits. Never push. Never add a Co-Authored-By trailer (CLAUDE.md). Commits keep the
+  commits. Never push. Never add a Co-Authored-By trailer. Commits keep the
   configured git identity.
 - No secret, password, API key, token or real email address goes in any committed file:
   the repository is public. Tests keep using example.com addresses. The public OAuth
